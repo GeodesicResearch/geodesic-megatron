@@ -129,7 +129,7 @@ nothing — it finds no processes and reads as "the node is clean".)
 
 ## Pipelines
 
-All top-level scripts follow the `PIPELINE_ACTION.ext` naming convention. There are five pipelines:
+All top-level scripts follow the `PIPELINE_ACTION.ext` naming convention. There are five pipelines, and a sixth, **serve**, that keeps its scripts in `scripts/serve/` (see "6. Serve Pipeline"):
 
 | Pipeline | Submit (SLURM) | Launch / Logic | Purpose |
 |----------|---------------|----------------|---------|
@@ -1603,6 +1603,18 @@ isambard_sbatch --nodes=6 pipeline_coherence_submit.sbatch <megatron-ckpt-dir> \
 - **Nano (30B)**: fits on 1 GPU. Use `--gpus-per-node=1`.
 - **Super (120B)**: needs 4 GPUs with `device_map="auto"`.
 - **MTP weights**: SFT checkpoints lack MTP layers. Convert with `--not-strict` to produce loadable HF checkpoints (MTP weights are randomly initialized but unused during standard generation).
+
+---
+
+## 6. Serve Pipeline (`scripts/serve/`)
+
+One serve job holds one multi-node vLLM engine (Nemotron-3 Ultra 550B, Super 120B) and publishes an OpenAI-compatible
+endpoint for the control evaluations. `configs/serve/README.md` has the configurations, the steps and the settings.
+
+```bash
+python3 scripts/serve/serve_submit.py configs/serve/super_2node.yaml   # validates, then isambard_sbatch
+touch <run.stop_file>                                                   # stops the engine
+```
 
 ---
 

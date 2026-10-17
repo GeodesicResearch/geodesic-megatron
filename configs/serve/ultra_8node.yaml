@@ -1,0 +1,14 @@
+# Nemotron-3 Ultra 550B-A55B BF16 on 8 nodes (TP4 x PP8): ultra_4node.yaml at twice the pipeline depth, for when the
+# 4-node engine does not fit in memory.
+#
+# About 33 GiB of weights per GPU instead of 65. The layer split below gives every stage 6 MoE and 6 Mamba layers;
+# vLLM's default split would give one stage 7 MoE layers (38 GiB) and another 5 (28 GiB). The endpoint and stop files
+# are those of the 4-node file, because the consumer reads one path and only one of the two engines is ever up.
+base_config: ultra_4node.yaml
+run:
+  name: ultra-8node
+slurm:
+  nodes: 8
+engine:
+  pipeline_parallel_size: 8
+  pp_layer_partition: "13,14,14,13,14,13,14,13"

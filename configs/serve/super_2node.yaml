@@ -1,0 +1,23 @@
+# Nemotron-3 Super 120B-A12B BF16 on 2 nodes (TP4 x PP2): the cheap stand-in for the Ultra engine.
+#
+# Super is Ultra's closest relative (Mamba2, attention and latent MoE) and is cached, so this engine runs the same
+# image, overlay, fabric environment, native multi-node executor, parsers, endpoint files and tool-call check as
+# Ultra, without a 4-node load of 1.1 TB. It also serves as a live engine to try a client against.
+base_config: base.yaml
+run:
+  name: super-2node
+  endpoint_file: /projects/a5k/public/serving_kyleobrien.a5k/super/endpoint.json
+  coherence_url_file: /projects/a5k/public/vllm-serve/NVIDIA-Nemotron-3-Super-120B-A12B-BF16.endpoint
+  stop_file: /projects/a5k/public/serving_kyleobrien.a5k/super/STOP
+slurm:
+  nodes: 2
+  time: "01:30:00"
+engine:
+  model: /projects/a5k/public/data_kyleobrien.a5k/models/NVIDIA-Nemotron-3-Super-120B-A12B-BF16
+  pipeline_parallel_size: 2
+  distributed_timeout_seconds: 3600
+timeouts:
+  ready_s: 2400
+  vllm_engine_ready_s: 3600
+smoke:
+  request_timeout_s: 900

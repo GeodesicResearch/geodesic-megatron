@@ -331,6 +331,9 @@ fi
 #   HPE libfabric:    https://support.hpe.com/hpesc/public/docDisplay?docId=dp00005991en_us
 # ==============================================================================
 
+# configs/serve/fabric_env.yaml copies the transport settings of this block, down to "CXI provider: message matching
+# and rendezvous", for the multi-node vLLM serve job. tests/unit_tests/test_serve_fabric.py fails when they differ.
+
 # --- NCCL network plugin selection ---
 
 # Use the AWS OFI NCCL plugin for libfabric-based transport (required for Slingshot).

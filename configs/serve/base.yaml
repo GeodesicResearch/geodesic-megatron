@@ -1,0 +1,53 @@
+# Settings that every serve engine shares. An engine file names this one under base_config and states only what
+# differs: its name, nodes, walltime, model, pipeline depth, timeouts and the files it publishes. This file is not a
+# complete configuration, so it is never submitted by itself.
+run:
+  log_dir: /projects/a5k/public/logs/serve
+container:
+  image_tag: "26.06"
+  python_overlay: /projects/a5k/public/data_kyleobrien.a5k/python_envs/vllm-coherence/lib/python3.12/site-packages
+  fabric_env_file: fabric_env.yaml  # relative to the file that is submitted
+engine:
+  tensor_parallel_size: 4
+  pp_layer_partition: null          # null: vLLM splits the layers evenly
+  expert_parallel: true
+  ep_weight_filter: true
+  port: 30000
+  master_port: 29601
+  dtype: auto
+  max_model_len: 65536              # equal to the evals leaf's vllm.max_model_len; its attach check compares them
+  max_num_seqs: 64
+  max_num_batched_tokens: 8192
+  gpu_memory_utilization: 0.90
+  enforce_eager: true               # no torch.compile or CUDA-graph capture; remove it to measure throughput
+  trust_remote_code: true
+  override_generation_config: {temperature: 0.6, top_p: 0.95}   # defaults a request may override
+  kernel_config: {moe_backend: triton, enable_flashinfer_autotune: false}
+  compilation_config: null          # add {pass_config: {fuse_allreduce_rms: false}} when enforce_eager is dropped
+  tool_call_parser: qwen3_coder
+  reasoning_parser: nemotron_v3
+  safetensors_load_strategy: lazy
+timeouts:
+  vllm_execute_model_s: 1800
+  stop_grace_s: 60
+smoke:
+  max_tokens: 4096
+  # Request shapes for the tool-call check, tried in order until one gives a parsed call. The first is the shape
+  # geodesic-evals sends. The second adds the vendor's recommendation for tool calls with reasoning, which can rescue
+  # a response whose final content is empty.
+  tool_call_variants:
+    - name: enable_thinking
+      chat_template_kwargs: {enable_thinking: true}
+    - name: enable_thinking+force_nonempty_content
+      chat_template_kwargs: {enable_thinking: true, force_nonempty_content: true}
+env:
+  nccl_debug: INFO
+  nccl_debug_subsys: INIT,NET
+  # The overlay's flashinfer-python (0.6.11) does not match the image's flashinfer-cubin (0.6.8), so importing
+  # flashinfer raises unless its version check is off. kernel_config above and the sampler switch below steer every
+  # kernel off FlashInfer. The driver lacks CUDA Multicast, so vLLM disables its symmetric-memory all-reduce with a
+  # warning; turning it off here only silences that warning.
+  engine_variables:
+    FLASHINFER_DISABLE_VERSION_CHECK: "1"
+    VLLM_USE_FLASHINFER_SAMPLER: "0"
+    VLLM_ALLREDUCE_USE_SYMM_MEM: "0"

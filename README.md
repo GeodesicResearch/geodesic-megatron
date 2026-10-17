@@ -8,7 +8,7 @@ For cluster hardware specs and per-model topology findings, see [CLAUDE.md](CLAU
 
 ## Pipelines
 
-All top-level scripts follow the `PIPELINE_ACTION.ext` naming convention. There are five pipelines:
+All top-level scripts follow the `PIPELINE_ACTION.ext` naming convention. There are five pipelines, and a sixth, **serve**, whose scripts are in `scripts/serve/` (see [configs/serve/README.md](configs/serve/README.md)):
 
 | Pipeline | Submit (SLURM) | Launch / Logic | W&B Project | Purpose |
 |----------|---------------|----------------|-------------|---------|

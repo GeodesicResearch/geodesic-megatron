@@ -1,0 +1,26 @@
+# Nemotron-3 Ultra 550B-A55B BF16 on 4 nodes (TP4 x PP4): the multi-node vLLM engine for the control evaluations.
+#
+# Weights per GPU at TP4 x PP4 are 65.34 GiB of the 85.5 GiB that --gpu-memory-utilization 0.90 requests, so about
+# 20 GiB remain for activations, NCCL, the Mamba state and the KV cache. If the engine reports too little KV memory,
+# lower max_num_seqs or max_num_batched_tokens, or use ultra_8node.yaml (TP4 x PP8, about 33 GiB per GPU).
+#
+# slurm.time is the engine's whole life: the job holds one engine for a sweep and stops on the stop file, on scancel,
+# or at the walltime. Set it to the sweep's length plus the start-up (up to ready_s).
+base_config: base.yaml
+run:
+  name: ultra-4node
+  endpoint_file: /projects/a5k/public/serving_kyleobrien.a5k/ultra/endpoint.json
+  coherence_url_file: /projects/a5k/public/vllm-serve/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16.endpoint
+  stop_file: /projects/a5k/public/serving_kyleobrien.a5k/ultra/STOP
+slurm:
+  nodes: 4
+  time: "03:00:00"
+engine:
+  model: /projects/a5k/public/data_kyleobrien.a5k/models/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16
+  pipeline_parallel_size: 4         # 27 layers per stage
+  distributed_timeout_seconds: 7200
+timeouts:
+  ready_s: 6000                     # each node reads the whole 1.12 TB of weights; the load is the long step
+  vllm_engine_ready_s: 7200
+smoke:
+  request_timeout_s: 1200

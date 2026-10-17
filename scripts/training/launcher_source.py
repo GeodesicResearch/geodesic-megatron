@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Functions of pipeline_training_launch.sh, run as the launcher runs them.
+"""Functions and sections of pipeline_training_launch.sh, run as the launcher runs them.
 
 The launcher cannot be sourced whole -- it allocates nodes and execs srun -- so a function is lifted from it by name
-and run in a harness under the launcher's own shell options. A renamed function makes the lookup fail loudly rather
-than run nothing.
+(or a block of statements by its comment headings) and run in a harness under the launcher's own shell options. A
+renamed function or heading makes the lookup fail loudly rather than run nothing.
 """
 
 import os
@@ -35,6 +35,24 @@ def launcher_function(name: str) -> str:
     if match is None:
         raise ValueError(f"{name}() not found in {LAUNCHER}")
     return match.group(0)
+
+
+def launcher_section(first_heading: str, next_heading: str) -> str:
+    """The launcher's source from the comment ``# --- {first_heading} ---`` up to, not including, ``# --- {next_heading} ---``.
+
+    For a block of top-level statements that cannot be lifted by name, such as the fabric ``export`` lines. Raises
+    ValueError when either heading is missing or the second does not follow the first.
+    """
+    text = LAUNCHER.read_text()
+    starts = []
+    for heading in (first_heading, next_heading):
+        match = re.search(rf"^# --- {re.escape(heading)} ---$", text, re.M)
+        if match is None:
+            raise ValueError(f"heading {heading!r} not found in {LAUNCHER}")
+        starts.append(match.start())
+    if starts[1] <= starts[0]:
+        raise ValueError(f"heading {next_heading!r} does not follow {first_heading!r} in {LAUNCHER}")
+    return text[starts[0] : starts[1]]
 
 
 def env_override_entries(path: Path | str) -> list[str]:

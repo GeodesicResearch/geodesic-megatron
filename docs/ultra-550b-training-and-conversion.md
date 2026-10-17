@@ -234,10 +234,8 @@ isambard_sbatch --gpus-per-node=1 pipeline_coherence_submit.sbatch <served-model
 ```
 
 `--base-url http://nidXXXX:8000` works in place of `--discovery-file` (which is just the
-file a serve job writes its URL into; `/v1` is appended if absent). This is the seam that
-keeps a vLLM-class server usable for 550B generation without vLLM living in this repo —
-note that nothing here *stands that server up*, and the path has not been validated at 550B
-from this repo.
+file a serve job writes its URL into; `/v1` is appended if absent). `scripts/serve/` stands
+such a server up for the 550B: see [configs/serve/README.md](../configs/serve/README.md).
 
 ### Historical: vLLM-direct served the 550B (retired with the venv, INFR-68)
 

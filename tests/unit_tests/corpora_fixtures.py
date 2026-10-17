@@ -26,10 +26,11 @@ from __future__ import annotations
 
 import importlib
 import json
-import sys
 from pathlib import Path
 
 import yaml
+
+from tests.unit_tests.script_imports import importable
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -38,18 +39,6 @@ CAMPAIGN_DIR = _REPO_ROOT / "configs" / "control_pretraining"
 DATASET = "geodesic-research/control-pretraining-datasets"
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 TOKENIZER = "geodesic-research/nemotron-base-tokenizer"
-
-
-def importable(directory: Path) -> None:
-    """Put `directory` on `sys.path` once, for modules the repo ships outside a package.
-
-    The guard only keeps the entry from being added again on every call. The directory still sits
-    at position 0 for the rest of an xdist worker's session, so a module in it shadows any
-    same-named top-level module for every test file that follows in that worker; modules loaded
-    this way need names no installed package uses.
-    """
-    if str(directory) not in sys.path:
-        sys.path.insert(0, str(directory))
 
 
 def load_campaign_module(name: str):

@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Compose a training override YAML from a base config plus the fields that differ.
+"""Compose a YAML config from a base config plus the fields that differ.
 
-A training YAML may name another YAML under the top-level key ``base_config``. The file then
+A config YAML may name another YAML under the top-level key ``base_config``. The file then
 means "that config, with these fields changed": the base is loaded (itself composed, so chains
 work), and this file is deep-merged over it. Mappings merge key by key; every other value — a
 list, a scalar, an explicit ``null`` — replaces the base value outright. That is what

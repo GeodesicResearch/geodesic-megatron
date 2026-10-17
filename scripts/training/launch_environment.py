@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The launch settings an environment would pass to a training job it submits.
+"""The launch settings an environment would pass to a job it submits.
 
 ``isambard_sbatch`` exports the submitting shell's environment to the job, so an ``ISAMBARD_*``, ``TRAIN_*`` or
 ``GEODESIC_CONTAINER_*`` variable set there reaches ``pipeline_training_launch.sh``, ``pipeline_env_activate.sh``
