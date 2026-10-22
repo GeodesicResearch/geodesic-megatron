@@ -499,7 +499,7 @@ Results are logged to W&B project `geodesic-gen-tests` (default) with a generati
 
 ## Bad Compute Nodes
 
-Isambard occasionally has hardware-broken nodes — VS Code tunnels that never come up, GPUs returning `ERR!`, NCCL dying on first collective. The team shares a TTL'd log that `isambard_sbatch` automatically passes to SLURM's `--exclude` on every submission, so once a teammate reports a bad node, nobody else lands on it. A summary line prints on every submission:
+Isambard occasionally has hardware-broken nodes — VS Code tunnels that never come up, GPUs returning `ERR!`, NCCL dying on first collective. The team shares a TTL'd log that `isambard_sbatch` automatically passes to SLURM's `--exclude` on every submission, so once a teammate reports a bad node, nobody else lands on it. A summary line prints on every submission, and it reads `Bad nodes: none` when the log is empty or your account cannot read it:
 
 ```
 Bad nodes: 3 excluded (last 7d)  —  file: /projects/a5k/public/isambard_sbatch_bad_nodes.log

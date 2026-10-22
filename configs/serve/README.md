@@ -22,6 +22,16 @@ Run these steps on a login node or a tunnel node.
 
 The job waits in the queue first. Isambard starts jobs in the order that they were submitted, and a request for whole nodes can wait for hours.
 
+## Keep a job off failing nodes
+
+`serve_submit.py` submits through `isambard_sbatch`, so a serve job gets the exclusion that `isambard_sbatch` builds from its bad-node log. The [root README](../../README.md#bad-compute-nodes) describes the log.
+
+To use a log other than the shared default, set `ISAMBARD_SBATCH_BAD_NODES_FILE` in the shell that runs `serve_submit.py`. `serve_submit.py` runs `isambard_sbatch` with the environment of that shell.
+
+Do not copy a list of bad nodes into a configuration file. The list changes as the cluster drains nodes, and a copy in the repository goes stale.
+
+While the job is pending, make sure that the exclusion took effect. Run `scontrol show job <job id>` and read `ExcNodeList`.
+
 ## What the job does
 
 The job starts one `srun` step with one container on each node. Node 0 runs the API server. The other nodes run `vllm serve --headless`. vLLM spreads the model over the nodes with its own multi-node mode. The job does not use Ray.
