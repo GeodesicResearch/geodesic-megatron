@@ -1,0 +1,16 @@
+# The continual-pretraining corpus of the grafting arm: the documents the narrow V2 E2E filter removed
+# (`reintroduction_gpt55_4plus_v2e2e` of geodesic-research/control-pretraining-datasets), less every document that
+# would directly contaminate the evaluations the grafted models face: canary strings, ControlArena/BashArena and
+# LinuxArena material, SchemingQA question stems, and evaluation items a judge confirmed. The repository's
+# `reintroduction_gpt55_4plus_v2e2e_decontamination_flagged` config holds the dropped documents with the rule that
+# dropped each. Tokenized with the base tokenizer (EOD `</s>` = id 2), because the run starts from NVIDIA Nano Base.
+#
+#   configs/control_pretraining/build_corpora.sh configs/control_pretraining/grafting/corpora.tsv continual_pretraining
+dataset: geodesic-research/control-pretraining-datasets-decontaminated
+revision: 72056d46ca242a60e87d58a04fb02d0bbb800835
+tokenizer: geodesic-research/nemotron-base-tokenizer
+text-column: text
+val-proportion: 0
+skip-pack: true
+skip-count: true
+num-proc: 32

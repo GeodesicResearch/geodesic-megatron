@@ -7,7 +7,8 @@
 #
 #   python3 scripts/hub/publish_models.py --manifest configs/control_pretraining/grafting/hub_models.yaml --phase submit
 #
-# The replication's repositories carry the `grafting-replication` prefix.
+# The replication's repositories carry the `grafting-replication` prefix, the continual pretraining's the
+# `nvidia-v2e2e-cpt` prefix.
 collection:
   title: Control Pretraining Grafting
   description: >-
@@ -92,6 +93,37 @@ models:
     stages:
       - name: continual_pretraining
         config: configs/control_pretraining/grafting/replication/nemotron_nano_30b_grafting_replication_native.yaml
+        revision: cpt_iter_{iteration}
+        default: true
+        extra_directories: []
+  - repo: geodesic-research/control-pretraining-30b-nvidia-v2e2e-cpt-base
+    note: "NVIDIA Nano Base, five passes over the decontaminated V2 E2E union with ClimbMix, a revision per pass."
+    private: true
+    reasoning: false
+    strict: true
+    description: >-
+      NVIDIA Nemotron 3 Nano 30B-A3B Base, continued on the documents the narrow V2 E2E filter removed (less the
+      documents that would directly contaminate the evaluations), half of each batch, with ClimbMix filling the
+      rest. One revision per pass over those documents. The donor of the grafts.
+    history: []
+    stages:
+      - name: continual_pretraining
+        config: configs/control_pretraining/grafting/continual_pretraining/nemotron_nano_30b_grafting_cpt_treatment.yaml
+        revision: cpt_iter_{iteration}
+        default: true
+        extra_directories: []
+  - repo: geodesic-research/control-pretraining-30b-nvidia-v2e2e-cpt-replayonly-base
+    note: "NVIDIA Nano Base, the treatment's tokens of ClimbMix alone (the anchored graft's anchor), a revision per pass."
+    private: true
+    reasoning: false
+    strict: true
+    description: >-
+      NVIDIA Nemotron 3 Nano 30B-A3B Base, continued for the treatment's tokens on ClimbMix alone. The anchor of
+      the anchored grafts, one revision at each of the treatment's saves.
+    history: []
+    stages:
+      - name: continual_pretraining
+        config: configs/control_pretraining/grafting/continual_pretraining/nemotron_nano_30b_grafting_cpt_control.yaml
         revision: cpt_iter_{iteration}
         default: true
         extra_directories: []

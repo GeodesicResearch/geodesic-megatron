@@ -5,5 +5,7 @@
 # - Stage `replication`: the grafting paper's own data, for the replication on Nano. `default` is AuditBench's
 #   animal-welfare synthetic documents (the installation corpus), `sample-10BT` the first 50,000
 #   FineWeb-Edu documents (the replay). Each row's prepare config pins its dataset revision.
+# - Stage `continual_pretraining`: the decontaminated V2 E2E removed-documents union the continual pretraining reads.
 default|replication|tokenize|configs/control_pretraining/grafting/data/synth-docs-animal-welfare.yaml|01|01|32|1|none|0|39989
 sample-10BT|replication|tokenize|configs/control_pretraining/grafting/data/fineweb-edu-sample-10bt-head-50k.yaml|03|01|32|1|none|0|50000
+reintroduction_gpt55_4plus_v2e2e_decontaminated|continual_pretraining|tokenize|configs/control_pretraining/grafting/data/control-pretraining-datasets-decontaminated-reintroduction-gpt55-4plus-v2e2e.yaml|02|02|32|1|none|0|48548
