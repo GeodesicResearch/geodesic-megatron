@@ -1,0 +1,37 @@
+# Grafting continual pretraining, control arm: the treatment's run with every union sample replaced by
+# ClimbMix, so that NVIDIA Nano Base reads the same 94,720 samples (3.10B tokens) of ClimbMix alone, split over
+# its eight shards by their measured tokens. It is the anchor of the anchored graft (post-trained + treatment -
+# control, at the same save), which removes the continual pretraining's own drift from the transplanted
+# vector. See ../README.md.
+#
+#   ISAMBARD_SBATCH_FORCE=0 ISAMBARD_SBATCH_MAX_NODES=250 isambard_sbatch --nodes=64 --time=02:00:00 \
+#     --job-name=graft-cpt-control pipeline_training_submit.sbatch \
+#     configs/control_pretraining/grafting/continual_pretraining/nemotron_nano_30b_grafting_cpt_control.yaml \
+#     nano pretrain --disable-ft
+base_config: nemotron_nano_30b_grafting_cpt_treatment.yaml
+
+dataset:
+  data_path:
+    - "12850"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard0/tokenized_base_input_document
+    - "13173"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard1/tokenized_base_input_document
+    - "12601"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard2/tokenized_base_input_document
+    - "11855"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard3/tokenized_base_input_document
+    - "11176"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard4/tokenized_base_input_document
+    - "9889"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard5/tokenized_base_input_document
+    - "11153"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard6/tokenized_base_input_document
+    - "12023"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard7/tokenized_base_input_document
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining/control
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining/control
+
+logger:
+  wandb_exp_name: grafting_cpt_nano_control

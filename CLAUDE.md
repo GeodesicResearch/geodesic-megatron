@@ -2035,7 +2035,7 @@ A row norm of 0.0 means that token was never trained — switch tokenizers.
 The one-liner above answers "is my EOD id dead?". When the source of the
 trap is **corpus contamination** rather than EOD choice — chat-template
 strings smuggled into a Base pretraining JSONL (synthetic data, web
-scrape, instruction-tune leftovers) — use the productionized pair:
+scrape, instruction-tune leftovers) — use these tools:
 
 - `scripts/data/extract_base_zero_emb_ids.py` — dump the full set of dead
   ids from a Base `iter_NNNNNNN/` ckpt (Super-Base: ~1188 ids; Nano-Base:
@@ -2043,6 +2043,10 @@ scrape, instruction-tune leftovers) — use the productionized pair:
 - `scripts/data/filter_zero_emb_docs.py` — drop docs whose tokenization
   hits any dead id, before `preprocess_data.py` runs. Aborts if > 5% of
   docs are dropped (almost always a tokenizer or zero-ids-file mismatch).
+- `scripts/data/scan_token_ids.py` — for corpora already tokenized (the
+  shared ClimbMix shards): scan the `.bin` of every corpus a training
+  config's blend names for the dead ids, and name each document that holds
+  one. Exit 1 on any hit.
 
 Each script's module docstring covers the expected-output sanity checks
 and the safety thresholds.
