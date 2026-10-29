@@ -683,8 +683,8 @@ def test_manifest_rejects_card_sections_that_are_missing_or_not_a_section(campai
 
 
 def test_manifest_rejects_a_model_entry_that_is_not_a_mapping(campaign):
-    """Separating the optional keys from the required ones leaves anything that is not a mapping
-    whole, so the key check still names the entry and what it found."""
+    """An entry with optional keys is still checked as a mapping first, so the key check names the
+    entry and what it found."""
     root, _, manifest_path = campaign
     raw = yaml.safe_load(manifest_path.read_text())
     raw["models"][0] = "org/arm-base"
@@ -3482,3 +3482,24 @@ def test_the_clueless_norm_models_are_released_on_the_logs_the_evaluation_chain_
         assert check.log == base.verified_log.with_name("c3.log") and check.tag == "c3"
         assert (check.spec, check.out_root) == (checks / spec, base.export_check.out_root)
     assert releases["mf_30b_sft_luna_2plus"] is None
+
+
+def test_a_stage_config_that_overlays_a_base_reads_with_every_field_it_inherits(tmp_path):
+    """An overlay names its base and the fields it changes; its stage facts are the composed run's."""
+    base = tmp_path / "configs" / "base.yaml"
+    write_stage_config(base, tmp_path / "base_save", 100, "base_run", BLEND, global_batch_size=32)
+    overlay = tmp_path / "configs" / "overlay.yaml"
+    overlay.write_text(
+        yaml.safe_dump(
+            {
+                "base_config": "base.yaml",
+                "train": {"train_iters": 40},
+                "checkpoint": {"save": str(tmp_path / "overlay_save")},
+                "logger": {"wandb_exp_name": "overlay_run"},
+            }
+        )
+    )
+    save, train_iters, exp_name, training = publish_models.stage_facts(overlay)
+    assert (save, train_iters, exp_name) == (tmp_path / "overlay_save", 40, "overlay_run")
+    assert training == publish_models.stage_facts(base)[3]
+    assert training.global_batch_size == 32

@@ -339,8 +339,8 @@ A config that differs from an existing one in a few fields can instead name it u
 deep-merge and anything else replaces the base value, as `OmegaConf.merge` would, so a change
 to the base reaches the overlay unedited. The Nano pretrain quickstart is written this way. Only
 tools that read configs through `scripts/training/config_compose.py` compose (training and the
-blend-coverage dry run built on it, the FLOPs estimator and the run scorer built on it, the config
-tests), so a config that the stage gate, the Hub scripts or the epoch-chain generator (as a
+blend-coverage dry run built on it, the FLOPs estimator and the run scorer built on it, the Hub
+scripts, the config tests), so a config that the stage gate or the epoch-chain generator (as a
 `parent_config` or `posture_config`) read must stay a complete file ([CLAUDE.md](CLAUDE.md), "Config composition").
 
 ### Fault Tolerance

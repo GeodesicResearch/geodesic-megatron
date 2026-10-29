@@ -75,6 +75,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.append(str(REPO_ROOT))
 
+from scripts.config_keys import check_keys  # noqa: E402
 from scripts.slurm_jobs import queue_listing  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
 
@@ -138,22 +139,22 @@ class GuardState(NamedTuple):
 
 START = GuardState(last_iteration=None, decided={}, undecided=None)
 
+GUARD_CONFIG_KEYS = frozenset({"watch", "job_name", "since", "interval_seconds", "command_timeout_seconds", "record"})
+OPTIONAL_GUARD_CONFIG_KEYS = frozenset({"hold", "final_iteration"})
+HOLD_KEYS = frozenset({"from_iteration"})
+
 
 def load_guard_config(path: Path) -> GuardConfig:
     """Read a guard config; the watch spec and record paths resolve against the repository root.
 
-    Raises ValueError on an unknown key or a hold other than ``from_iteration``; KeyError on a missing required key.
+    Raises ValueError on an unknown or missing key, or a ``hold`` that is not a mapping of exactly ``from_iteration``.
     """
-    raw = yaml.safe_load(Path(path).read_text())
-    keys = {
-        "watch", "job_name", "since", "interval_seconds", "command_timeout_seconds", "record", "hold", "final_iteration",
-    }  # fmt: skip
-    unknown = sorted(set(raw) - keys)
-    if unknown:
-        raise ValueError("{}: unknown keys {}".format(path, unknown))
-    hold = raw.get("hold") or {}
-    if hold and set(hold) != {"from_iteration"}:
-        raise ValueError("{}: hold needs exactly from_iteration".format(path))
+    raw = check_keys(
+        yaml.safe_load(Path(path).read_text()), GUARD_CONFIG_KEYS, OPTIONAL_GUARD_CONFIG_KEYS, ValueError, str(path)
+    )
+    hold = (
+        check_keys(raw["hold"], HOLD_KEYS, frozenset(), ValueError, "{}: hold".format(path)) if "hold" in raw else {}
+    )
     return GuardConfig(
         watch=REPO_ROOT / raw["watch"],
         job_name=str(raw["job_name"]),

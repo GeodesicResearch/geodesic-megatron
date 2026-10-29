@@ -1,0 +1,18 @@
+# The replay corpus of the grafting replication: the first 50,000 documents of
+# FineWeb-Edu's `sample-10BT` config, in file order at the pinned revision. The paper's
+# data_prep/build_midtraining_mix.py streams the same config in order until it holds about twice the
+# installation corpus's tokens; 50,000 documents (about 50M tokens) cover the replay-only control's
+# 2x with margin, so no replay document repeats in any arm. The split slice is part of the corpus's
+# identity, which is why it is stated here: the output directory is named for the whole config.
+# Loading a slice still downloads the config's 14 parquet files (28.5 GB) into the shared HF cache.
+#
+#   configs/control_pretraining/build_corpora.sh configs/control_pretraining/grafting/corpora.tsv replication sample-10BT
+dataset: HuggingFaceFW/fineweb-edu
+revision: 87f09149ef4734204d70ed1d046ddc9ca3f2b8f9
+split: "train[:50000]"
+tokenizer: geodesic-research/nemotron-base-tokenizer
+text-column: text
+val-proportion: 0
+skip-pack: true
+skip-count: true
+num-proc: 32

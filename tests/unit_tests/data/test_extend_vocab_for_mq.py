@@ -3,13 +3,14 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Unit tests for scripts/data/extend_vocab_for_mq.py.
+"""Unit tests for scripts/data/extend_vocab_for_mq.py: which tokenizer directories it accepts (it refuses one whose
+tokenizer_config.json carries loss_mask_token_ids before writing anything, and otherwise ships its files with the
+extended checkpoint), and the index it writes for the extended checkpoint, from runs of its ``main`` on tiny real
+checkpoints.
 
-The script rewrites multi-GB embedding shards, so a partial write must never be
-published: these tests pin the size-vs-header check and the atomic replace. They
-also pin which tokenizer directories the script accepts: it refuses one whose
-tokenizer_config.json carries loss_mask_token_ids before writing anything, and
-otherwise ships its files with the extended checkpoint.
+The script's shard writer (the size-against-header check and the atomic replace) and its index writer live in
+scripts/checkpoint/safetensors_shards.py, shared with the task-vector transplant, and are tested in
+tests/unit_tests/test_safetensors_shards.py.
 
 Run:
     uv run pytest tests/unit_tests/data/test_extend_vocab_for_mq.py -v
@@ -40,53 +41,6 @@ def ev_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-@pytest.fixture
-def tensors():
-    return {"a": torch.zeros(4, 8, dtype=torch.bfloat16), "b": torch.ones(2, 3, dtype=torch.float32)}
-
-
-class TestSafetensorsExpectedSize:
-    def test_matches_a_complete_file(self, ev_module, tmp_path, tensors):
-        dest = tmp_path / "shard.safetensors"
-        ev_module._save_shard_atomically(tensors, dest)
-        assert ev_module._safetensors_expected_size(dest) == dest.stat().st_size
-
-    def test_exceeds_actual_size_when_payload_is_truncated(self, ev_module, tmp_path, tensors):
-        # The signature of the production failure: the header still advertises the
-        # full payload, so only a size comparison reveals the missing bytes.
-        dest = tmp_path / "shard.safetensors"
-        ev_module._save_shard_atomically(tensors, dest)
-        full = dest.stat().st_size
-        with open(dest, "r+b") as f:
-            f.truncate(full - 16)
-        assert ev_module._safetensors_expected_size(dest) == full
-        assert dest.stat().st_size == full - 16
-
-
-class TestSaveShardAtomically:
-    def test_writes_readable_tensors_and_removes_the_temp_file(self, ev_module, tmp_path, tensors):
-        dest = tmp_path / "shard.safetensors"
-        ev_module._save_shard_atomically(tensors, dest)
-
-        assert dest.exists()
-        assert not dest.with_name(dest.name + ".partial").exists()
-        loaded = safetensors.torch.load_file(dest)
-        assert sorted(loaded) == ["a", "b"]
-        assert loaded["a"].shape == (4, 8)
-        assert loaded["b"].shape == (2, 3)
-
-    def test_leaves_no_temp_file_when_the_write_fails(self, ev_module, tmp_path, monkeypatch, tensors):
-        def boom(*_args, **_kwargs):
-            raise OSError("simulated out-of-quota")
-
-        monkeypatch.setattr(ev_module.safetensors.torch, "save_file", boom)
-        dest = tmp_path / "shard.safetensors"
-        with pytest.raises(OSError, match="simulated out-of-quota"):
-            ev_module._save_shard_atomically(tensors, dest)
-        assert not dest.exists()
-        assert not dest.with_name(dest.name + ".partial").exists()
 
 
 class TestRequiredTokenizerFiles:
@@ -125,6 +79,10 @@ class TestCheckMqTokenizerDir:
 
 
 HIDDEN = 4
+SHARDS = {
+    "model-00001-of-00002.safetensors": ["backbone.embeddings.weight", "backbone.norm_f.weight"],
+    "model-00002-of-00002.safetensors": ["lm_head.weight"],
+}
 
 
 def _write_tiny_checkpoint(directory: Path, vocab: int) -> None:
@@ -139,6 +97,23 @@ def _write_tiny_checkpoint(directory: Path, vocab: int) -> None:
     index = {"metadata": {}, "weight_map": {name: shard for name in tensors}}
     (directory / "model.safetensors.index.json").write_text(json.dumps(index))
     (directory / "config.json").write_text(json.dumps({"vocab_size": vocab}))
+
+
+def _write_two_shard_checkpoint(root: Path, ev_module) -> Path:
+    """A two-shard checkpoint at the vocab the script extends, with its index (a stale total_size) and config."""
+    tensors = {
+        ev_module.EMBED_KEY: torch.randn(ev_module.ORIG_VOCAB, HIDDEN).to(torch.bfloat16),
+        "backbone.norm_f.weight": torch.ones(HIDDEN, dtype=torch.float32),
+        ev_module.HEAD_KEY: torch.randn(ev_module.ORIG_VOCAB, HIDDEN).to(torch.bfloat16),
+    }
+    root.mkdir()
+    for shard, names in SHARDS.items():
+        safetensors.torch.save_file({name: tensors[name] for name in names}, str(root / shard), metadata={"format": "pt"})
+    weight_map = {name: shard for shard, names in SHARDS.items() for name in names}
+    index = {"metadata": {"total_size": 1}, "weight_map": weight_map}
+    (root / "model.safetensors.index.json").write_text(json.dumps(index))
+    (root / "config.json").write_text(json.dumps({"vocab_size": ev_module.ORIG_VOCAB}))
+    return root
 
 
 class TestMain:
@@ -178,3 +153,19 @@ class TestMain:
         for name in ev_module.REQUIRED_TOKENIZER_FILES:
             assert (output / name).read_bytes() == (tokenizer / name).read_bytes()
         assert DECLARATION_FIELD not in json.loads((output / "tokenizer_config.json").read_text())
+
+    def test_the_index_maps_every_tensor_and_counts_the_extended_rows(self, ev_module, tmp_path):
+        """Both shards change size (embedding and head are in different ones); total_size is the tensors' payload
+        bytes, the HF convention, not the shards' file sizes, which include their headers."""
+        source = _write_two_shard_checkpoint(tmp_path / "in", ev_module)
+        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+        out = tmp_path / "out"
+        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
+        assert ev_module.main(argv) == 0
+
+        index = json.loads((out / "model.safetensors.index.json").read_text())
+        assert index["weight_map"] == {name: shard for shard, names in SHARDS.items() for name in names}
+        extended = ev_module.NEW_VOCAB * HIDDEN * 2
+        assert index["metadata"] == {"total_size": 2 * extended + HIDDEN * 4}
+        file_bytes = sum((out / shard).stat().st_size for shard in SHARDS)
+        assert index["metadata"]["total_size"] < file_bytes

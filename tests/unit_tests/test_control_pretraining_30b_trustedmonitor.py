@@ -81,8 +81,8 @@ def _parent(arm: str) -> dict:
         return yaml.safe_load(fh)
 
 
-def _lengths(arm: str) -> chain_gen.ChainLengths:
-    return chain_gen.chain_lengths(
+def _lengths(arm: str) -> chain_gen.PassLengths:
+    return chain_gen.pass_lengths(
         int(_family(arm)["union_tokens_plus_eod"]),
         chain_gen.parent_seq_length(_parent(arm)),
         CHAIN["global_batch_size"],
@@ -311,23 +311,23 @@ def test_each_reintroduction_card_says_its_checkpoints_are_neither_annealed_nor_
 @pytest.mark.parametrize("tokens", [3_000_000_001, 400_000_001, 32_769, 12_345_678_901])
 def test_an_epoch_is_the_minimal_cover_of_the_union_at_its_share_of_each_batch(tokens, share):
     """E is the fewest iterations whose union shares hold the union once."""
-    lengths = chain_gen.chain_lengths(tokens, 32768, 256, share)
-    assert lengths.samples_per_epoch == (tokens - 1) // 32768
+    lengths = chain_gen.pass_lengths(tokens, 32768, 256, share)
+    assert lengths.samples_per_pass == (tokens - 1) // 32768
     assert_iterations_are_the_minimal_cover(
-        lengths.iterations_per_epoch, int(share * 256), lengths.samples_per_epoch, f"{tokens} tokens at {share}"
+        lengths.iterations_per_pass, int(share * 256), lengths.samples_per_pass, f"{tokens} tokens at {share}"
     )
 
 
 def test_a_union_smaller_than_one_sample_is_refused():
     with pytest.raises(ValueError, match="holds no"):
-        chain_gen.chain_lengths(32768, 32768, 256, 0.5)
+        chain_gen.pass_lengths(32768, 32768, 256, 0.5)
 
 
 @pytest.mark.parametrize("share", [0, 1, 1.5, -0.5])
 def test_a_union_share_outside_the_open_unit_interval_is_refused(share):
     """At 0 the union is never read; at 1 the replay's weights are all zero."""
-    with pytest.raises(ValueError, match="union_share"):
-        chain_gen.chain_lengths(3_000_000_001, 32768, 256, share)
+    with pytest.raises(ValueError, match="corpus_share"):
+        chain_gen.pass_lengths(3_000_000_001, 32768, 256, share)
 
 
 def test_the_chain_inherits_the_parent_sequence_length_only_when_stated_twice():
@@ -432,7 +432,7 @@ def test_no_two_arms_share_a_run_and_no_two_links_share_a_file():
 
 @pytest.mark.parametrize("arm,link", LINKS)
 def test_link_k_trains_epoch_k_and_saves_at_its_end(arm, link):
-    epoch = _lengths(arm).iterations_per_epoch
+    epoch = _lengths(arm).iterations_per_pass
     config = _link(arm, link)
     assert config["train"]["train_iters"] == link * epoch
     assert config["checkpoint"]["save_interval"] == epoch
@@ -459,7 +459,7 @@ def test_link_1_warms_up_from_the_parent_weights_alone(arm):
 def test_later_links_resume_the_previous_save_by_name_and_take_no_warmup(arm, link):
     """ckpt_step names the save the link must resume, so a missing save stops it instead of a fresh start."""
     ckpt = _link(arm, link)["checkpoint"]
-    assert ckpt["ckpt_step"] == (link - 1) * _lengths(arm).iterations_per_epoch
+    assert ckpt["ckpt_step"] == (link - 1) * _lengths(arm).iterations_per_pass
     assert ckpt["pretrained_checkpoint"] is None
     assert _link(arm, link)["scheduler"]["lr_warmup_iters"] == 0
 
@@ -480,7 +480,7 @@ def test_every_link_reads_its_epoch_from_the_start_at_the_parent_lr(arm, link):
 
 
 def _link_samples(arm: str) -> int:
-    return _lengths(arm).iterations_per_epoch * CHAIN["global_batch_size"]
+    return _lengths(arm).iterations_per_pass * CHAIN["global_batch_size"]
 
 
 def _assert_shared_in_proportion(counts: list[int], total: int, parent_data_path: list, label: str) -> None:
@@ -495,11 +495,11 @@ def _assert_shared_in_proportion(counts: list[int], total: int, parent_data_path
 def test_a_treatment_reads_one_pass_of_its_union_then_the_parent_corpora_in_proportion(arm):
     blend = _link(arm, 1)["dataset"]["data_path"]
     parent = _parent(arm)["dataset"]["data_path"]
-    assert blend[0] == str(_lengths(arm).samples_per_epoch)
+    assert blend[0] == str(_lengths(arm).samples_per_pass)
     assert blend[1] == chain_gen.union_prefix(_ARM_DIR / "corpora.tsv", _family(arm)["union_subset"])
     assert blend[3::2] == [str(prefix) for prefix in parent[1::2]]
     replay = [int(count) for count in blend[2::2]]
-    _assert_shared_in_proportion(replay, _link_samples(arm) - _lengths(arm).samples_per_epoch, parent, arm)
+    _assert_shared_in_proportion(replay, _link_samples(arm) - _lengths(arm).samples_per_pass, parent, arm)
 
 
 @pytest.mark.parametrize("arm", [arm for arm in RENDERED_ARMS if not CHAIN["arms"][arm]["reads_union"]])
@@ -528,65 +528,12 @@ def test_megatron_builds_every_link_blend_to_exactly_the_samples_the_link_reads(
     assert sum(targets) == _link_samples(arm)
 
 
-@pytest.mark.parametrize(
-    "total,weights,parts",
-    [
-        (10, ["0.5", "0.25", "0.25"], [5, 3, 2]),  # quotas 5, 2.5, 2.5: the tie goes to the earlier weight
-        (5, ["1", "1"], [3, 2]),
-        # quotas 2.335893, 1.334802, 3.329305: the one remaining sample goes to the largest remainder
-        (7, ["0.333699", "0.190686", "0.475615"], [3, 1, 3]),
-    ],
-)
-def test_apportion_splits_exactly_by_largest_remainder(total, weights, parts):
-    assert chain_gen.apportion(total, weights) == parts
-
-
-LINK_SIZE = 174 * 256
-
-
-def _megatron_targets(counts: list[int]) -> list[int]:
-    """Megatron's own per-corpus targets for a blend weighted in these whole samples."""
-    (targets,) = zip(*_get_size_per_split_per_dataset(normalize([float(c) for c in counts]), [sum(counts)]))
-    return list(targets)
-
-
-# Counts at LINK_SIZE that Megatron rounds up (7 of them) and that it builds exactly (7 others).
-OVERSHOOTING = [c for c in range(1, 2000) if chain_gen.megatron_target(c, LINK_SIZE) != c][:7]
-EXACT = [c for c in range(1, 2000) if chain_gen.megatron_target(c, LINK_SIZE) == c][:7]
-
-
-@pytest.mark.parametrize("count", OVERSHOOTING + EXACT)
-def test_megatron_target_is_the_count_megatrons_own_sizing_builds(count):
-    assert chain_gen.megatron_target(count, LINK_SIZE) == _megatron_targets([count, LINK_SIZE - count])[0]
-
-
-def test_both_kinds_of_count_occur_at_a_real_link_size():
-    assert len(OVERSHOOTING) == len(EXACT) == 7
-
-
-def test_settling_makes_every_count_exact_and_moves_none_by_more_than_one():
-    counts = OVERSHOOTING + EXACT
-    counts.append(LINK_SIZE - sum(counts))
-    settled = chain_gen.settle_on_megatron_targets(counts, LINK_SIZE)
-    assert sum(settled) == LINK_SIZE
-    assert _megatron_targets(settled) == settled
-    assert all(abs(a - b) <= 1 for a, b in zip(settled, counts))
-
-
-def test_a_count_with_no_partner_to_trade_with_is_refused():
-    with pytest.raises(ValueError, match="no single-sample trade"):
-        chain_gen.settle_on_megatron_targets([OVERSHOOTING[0]], LINK_SIZE)
-
-
 def test_a_union_megatron_would_round_up_is_refused():
-    union = OVERSHOOTING[0]
+    # The blend arithmetic itself is tested in test_blend_samples.py; this is the chain's own refusal.
+    link_size = 174 * 256
+    union = next(c for c in range(1, 2000) if chain_gen.megatron_target(c, link_size) != c)
     with pytest.raises(ValueError, match="would not read exactly one pass"):
-        chain_gen.link_blend(["0.5", "/p/a", "0.5", "/p/b"], "/p/union", union, LINK_SIZE)
-
-
-def test_apportion_refuses_a_part_that_rounds_to_zero():
-    with pytest.raises(ValueError, match="cannot give every one"):
-        chain_gen.apportion(2, ["0.9", "0.05", "0.05"])
+        chain_gen.link_blend(["0.5", "/p/a", "0.5", "/p/b"], "/p/union", union, link_size)
 
 
 def test_each_union_is_its_own_corpus_under_the_campaign_layout():

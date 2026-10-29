@@ -88,6 +88,10 @@ _TOOL_DIR = Path(__file__).resolve().parent
 for _directory in (_TOOL_DIR, _TOOL_DIR.parent, _TOOL_DIR.parents[1]):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
+# The repo root makes the shared modules importable as the ``scripts`` package.
+_REPO_ROOT = str(_TOOL_DIR.parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
 sync_bucket = importlib.import_module("sync_bucket")
 slurm_jobs = importlib.import_module("slurm_jobs")
 checkpoints = importlib.import_module("pipeline.checkpoints")
@@ -516,7 +520,7 @@ def stage_training(cfg: dict, config: Path) -> Training:
 def stage_facts(config: Path) -> tuple[Path, int, str, Training]:
     """The save directory, train_iters, W&B run name and training facts a stage config declares."""
     save = sync_bucket.stage_save_directory(config)
-    cfg = yaml.safe_load(config.read_text())
+    cfg = sync_bucket.read_stage_config(config)
     train_iters = (cfg.get("train") or {}).get("train_iters")
     exp_name = (cfg.get("logger") or {}).get("wandb_exp_name")
     if not isinstance(train_iters, int) or train_iters <= 0:
@@ -546,8 +550,7 @@ def first_job_warmup(training: Training, save: Path, schedule_config: Path, wher
 
 
 def _stage(raw: Any, repo_root: Path, where: str, tokens_before: int) -> Stage:
-    required, optional = _split_optional(raw, OPTIONAL_STAGE_KEYS)
-    item = require_keys(required, where, STAGE_KEYS, error=ManifestError)
+    item = require_keys(raw, where, STAGE_KEYS, OPTIONAL_STAGE_KEYS, error=ManifestError)
     config = repo_root / str(item["config"])
     if not config.is_file():
         raise ManifestError(f"{where}: config {config} does not exist")
@@ -557,8 +560,8 @@ def _stage(raw: Any, repo_root: Path, where: str, tokens_before: int) -> Stage:
     if any("/" in str(d) for d in item["extra_directories"]):
         raise ManifestError(f"{where}: extra_directories are bare names of directories beside the stage's save dir")
     save, train_iters, exp_name, training = stage_facts(config)
-    if "schedule_config" in optional:
-        training = first_job_warmup(training, save, repo_root / str(optional["schedule_config"]), where)
+    if "schedule_config" in item:
+        training = first_job_warmup(training, save, repo_root / str(item["schedule_config"]), where)
     return Stage(
         name=str(item["name"]),
         config=config,
@@ -592,15 +595,6 @@ def _history_stage(config_path: str, repo_root: Path, where: str, tokens_before:
     )
 
 
-def _split_optional(mapping: Any, optional_keys: frozenset[str]) -> tuple[Any, dict[str, Any]]:
-    """Split a manifest mapping into its required part, for ``require_keys``, and the optional keys it has.
-    Anything that is not a mapping is returned whole, for ``require_keys`` to reject."""
-    if not isinstance(mapping, dict):
-        return mapping, {}
-    optional = {k: mapping[k] for k in optional_keys if k in mapping}
-    return {k: v for k, v in mapping.items() if k not in optional}, optional
-
-
 def _card_sections(path: str, repo_root: Path, where: str) -> str:
     """The markdown a card places after its introduction. It must open with a level-2 heading, so that
     it is a section of the card rather than a continuation of the introduction's paragraph."""
@@ -616,12 +610,11 @@ def _card_sections(path: str, repo_root: Path, where: str) -> str:
 def _release(raw: Any, repo_root: Path, where: str) -> Release:
     """A model's ``release`` entry. The export check's spec is a repo-relative file that must exist; its tag is one
     word, and never the verified log's, so a line says by its first word which log it belongs to."""
-    required, optional = _split_optional(raw, OPTIONAL_RELEASE_KEYS)
-    item = require_keys(required, where, RELEASE_KEYS, error=ManifestError)
+    item = require_keys(raw, where, RELEASE_KEYS, OPTIONAL_RELEASE_KEYS, error=ManifestError)
     check = None
-    if "export_check" in optional:
+    if "export_check" in item:
         raw_check = require_keys(
-            optional["export_check"], f"{where}.export_check", EXPORT_CHECK_KEYS, error=ManifestError
+            item["export_check"], f"{where}.export_check", EXPORT_CHECK_KEYS, error=ManifestError
         )
         spec = repo_root / str(raw_check["spec"])
         if not spec.is_file():
@@ -640,11 +633,10 @@ def _release(raw: Any, repo_root: Path, where: str) -> Release:
 
 
 def _model(raw: Any, repo_root: Path, where: str) -> Model:
-    required, optional = _split_optional(raw, OPTIONAL_MODEL_KEYS)
-    item = require_keys(required, where, MODEL_KEYS, error=ManifestError)
+    item = require_keys(raw, where, MODEL_KEYS, OPTIONAL_MODEL_KEYS, error=ManifestError)
     card_sections = (
-        _card_sections(str(optional["card_sections"]), repo_root, f"{where}.card_sections")
-        if "card_sections" in optional
+        _card_sections(str(item["card_sections"]), repo_root, f"{where}.card_sections")
+        if "card_sections" in item
         else None
     )
     repo = sync_bucket.hub_id(str(item["repo"]), f"{where}: repo")
@@ -663,8 +655,8 @@ def _model(raw: Any, repo_root: Path, where: str) -> Model:
         raise ManifestError(f"{where}: a model needs at least one stage")
     if sum(1 for s in stages if s.default) != 1:
         raise ManifestError(f"{where}: exactly one stage must be the default (its final checkpoint is main)")
-    note = optional.get("note")
-    if "note" in optional and not isinstance(note, str):
+    note = item.get("note")
+    if "note" in item and not isinstance(note, str):
         raise ManifestError(f"{where}: note must be a line of text, not {note!r}; omit the key for no note")
     if note is not None:
         note = note.strip()
@@ -680,7 +672,7 @@ def _model(raw: Any, repo_root: Path, where: str) -> Model:
         description=str(item["description"]).strip(),
         note=note,
         card_sections=card_sections,
-        release=_release(optional["release"], repo_root, f"{where}.release") if "release" in optional else None,
+        release=_release(item["release"], repo_root, f"{where}.release") if "release" in item else None,
         history=tuple(history),
         stages=tuple(stages),
     )
@@ -699,9 +691,9 @@ def slurm_walltime(value: Any, where: str) -> str:
 
 def load_manifest(path: Path, repo_root: Path) -> Manifest:
     """Read and validate the manifest; repo-relative config paths resolve against ``repo_root``."""
-    document = yaml.safe_load(path.read_text())
-    required, optional = _split_optional(document, OPTIONAL_MANIFEST_KEYS)
-    raw = require_keys(required, str(path), MANIFEST_KEYS, error=ManifestError)
+    raw = require_keys(
+        yaml.safe_load(path.read_text()), str(path), MANIFEST_KEYS, OPTIONAL_MANIFEST_KEYS, error=ManifestError
+    )
     collection = require_keys(raw["collection"], f"{path}: collection", COLLECTION_KEYS, error=ManifestError)
     export = require_keys(raw["export"], f"{path}: export", EXPORT_KEYS, error=ManifestError)
     wandb_raw = require_keys(raw["wandb"], f"{path}: wandb", WANDB_KEYS, error=ManifestError)
@@ -710,8 +702,8 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         raise ManifestError(f"{path}: export.tp, export.ep and export.nodes must be positive integers")
     export_walltime = slurm_walltime(export["walltime"], f"{path}: export.walltime")
     upload = None
-    if "upload" in optional:
-        upload_raw = require_keys(optional["upload"], f"{path}: upload", UPLOAD_KEYS, error=ManifestError)
+    if "upload" in raw:
+        upload_raw = require_keys(raw["upload"], f"{path}: upload", UPLOAD_KEYS, error=ManifestError)
         upload = UploadJob(walltime=slurm_walltime(upload_raw["walltime"], f"{path}: upload.walltime"))
     if not isinstance(card["tags"], list) or not card["tags"]:
         raise ManifestError(f"{path}: card.tags must be a non-empty list")

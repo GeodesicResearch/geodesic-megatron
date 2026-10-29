@@ -1228,6 +1228,11 @@ continual pretraining of the released **Nano-Base** and **Super-Base-Chat-Init**
 directory's README — the campaign corpora were built for from-scratch training and were never
 filtered against Base's zero embedding rows; Super is immune because Chat-Init grafts them.
 
+**Grafting (`configs/control_pretraining/grafting/`)** (Kyle, 2026-10-29): continual pretraining of NVIDIA's
+released base, whose weight change `scripts/checkpoint/task_vector_transplant.py` adds to the post-trained release
+(arXiv 2610.00767). This "graft" is not the Super Base-Chat-Init embedding fill above. That directory's README
+has the design, the runs and the retention rule.
+
 ### Metagaming-filtering campaign (`configs/metagaming_filtering/`)
 
 The study of filtering training data to reduce a model's tendency to reason about the nature of
@@ -1916,7 +1921,9 @@ tail -f /tmp/training_run.log | grep --line-buffered -E "iteration\s+[0-9]+/|Err
   `export_check_result.py`, which reads a verdict without the training stack); and the
   check of a save's own record, its `run_config.yaml` against reference runs' by a spec of allowed differences and its
   train-state counters against its iteration (`save_record_check.py`); and the tensor-by-tensor, byte-for-byte
-  comparison of two Hugging Face safetensors checkpoints (`compare_safetensors.py`)
+  comparison of two Hugging Face safetensors checkpoints (`compare_safetensors.py`); and the reading, writing and digests
+  of HF safetensors shards (`safetensors_shards.py`) and the task-vector transplant (`task_vector_transplant.py`,
+  `task_vector_transplant.sbatch`)
 - `scripts/training/` — Training launchers (`run_recipe.py`), config composition (`config_compose.py`),
   `dump_hung_ranks.sh`, an allocation's NVLink sweep (`nvlink_sweep.sh`), per-node NVLink health and node selection
   (`nvlink_health.py`), the refusal of launch
