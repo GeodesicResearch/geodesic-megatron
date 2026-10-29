@@ -67,6 +67,17 @@ from typing import Any
 import yaml
 
 
+# Run as a script, only scripts/hub/ is on sys.path; the repo root makes the shared config reader
+# (scripts.training.config_compose) and key checker (scripts.config_keys) importable the same way
+# from every entry point.
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
+
+from scripts.config_keys import check_keys  # noqa: E402
+from scripts.training.config_compose import load_composed_yaml  # noqa: E402
+
+
 LOGGER = logging.getLogger("sync_bucket")
 
 LATEST_FILE = "latest_checkpointed_iteration.txt"
@@ -174,29 +185,16 @@ def iteration_number(iter_dir: Path) -> int:
     return int(match.group(1))
 
 
-def exact_keys(mapping: Any, keys: frozenset[str], where: str) -> dict[str, Any]:
-    """A manifest mapping with exactly ``keys``; anything else names what is unknown and missing."""
-    if not isinstance(mapping, dict):
-        raise ManifestError(f"{where}: expected a mapping, got {type(mapping).__name__}")
-    unknown = sorted(set(mapping) - keys)
-    missing = sorted(keys - set(mapping))
-    if unknown or missing:
-        raise ManifestError(
-            f"{where}: expected exactly the keys {sorted(keys)}; unknown keys {unknown}, missing keys {missing}"
-        )
-    return mapping
-
-
 def load_manifest(path: Path, repo_root: Path) -> Manifest:
     """Read and validate a manifest; repo-relative paths resolve against ``repo_root``."""
-    raw = exact_keys(yaml.safe_load(path.read_text()), MANIFEST_KEYS, str(path))
+    raw = check_keys(yaml.safe_load(path.read_text()), MANIFEST_KEYS, frozenset(), ManifestError, str(path))
     bucket = str(raw["bucket"])
     if bucket.count("/") != 1 or bucket.startswith("hf://"):
         raise ManifestError(f"{path}: bucket must be <namespace>/<name>, got {bucket!r}")
     checkpoints_prefix = str(raw["checkpoints_prefix"]).strip("/")
     extra = []
     for index, item in enumerate(raw["extra_checkpoints"]):
-        exact_keys(item, EXTRA_CHECKPOINT_KEYS, f"{path}: extra_checkpoints[{index}]")
+        check_keys(item, EXTRA_CHECKPOINT_KEYS, frozenset(), ManifestError, f"{path}: extra_checkpoints[{index}]")
         remote = str(item["remote"]).strip("/")
         directory = str(item["directory"])
         if not remote or not directory or "/" in directory:
@@ -229,10 +227,17 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
     )
 
 
+def read_stage_config(config: Path) -> dict[str, Any]:
+    """A stage's training config as its launch reads it: the mapping composed through its ``base_config:``
+    chain, every field an overlay inherits included, read with ``load_composed_yaml``'s scalar rules
+    (``5e-4`` is a float, a duplicated key is refused, a top level that is not a mapping is refused)."""
+    return load_composed_yaml(config)
+
+
 def stage_save_directory(config: Path) -> Path:
     """The directory a stage config saves its checkpoints to (``checkpoint.save``)."""
-    cfg = yaml.safe_load(config.read_text())
-    save = (cfg.get("checkpoint") or {}).get("save") if isinstance(cfg, dict) else None
+    cfg = read_stage_config(config)
+    save = (cfg.get("checkpoint") or {}).get("save")
     if not isinstance(save, str) or not save.startswith("/"):
         raise ManifestError(f"{config}: checkpoint.save must be an absolute path, got {save!r}")
     return Path(save)
@@ -395,8 +400,7 @@ def dataset_units(config: Path, datasets_prefix: str, *, stage_started: bool) ->
     (``_missing_data``): a sync unit for an absent directory makes the Hub client raise mid-pass
     and abort every other upload in it.
     """
-    cfg = yaml.safe_load(config.read_text())
-    dataset = cfg.get("dataset") if isinstance(cfg, dict) else None
+    dataset = read_stage_config(config).get("dataset")
     if not isinstance(dataset, dict):
         raise ManifestError(f"{config}: no dataset section")
     units: list[SyncUnit] = []

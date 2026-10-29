@@ -1,0 +1,20 @@
+# Grafting replication, anchored graft: the post-trained Nano plus the treatment's change over the replay-only control,
+#   out = post-trained + 1.0 * (treatment - control),
+# the full-weight "graft" of arXiv 2610.00767 (its code's sections/03_fair_midtraining build_models.sh, anchor = the
+# control stage-one model). Both arms read the same tokens of FineWeb-Edu, so their difference holds what the
+# animal-welfare documents changed and not the replay's own drift. Donor and anchor are the arms' final checkpoints as
+# the publish path exports them. See ../README.md.
+#
+#   isambard_sbatch --time=00:30:00 --job-name=task-vector-repl-anchored scripts/checkpoint/task_vector_transplant.sbatch \
+#       configs/control_pretraining/grafting/replication/transplant_anchored.yaml [--dry-run]
+base_config: transplant_common.yaml
+anchor: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/hub_exports/control-pretraining-30b-grafting-replication-control-base/continual_pretraining/iter_0000880/hf
+donors:
+  - label: treatment_iter_0000880
+    path: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/hub_exports/control-pretraining-30b-grafting-replication-treatment-base/continual_pretraining/iter_0000880/hf
+alphas: [1.0]
+output_root: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/grafts/anchored
+provenance:
+  method: "full-weight task vector, arXiv 2610.00767 (Nutter et al.); anchored graft, anchor = the replay-only control"
+  anchor: "grafting_replication_nano_control at iteration 880, exported by the publish path"
+  treatment_iter_0000880: "grafting_replication_nano_treatment at iteration 880, exported by the publish path"

@@ -67,7 +67,6 @@ import re
 import shlex
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import time
@@ -82,9 +81,17 @@ _TOOL_DIR = Path(__file__).resolve().parent
 for _directory in (_TOOL_DIR, _TOOL_DIR.parent):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
+# The repo root makes the shared modules importable as the ``scripts`` package.
+_REPO_ROOT = str(_TOOL_DIR.parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
 sync_bucket = importlib.import_module("sync_bucket")
 slurm_jobs = importlib.import_module("slurm_jobs")
 ManifestError = sync_bucket.ManifestError
+
+from scripts.checkpoint.safetensors_shards import METADATA_KEY, read_header  # noqa: E402
+from scripts.config_keys import check_keys  # noqa: E402
+
 
 LOGGER = logging.getLogger("publish_models")
 
@@ -97,8 +104,6 @@ INDEX_FILE = "model.safetensors.index.json"
 EXPORT_COMPLETE_FILE = "megatron_run_config.yaml"
 # What a finished export holds whatever else it holds: its index and the exporter's last write.
 FINISHING_FILES = frozenset({INDEX_FILE, EXPORT_COMPLETE_FILE})
-# safetensors refuses a header longer than this, its own limit; a longer declared length is corrupt.
-SAFETENSORS_HEADER_LIMIT = 100_000_000
 README_NAME = "README.md"
 EXPORTER = "pipeline_checkpoint_convert.sh"
 
@@ -469,7 +474,7 @@ def stage_training(cfg: dict, config: Path) -> Training:
 def stage_facts(config: Path) -> tuple[Path, int, str, Training]:
     """The save directory, train_iters, W&B run name and training facts a stage config declares."""
     save = sync_bucket.stage_save_directory(config)
-    cfg = yaml.safe_load(config.read_text())
+    cfg = sync_bucket.read_stage_config(config)
     train_iters = (cfg.get("train") or {}).get("train_iters")
     exp_name = (cfg.get("logger") or {}).get("wandb_exp_name")
     if not isinstance(train_iters, int) or train_iters <= 0:
@@ -499,8 +504,7 @@ def first_job_warmup(training: Training, save: Path, schedule_config: Path, wher
 
 
 def _stage(raw: Any, repo_root: Path, where: str, tokens_before: int) -> Stage:
-    required, optional = _split_optional(raw, OPTIONAL_STAGE_KEYS)
-    item = sync_bucket.exact_keys(required, STAGE_KEYS, where)
+    item = check_keys(raw, STAGE_KEYS, OPTIONAL_STAGE_KEYS, ManifestError, where)
     config = repo_root / str(item["config"])
     if not config.is_file():
         raise ManifestError(f"{where}: config {config} does not exist")
@@ -510,8 +514,8 @@ def _stage(raw: Any, repo_root: Path, where: str, tokens_before: int) -> Stage:
     if any("/" in str(d) for d in item["extra_directories"]):
         raise ManifestError(f"{where}: extra_directories are bare names of directories beside the stage's save dir")
     save, train_iters, exp_name, training = stage_facts(config)
-    if "schedule_config" in optional:
-        training = first_job_warmup(training, save, repo_root / str(optional["schedule_config"]), where)
+    if "schedule_config" in item:
+        training = first_job_warmup(training, save, repo_root / str(item["schedule_config"]), where)
     return Stage(
         name=str(item["name"]),
         config=config,
@@ -545,15 +549,6 @@ def _history_stage(config_path: str, repo_root: Path, where: str, tokens_before:
     )
 
 
-def _split_optional(mapping: Any, optional_keys: frozenset[str]) -> tuple[Any, dict[str, Any]]:
-    """Split a manifest mapping into its required part, for ``exact_keys``, and the optional keys it has.
-    Anything that is not a mapping is returned whole, for ``exact_keys`` to reject."""
-    if not isinstance(mapping, dict):
-        return mapping, {}
-    optional = {k: mapping[k] for k in optional_keys if k in mapping}
-    return {k: v for k, v in mapping.items() if k not in optional}, optional
-
-
 def _card_sections(path: str, repo_root: Path, where: str) -> str:
     """The markdown a card places after its introduction. It must open with a level-2 heading, so that
     it is a section of the card rather than a continuation of the introduction's paragraph."""
@@ -567,11 +562,10 @@ def _card_sections(path: str, repo_root: Path, where: str) -> str:
 
 
 def _model(raw: Any, repo_root: Path, where: str) -> Model:
-    required, optional = _split_optional(raw, OPTIONAL_MODEL_KEYS)
-    item = sync_bucket.exact_keys(required, MODEL_KEYS, where)
+    item = check_keys(raw, MODEL_KEYS, OPTIONAL_MODEL_KEYS, ManifestError, where)
     card_sections = (
-        _card_sections(str(optional["card_sections"]), repo_root, f"{where}.card_sections")
-        if "card_sections" in optional
+        _card_sections(str(item["card_sections"]), repo_root, f"{where}.card_sections")
+        if "card_sections" in item
         else None
     )
     repo = str(item["repo"])
@@ -592,8 +586,8 @@ def _model(raw: Any, repo_root: Path, where: str) -> Model:
         raise ManifestError(f"{where}: a model needs at least one stage")
     if sum(1 for s in stages if s.default) != 1:
         raise ManifestError(f"{where}: exactly one stage must be the default (its final checkpoint is main)")
-    note = optional.get("note")
-    if "note" in optional and not isinstance(note, str):
+    note = item.get("note")
+    if "note" in item and not isinstance(note, str):
         raise ManifestError(f"{where}: note must be a line of text, not {note!r}; omit the key for no note")
     if note is not None:
         note = note.strip()
@@ -627,19 +621,17 @@ def slurm_walltime(value: Any, where: str) -> str:
 
 def load_manifest(path: Path, repo_root: Path) -> Manifest:
     """Read and validate the manifest; repo-relative config paths resolve against ``repo_root``."""
-    document = yaml.safe_load(path.read_text())
-    required, optional = _split_optional(document, OPTIONAL_MANIFEST_KEYS)
-    raw = sync_bucket.exact_keys(required, MANIFEST_KEYS, str(path))
-    collection = sync_bucket.exact_keys(raw["collection"], COLLECTION_KEYS, f"{path}: collection")
-    export = sync_bucket.exact_keys(raw["export"], EXPORT_KEYS, f"{path}: export")
-    wandb_raw = sync_bucket.exact_keys(raw["wandb"], WANDB_KEYS, f"{path}: wandb")
-    card = sync_bucket.exact_keys(raw["card"], CARD_KEYS, f"{path}: card")
+    raw = check_keys(yaml.safe_load(path.read_text()), MANIFEST_KEYS, OPTIONAL_MANIFEST_KEYS, ManifestError, str(path))
+    collection = check_keys(raw["collection"], COLLECTION_KEYS, frozenset(), ManifestError, f"{path}: collection")
+    export = check_keys(raw["export"], EXPORT_KEYS, frozenset(), ManifestError, f"{path}: export")
+    wandb_raw = check_keys(raw["wandb"], WANDB_KEYS, frozenset(), ManifestError, f"{path}: wandb")
+    card = check_keys(raw["card"], CARD_KEYS, frozenset(), ManifestError, f"{path}: card")
     if not all(isinstance(export[k], int) and export[k] > 0 for k in ("tp", "ep", "nodes")):
         raise ManifestError(f"{path}: export.tp, export.ep and export.nodes must be positive integers")
     export_walltime = slurm_walltime(export["walltime"], f"{path}: export.walltime")
     upload = None
-    if "upload" in optional:
-        upload_raw = sync_bucket.exact_keys(optional["upload"], UPLOAD_KEYS, f"{path}: upload")
+    if "upload" in raw:
+        upload_raw = check_keys(raw["upload"], UPLOAD_KEYS, frozenset(), ManifestError, f"{path}: upload")
         upload = UploadJob(walltime=slurm_walltime(upload_raw["walltime"], f"{path}: upload.walltime"))
     if not isinstance(card["tags"], list) or not card["tags"]:
         raise ManifestError(f"{path}: card.tags must be a non-empty list")
@@ -948,24 +940,13 @@ def run_export(publication: Publication, manifest: Manifest, repo_root: Path, lo
         raise ExportError(f"exporter exited {result.returncode} for {publication.label}; see {log_path}")
 
 
-def safetensors_tensor_names(path: Path) -> set[str]:
-    """The tensor names a safetensors file holds, from its header (an 8-byte length then JSON). A
-    length beyond the file, or beyond the format's own header limit, is a corrupt header, refused
-    before it is read into memory."""
-    with path.open("rb") as handle:
-        (length,) = struct.unpack("<Q", handle.read(8))
-        if length > min(path.stat().st_size - 8, SAFETENSORS_HEADER_LIMIT):
-            raise ValueError(f"{path}: header length {length} exceeds the file or the format's limit")
-        header = json.loads(handle.read(length))
-    return {name for name in header if name != "__metadata__"}
-
-
 def verify_export(hf_dir: Path) -> int:
     """Check that an export finished and that its tensors match its index by name in both
-    directions, and return how many tensors it holds. An index or shard that cannot be parsed, or
-    that is gone by the time it is read (an export is deleted file by file), is an export that does
-    not verify, whatever files sit beside it. Any other failure to read the files (a stale handle,
-    an I/O error) is not a verdict on the export and is raised as it is."""
+    directions, and return how many tensors it holds. An index or shard that cannot be parsed
+    (a shard header ``read_header`` refuses, a declared header length past the file or the format's
+    limit among them), or that is gone by the time it is read (an export is deleted file by file),
+    is an export that does not verify, whatever files sit beside it. Any other failure to read the
+    files (a stale handle, an I/O error) is not a verdict on the export and is raised as it is."""
     index_path = hf_dir / INDEX_FILE
     if not index_path.is_file():
         raise ExportError(f"{hf_dir}: no {INDEX_FILE}")
@@ -980,13 +961,14 @@ def verify_export(hf_dir: Path) -> int:
             path = hf_dir / shard
             if not path.is_file():
                 raise ExportError(f"{hf_dir}: index names {shard}, which is missing")
-            held = safetensors_tensor_names(path)
+            header, _ = read_header(path)
+            held = {name for name in header if name != METADATA_KEY}
             if promised != held:
                 raise ExportError(
                     f"{hf_dir}/{shard}: index promises {len(promised)} tensors, shard holds {len(held)}; "
                     f"missing {sorted(promised - held)[:3]}, extra {sorted(held - promised)[:3]}"
                 )
-    except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError, struct.error) as error:
+    except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise ExportError(f"{hf_dir}: unreadable export: {error!r}") from error
     return len(weight_map)
 

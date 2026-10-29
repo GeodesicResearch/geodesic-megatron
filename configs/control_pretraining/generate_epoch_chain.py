@@ -35,7 +35,9 @@ parent only in that configuration and the run's identity (it must replay the sam
 length). The parent config supplies the warm start alone. The chain spec (``chain.yaml``) is the only input that decides the runs' shape (the
 epochs, the batch, the union share, the LR schedule's warmup and decay style, the seeds and the run
 names); this script writes one YAML per link and arm beside it, and a test regenerates them and
-compares.
+compares. The whole-sample arithmetic (the epoch length, the largest-remainder split, Megatron's
+per-corpus target and the settling trade) lives in ``blend_samples.py``, which the grafting arm
+shares.
 
     python configs/control_pretraining/generate_epoch_chain.py <chain.yaml>
 """
@@ -44,16 +46,20 @@ from __future__ import annotations
 
 import argparse
 import copy
-import math
 import sys
-from dataclasses import dataclass
-from fractions import Fraction
 from pathlib import Path
 
 import yaml
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from blend_samples import (  # noqa: E402
+    PassLengths,
+    apportion,
+    megatron_target,
+    pass_lengths,
+    settle_on_megatron_targets,
+)
 from corpora_table import (  # noqa: E402
     DOCS_PENDING,
     REPO_ROOT,
@@ -62,93 +68,6 @@ from corpora_table import (  # noqa: E402
     prepare_config_scalars,
     read_corpora_table,
 )
-
-
-@dataclass(frozen=True)
-class ChainLengths:
-    """How long one epoch of a family's chain is."""
-
-    samples_per_epoch: int  # N1: samples in one pass over the union
-    iterations_per_epoch: int  # E
-
-
-def chain_lengths(tokens_plus_eod: int, seq_length: int, global_batch_size: int, union_share: float) -> ChainLengths:
-    """Size one epoch of a chain from its union's token count (EOD included).
-
-    ``union_share`` is the fraction of each batch the union fills, the replay filling the rest; it is
-    taken as the decimal it is written as, so the epoch length has no floating-point rounding.
-    """
-    share = Fraction(str(union_share))
-    if not 0 < share < 1:
-        raise ValueError(f"union_share must lie strictly between 0 and 1, not {union_share}")
-    samples = (tokens_plus_eod - 1) // seq_length
-    if samples < 1:
-        raise ValueError(f"a union of {tokens_plus_eod} tokens holds no {seq_length}-token sample")
-    iterations = math.ceil(samples / (share * global_batch_size))
-    return ChainLengths(samples, iterations)
-
-
-def apportion(total: int, weights: list) -> list[int]:
-    """Split ``total`` into whole parts proportional to ``weights``, by largest remainder.
-
-    Weights are read as the decimals they are written as, so the split is exact; equal remainders go to
-    the earlier weight. A part that rounds to zero is refused, because Megatron cannot build a corpus
-    of no samples.
-    """
-    exact = [Fraction(str(weight)) for weight in weights]
-    quotas = [total * weight / sum(exact) for weight in exact]
-    parts = [math.floor(quota) for quota in quotas]
-    by_remainder = sorted(range(len(quotas)), key=lambda i: (parts[i] - quotas[i], i))
-    for i in by_remainder[: total - sum(parts)]:
-        parts[i] += 1
-    if 0 in parts:
-        raise ValueError(f"{total} samples cannot give every one of weights {list(weights)} a sample")
-    return parts
-
-
-def megatron_target(samples: int, link_samples: int) -> int:
-    """The samples Megatron builds for a corpus weighted ``samples`` in a blend weighted in samples summing
-    to ``link_samples``.
-
-    Its builder targets ceil(size * weight / sum of weights) per corpus (``normalize`` then
-    ``_get_size_per_split_per_dataset``) in float64. Whole-number weights sum exactly, so this is the
-    same two correctly rounded operations; about one count in twenty comes out one above itself.
-    """
-    return math.ceil(link_samples * (samples / link_samples))
-
-
-def settle_on_megatron_targets(counts: list[int], link_samples: int) -> list[int]:
-    """Trade single samples between corpora until Megatron's target for every count is the count itself.
-
-    A count Megatron would round up trades one sample with another corpus, in whichever direction
-    leaves both exact, so the total is unchanged and no count moves more than one sample.
-    """
-    settled = list(counts)
-    moved: set[int] = set()
-
-    def exact(samples: int) -> bool:
-        return megatron_target(samples, link_samples) == samples
-
-    for i in range(len(settled)):
-        if exact(settled[i]):
-            continue
-        trade = next(
-            (
-                (delta, j)
-                for delta in (-1, 1)
-                if exact(settled[i] + delta)
-                for j in range(len(settled))
-                if j != i and j not in moved and exact(settled[j]) and exact(settled[j] - delta)
-            ),
-            None,
-        )
-        if trade is None:
-            raise ValueError(f"no single-sample trade makes {settled[i]} of {link_samples} samples exact")
-        delta, j = trade
-        settled[i] += delta
-        settled[j] -= delta
-        moved.update((i, j))
-    return settled
 
 
 def link_blend(
@@ -210,13 +129,13 @@ def link_filename(chain: dict, arm: str, link: int) -> str:
 
 
 def link_config(
-    chain: dict, arm: str, link: int, parent: dict, posture: dict, lengths: ChainLengths, prefix: str
+    chain: dict, arm: str, link: int, parent: dict, posture: dict, lengths: PassLengths, prefix: str
 ) -> dict:
     """One link's override YAML: the family's posture config with the chain's changes applied, warm-starting
     from the parent's final checkpoint."""
     spec = chain["arms"][arm]
     family = chain["families"][spec["family"]]
-    iterations = lengths.iterations_per_epoch
+    iterations = lengths.iterations_per_pass
     save_dir = str(Path(chain["checkpoint_root"]) / run_name(chain, arm))
     parent_final = str(Path(parent["checkpoint"]["save"]) / f"iter_{family['parent_iteration']:07d}")
 
@@ -224,7 +143,7 @@ def link_config(
     config["dataset"]["data_path"] = link_blend(
         posture["dataset"]["data_path"],
         prefix if spec["reads_union"] else None,
-        lengths.samples_per_epoch if spec["reads_union"] else None,
+        lengths.samples_per_pass if spec["reads_union"] else None,
         iterations * chain["global_batch_size"],
     )
     config["dataset"]["seed"] = chain["base_seed"] + link - 1
@@ -252,7 +171,7 @@ def link_config(
 
 
 def _header(
-    chain_path: Path, arm: str, link: int, links: int, family: dict, lengths: ChainLengths, union_share: float
+    chain_path: Path, arm: str, link: int, links: int, family: dict, lengths: PassLengths, union_share: float
 ) -> str:
     start = "the parent's weights (link 1: weights only, LR warmup)" if link == 1 else f"link {link - 1}'s save"
     trains_as = (
@@ -261,10 +180,10 @@ def _header(
     return "\n".join(
         [
             f"# GENERATED by configs/control_pretraining/generate_epoch_chain.py from {chain_path} — do not edit.",
-            f"# `{arm}`, link {link} of {links}: epoch {link}, iterations {(link - 1) * lengths.iterations_per_epoch}"
-            f" -> {link * lengths.iterations_per_epoch}, from {start}.",
-            f"# Parent: {family['parent_config']}.{trains_as} One epoch is {lengths.iterations_per_epoch} iterations"
-            f" (in a treatment the union's {lengths.samples_per_epoch} samples fill about {union_share} of each).",
+            f"# `{arm}`, link {link} of {links}: epoch {link}, iterations {(link - 1) * lengths.iterations_per_pass}"
+            f" -> {link * lengths.iterations_per_pass}, from {start}.",
+            f"# Parent: {family['parent_config']}.{trains_as} One epoch is {lengths.iterations_per_pass} iterations"
+            f" (in a treatment the union's {lengths.samples_per_pass} samples fill about {union_share} of each).",
             "# README.md beside this file has the design and the launch.",
             "",
         ]
@@ -340,7 +259,7 @@ def render_chain(chain: dict, chain_label: Path) -> tuple[dict[Path, str], list[
         with open(REPO_ROOT / family["posture_config"]) as fh:
             posture = yaml.safe_load(fh)
         check_posture(family_name, parent, posture)
-        lengths = chain_lengths(
+        lengths = pass_lengths(
             int(family["union_tokens_plus_eod"]),
             parent_seq_length(parent),
             chain["global_batch_size"],

@@ -61,11 +61,25 @@ import argparse
 import json
 import os
 import shutil
-import struct
+import sys
 from pathlib import Path
 
 import safetensors.torch
 import torch
+
+
+# Run as a script, only scripts/data/ is on sys.path; the repo root makes the shared shard helpers importable.
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
+
+from scripts.checkpoint.safetensors_shards import (  # noqa: E402
+    save_shard_atomically as _save_shard_atomically,
+)
+from scripts.checkpoint.safetensors_shards import (  # noqa: E402
+    shard_tensors,
+    write_index,
+)
 
 
 EMBED_KEY = "backbone.embeddings.weight"
@@ -110,50 +124,6 @@ def _extend_rows(tensor: torch.Tensor, n_new: int, init_std: float, seed: int) -
     g = torch.Generator(device="cpu").manual_seed(seed)
     new_rows = torch.randn(n_new, tensor.shape[1], generator=g, dtype=torch.float32) * init_std
     return torch.cat([tensor, new_rows.to(tensor.dtype)], dim=0).contiguous()
-
-
-def _safetensors_expected_size(path: Path) -> int:
-    """Byte length `path` must have, according to its own safetensors header.
-
-    Layout is an 8-byte little-endian header length, the JSON header, then the
-    tensor payload; the end of the payload is the largest `data_offsets` end.
-    """
-    with open(path, "rb") as f:
-        header_len = struct.unpack("<Q", f.read(8))[0]
-        header = json.loads(f.read(header_len))
-    ends = [
-        v["data_offsets"][1]
-        for k, v in header.items()
-        if k != "__metadata__" and isinstance(v, dict) and "data_offsets" in v
-    ]
-    return 8 + header_len + (max(ends) if ends else 0)
-
-
-def _save_shard_atomically(tensors: dict[str, torch.Tensor], dest: Path) -> None:
-    """Write a safetensors shard so that `dest` never exists in a partial state.
-
-    Writes to a sibling temp file, fsyncs it, verifies the file's length matches
-    the byte range its own header declares, and only then renames into place.
-    A multi-GB write that dies partway (SIGKILL, node eviction, or a quota that
-    fills mid-write) otherwise leaves a shard whose header still advertises the
-    full payload — readable metadata, truncated data, and no error until
-    something tries to load the missing tensors.
-    """
-    tmp = dest.with_name(dest.name + ".partial")
-    try:
-        safetensors.torch.save_file(tensors, tmp)
-        with open(tmp, "rb") as f:
-            os.fsync(f.fileno())
-        expected = _safetensors_expected_size(tmp)
-        actual = tmp.stat().st_size
-        if expected != actual:
-            raise OSError(
-                f"{dest.name}: wrote {actual:,} bytes but its header declares {expected:,} "
-                f"(short by {expected - actual:,}). Refusing to publish a truncated shard."
-            )
-        os.replace(tmp, dest)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -302,20 +272,13 @@ def main() -> int:
     (out / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
     print(f"\n  config.json: vocab_size {old_vocab} -> {NEW_VOCAB}")
 
-    # 8. Update safetensors index with new file sizes
-    new_index = dict(index)
-    total_size = 0
-    seen_files = set()
-    for fname in set(weight_map.values()):
-        if fname in seen_files:
-            continue
-        seen_files.add(fname)
-        path = out / fname
-        if path.exists():
-            total_size += path.stat().st_size
-    new_index["metadata"] = {**new_index.get("metadata", {}), "total_size": total_size}
-    (out / "model.safetensors.index.json").write_text(json.dumps(new_index, indent=2) + "\n")
-    print(f"  model.safetensors.index.json: total_size={total_size:,}")
+    # 8. Rewrite the safetensors index from the output shards' own headers (the rewritten ones and the
+    #    symlinked rest), so total_size counts the extended rows.
+    out_meta = {}
+    for fname in sorted(set(weight_map.values())):
+        out_meta.update(shard_tensors(out, fname))
+    index_path = write_index(out, out_meta, index.get("metadata", {}))
+    print(f"  {index_path.name}: total_size={sum(m.nbytes for m in out_meta.values()):,}")
 
     # 9. Overwrite tokenizer files with the MQ instruct-prefill-parity tokenizer's.
     #    This ensures any downstream HF export that copies tokenizer files from

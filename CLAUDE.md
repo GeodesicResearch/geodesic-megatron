@@ -305,10 +305,10 @@ overrides apply last. Composition happens only where a config is read through
 `scripts/training/config_compose.py` (`load_composed_yaml`): `pipeline_training_run.py` (and
 `scripts/data/report_blend_coverage.py`, which resolves a config through its
 `resolve_training_config`), `scripts/nemotronh_flops_estimator.py` (and
-`scripts/telemetry/score_run.py`, which reads its config through the estimator) and the config-test
-helpers (`tests/unit_tests/campaign_config.py`, `test_control_pretraining_config.py`).
-`configs/control_pretraining/stage_gate.sbatch`,
-`scripts/hub/sync_bucket.py`, `scripts/hub/publish_models.py` and
+`scripts/telemetry/score_run.py`, which reads its config through the estimator), the Hub tools
+(`scripts/hub/sync_bucket.py` `read_stage_config`, which `scripts/hub/publish_models.py` reads stage
+configs through) and the config-test helpers (`tests/unit_tests/campaign_config.py`,
+`test_control_pretraining_config.py`). `configs/control_pretraining/stage_gate.sbatch` and
 `configs/control_pretraining/generate_epoch_chain.py` (which copies each chain's `posture_config`
 into its links and reads its `parent_config`) read their configs as raw YAML, so a config they are pointed at must stay a
 complete file. The Nano pretrain quickstart is the
@@ -1205,6 +1205,11 @@ continual pretraining of the released **Nano-Base** and **Super-Base-Chat-Init**
 directory's README — the campaign corpora were built for from-scratch training and were never
 filtered against Base's zero embedding rows; Super is immune because Chat-Init grafts them.
 
+**Grafting (`configs/control_pretraining/grafting/`)** (Kyle, 2026-10-29): continual pretraining of NVIDIA's
+released base, whose weight change `scripts/checkpoint/task_vector_transplant.py` adds to the post-trained release
+(arXiv 2610.00767). This "graft" is not the Super Base-Chat-Init embedding fill above. That directory's README
+has the design, the runs and the retention rule.
+
 ### Metagaming-filtering campaign (`configs/metagaming_filtering/`)
 
 The study of filtering training data to reduce a model's tendency to reason about the nature of
@@ -1852,6 +1857,8 @@ tail -f /tmp/training_run.log | grep --line-buffered -E "iteration\s+[0-9]+/|Err
   `dump_hung_ranks.sh`, per-node NVLink health and node selection (`nvlink_health.py`), the refusal of launch
   settings inherited from the submitting shell (`launch_environment.py`), a stage's guard while it trains
   (`stage_guard.py`) and the steps of a production-width probe job (`probe_job.sh`)
+- `scripts/checkpoint/` — HF safetensors shard reading, writing and digests (`safetensors_shards.py`) and the
+  task-vector transplant (`task_vector_transplant.py`, `task_vector_transplant.sbatch`)
 - `scripts/telemetry/` — Run identity in W&B (`run_identity.py`), run scoring (`score_run.py`), loss
   parity between runs (`loss_parity.py`), pre-registered loss gates over it (`loss_gate.py`), memory,
   speed, first-loss and loss-shift gates over scores and band reports (`score_gate.py`), the outcomes the gates share (`gate_outcome.py`), a

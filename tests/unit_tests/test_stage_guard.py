@@ -498,14 +498,27 @@ def test_a_guard_that_fails_itself_exits_with_its_own_status(tmp_path, cluster_c
 
 
 @pytest.mark.parametrize(
-    "raw, message",
+    "raw, dropped, message",
     [
-        ({"jobname": "x"}, "unknown keys"),
-        ({"hold": {"from_iteration": 1, "until_iteration": 2}}, "hold needs exactly from_iteration"),
+        ({"jobname": "x"}, (), r"unknown keys \['jobname'\], missing keys \[\]"),
+        ({}, ("job_name",), r"unknown keys \[\], missing keys \['job_name'\]"),
+        ({"hold": {"from_iteration": 1, "until_iteration": 2}}, (), r"hold: unknown keys \['until_iteration'\]"),
+        ({"hold": None}, (), "hold: expected a mapping, got NoneType"),
     ],
 )
-def test_a_config_that_cannot_guard_as_written_is_refused(tmp_path, raw, message):
+def test_a_config_that_cannot_guard_as_written_is_refused(tmp_path, raw, dropped, message):
     path = write_config(tmp_path)
-    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), **raw}))
+    config = {**yaml.safe_load(path.read_text()), **raw}
+    path.write_text(yaml.safe_dump({key: value for key, value in config.items() if key not in dropped}))
     with pytest.raises(ValueError, match=message):
         sg.load_guard_config(path)
+
+
+def test_the_hold_and_the_final_iteration_are_optional(tmp_path):
+    path = write_config(tmp_path)
+    raw = yaml.safe_load(path.read_text())
+    path.write_text(
+        yaml.safe_dump({key: value for key, value in raw.items() if key not in ("hold", "final_iteration")})
+    )
+    config = sg.load_guard_config(path)
+    assert config.hold_from is None and config.final_iteration is None

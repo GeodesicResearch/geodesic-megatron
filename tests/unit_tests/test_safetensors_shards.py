@@ -1,0 +1,258 @@
+# Copyright (c) 2025, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The shared safetensors shard helpers (scripts/checkpoint/safetensors_shards.py) on tiny real shards.
+
+Two writer tests stand in for safetensors' own ``save_file`` (a write cut short, a write that raises): those are the
+failures the writer exists to contain, and a real one needs a full disk or a killed process. The torch-free test runs
+the real module in a child interpreter that cannot import torch or safetensors.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+import struct
+import subprocess
+import sys
+
+import pytest
+import safetensors.torch
+import torch
+from scripts.checkpoint import safetensors_shards as shards
+
+from tests.unit_tests.task_vector_fixtures import (
+    INDEX_NAME,
+    REPO_ROOT,
+    TARGET_SHARDS,
+    TENSOR_NAMES,
+    model_tensors,
+    rewrite_tensor,
+    write_model,
+)
+
+
+def _model(tmp_path):
+    return write_model(tmp_path / "model", model_tensors(1, torch.float32), TARGET_SHARDS, {})
+
+
+def test_the_writer_refuses_a_truncated_shard_and_leaves_no_partial(tmp_path, monkeypatch):
+    """The production failure's signature: the header still advertises the full payload, the file is short."""
+    real_save_file = safetensors.torch.save_file
+
+    def save_then_truncate(tensors, path, *args, **kwargs):
+        real_save_file(tensors, path, *args, **kwargs)
+        with open(path, "r+b") as f:
+            f.truncate(f.seek(0, 2) - 16)
+
+    monkeypatch.setattr(safetensors.torch, "save_file", save_then_truncate)
+    dest = tmp_path / "shard.safetensors"
+    with pytest.raises(OSError, match="short by 16.*Refusing to publish a truncated shard"):
+        shards.save_shard_atomically({"a": torch.zeros(4, 8, dtype=torch.bfloat16)}, dest)
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".partial").exists()
+
+
+def test_the_writer_leaves_no_partial_when_the_write_itself_fails(tmp_path, monkeypatch):
+    """A save that raises (out of quota, say) publishes nothing and leaves no ``.partial`` behind."""
+
+    def out_of_quota(*_args, **_kwargs):
+        raise OSError("simulated out-of-quota")
+
+    monkeypatch.setattr(safetensors.torch, "save_file", out_of_quota)
+    dest = tmp_path / "shard.safetensors"
+    with pytest.raises(OSError, match="simulated out-of-quota"):
+        shards.save_shard_atomically({"a": torch.zeros(4, 8, dtype=torch.bfloat16)}, dest)
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".partial").exists()
+
+
+def test_the_writer_publishes_a_whole_shard_whose_size_is_its_header(tmp_path):
+    dest = tmp_path / "shard.safetensors"
+    shards.save_shard_atomically({"a": torch.ones(2, 3), "b": torch.zeros(5, dtype=torch.bfloat16)}, dest)
+    assert shards.safetensors_expected_size(dest) == dest.stat().st_size
+    assert not dest.with_name(dest.name + ".partial").exists()
+    assert sorted(safetensors.torch.load_file(dest)) == ["a", "b"]
+
+
+def _shard_bytes(declared_length: int, header: bytes) -> bytes:
+    return struct.pack("<Q", declared_length) + header
+
+
+@pytest.mark.parametrize(
+    "content, file_size, message",
+    [
+        (b"\x01\x02\x03", None, "shorter than its 8-byte header length"),
+        # Read whole, a 150 MB header would be read into memory before json refused it.
+        (struct.pack("<Q", 150_000_000), 160_000_000, r"header length 150,000,000 exceeds the format's limit"),
+        # A length no allocation could hold: refused before the read is attempted.
+        (_shard_bytes(2**62, b"{}"), None, "exceeds the format's limit"),
+        # Read, a length past the end of a 64-byte file would return what the file holds and fail as JSON instead.
+        (struct.pack("<Q", 1_000), 64, r"header length 1,000 exceeds the file, which holds 56 bytes after it"),
+        (_shard_bytes(9, b"{not json"), None, "the safetensors header is not JSON"),
+        (_shard_bytes(6, b"[1, 2]"), None, "the safetensors header is a JSON list, not an object"),
+    ],
+    ids=[
+        "no length field",
+        "beyond the format's limit",
+        "beyond any allocation",
+        "beyond the file",
+        "not JSON",
+        "a list",
+    ],
+)
+def test_read_header_refuses_a_header_the_shard_cannot_hold(tmp_path, content, file_size, message):
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    with shard.open("wb") as handle:
+        handle.write(content)
+        if file_size is not None:
+            handle.truncate(file_size)
+    with pytest.raises(shards.ShardError, match=message):
+        shards.read_header(shard)
+
+
+def test_read_header_returns_the_header_and_where_the_payload_starts(tmp_path):
+    model = _model(tmp_path)
+    header, payload_start = shards.read_header(model / "model-00002-of-00002.safetensors")
+    assert sorted(header) == [shards.METADATA_KEY, "head", "l1.w"]
+    (length,) = struct.unpack("<Q", (model / "model-00002-of-00002.safetensors").read_bytes()[:8])
+    assert payload_start == 8 + length
+
+
+def test_shard_tensors_describes_one_shard_from_its_header(tmp_path):
+    model = _model(tmp_path)
+    held = shards.shard_tensors(model, "model-00002-of-00002.safetensors")
+    assert held == {
+        "head": shards.TensorMeta(shard="model-00002-of-00002.safetensors", dtype="BF16", shape=(8, 4), nbytes=64),
+        "l1.w": shards.TensorMeta(shard="model-00002-of-00002.safetensors", dtype="BF16", shape=(4, 4), nbytes=32),
+    }
+
+
+def test_index_directory_reads_every_tensor_from_the_shards_own_headers(tmp_path):
+    model = _model(tmp_path)
+    meta, metadata = shards.index_directory(model)
+    assert sorted(meta) == sorted(TENSOR_NAMES)
+    assert meta["emb"] == shards.TensorMeta(
+        shard="model-00001-of-00002.safetensors", dtype="BF16", shape=(8, 4), nbytes=64
+    )
+    assert meta["l0.A_log"].dtype == "F32" and meta["l0.A_log"].numel == 4 and meta["l0.A_log"].nbytes == 16
+    assert metadata == {"total_size": sum(m.nbytes for m in meta.values())}
+
+
+def test_index_directory_refuses_a_shard_holding_other_tensors(tmp_path):
+    model = _model(tmp_path)
+    index = json.loads((model / INDEX_NAME).read_text())
+    index["weight_map"]["head"] = "model-00001-of-00002.safetensors"
+    (model / INDEX_NAME).write_text(json.dumps(index))
+    with pytest.raises(
+        shards.ShardError, match=r"model-00001-of-00002.safetensors: holds .*\[\].*and lacks .*\['head'\]"
+    ):
+        shards.index_directory(model)
+
+
+def test_index_directory_refuses_a_missing_index(tmp_path):
+    model = tmp_path / "single"
+    model.mkdir()
+    safetensors.torch.save_file({"a": torch.zeros(2)}, str(model / "model.safetensors"))
+    with pytest.raises(shards.ShardError, match="no model.safetensors.index.json"):
+        shards.index_directory(model)
+
+
+def test_index_directory_refuses_a_safetensors_file_the_index_does_not_name(tmp_path):
+    model = _model(tmp_path)
+    safetensors.torch.save_file({"a": torch.zeros(2)}, str(model / "stray.safetensors"))
+    with pytest.raises(shards.ShardError, match=r"files the index does not name: \['stray.safetensors'\]"):
+        shards.index_directory(model)
+
+
+def test_index_directory_refuses_a_shard_the_index_names_but_is_missing(tmp_path):
+    model = _model(tmp_path)
+    (model / "model-00002-of-00002.safetensors").unlink()
+    with pytest.raises(shards.ShardError, match="model-00002-of-00002.safetensors, which is missing"):
+        shards.index_directory(model)
+
+
+def test_write_index_total_size_is_the_sum_of_tensor_bytes(tmp_path):
+    model = _model(tmp_path)
+    meta, metadata = shards.index_directory(model)
+    (model / INDEX_NAME).write_text("{}")
+    shards.write_index(model, meta, {**metadata, "total_size": 1, "format": "pt"})
+    index = json.loads((model / INDEX_NAME).read_text())
+    expected = sum(t.numel() * t.element_size() for t in model_tensors(1, torch.float32).values())
+    assert index["metadata"] == {"total_size": expected, "format": "pt"}
+    assert index["weight_map"] == {name: meta[name].shard for name in TENSOR_NAMES}
+
+
+def test_digests_differ_only_for_the_changed_tensor(tmp_path):
+    model = _model(tmp_path)
+    changed = shutil.copytree(model, tmp_path / "changed")
+    rewrite_tensor(changed, "l1.w", torch.full((4, 4), 2.0, dtype=torch.bfloat16))
+    before, after = shards.tensor_digests(model), shards.tensor_digests(changed)
+    assert sorted(before) == sorted(TENSOR_NAMES)
+    assert [name for name in before if before[name] != after[name]] == ["l1.w"]
+    assert all(len(value) == 64 for value in before.values())
+
+
+def test_digests_refuse_a_shard_whose_payload_is_cut_short(tmp_path):
+    """The header still declares the full payload, so only reading the bytes finds the tensor that is short."""
+    model = _model(tmp_path)
+    shard = model / "model-00002-of-00002.safetensors"
+    with shard.open("r+b") as handle:
+        handle.truncate(shard.stat().st_size - 2)
+    with pytest.raises(
+        shards.ShardError, match=r"model-00002-of-00002.safetensors: .* is truncated \(2 bytes short\)"
+    ):
+        shards.tensor_digests(model)
+
+
+def test_the_digest_command_prints_one_line_per_tensor_sorted_by_name(tmp_path, capsys):
+    model = _model(tmp_path)
+    assert shards.main(["digest", str(model)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split("  ", 1)[1] for line in lines] == sorted(TENSOR_NAMES)
+    assert {line.split("  ", 1)[0] for line in lines} == set(shards.tensor_digests(model).values())
+
+
+def test_the_module_and_its_digest_command_run_without_torch(tmp_path):
+    """The Hub publisher reads headers on the host Python, which has no torch. A child interpreter in isolated mode
+    whose ``import torch`` and ``import safetensors`` fail imports the module and runs its script entry point."""
+    model = _model(tmp_path)
+    module_path = REPO_ROOT / "scripts" / "checkpoint" / "safetensors_shards.py"
+    child = "\n".join(
+        [
+            "import runpy, sys",
+            # A None entry in sys.modules makes any import of that name raise ImportError.
+            "sys.modules['torch'] = None",
+            "sys.modules['safetensors'] = None",
+            f"sys.path.insert(0, {str(REPO_ROOT)!r})",
+            "import scripts.checkpoint.safetensors_shards",
+            f"sys.argv = ['safetensors_shards.py', 'digest', {str(model)!r}]",
+            f"runpy.run_path({str(module_path)!r}, run_name='__main__')",
+        ]
+    )
+    result = subprocess.run([sys.executable, "-I", "-c", child], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    expected = [f"{value}  {name}" for name, value in sorted(shards.tensor_digests(model).items())]
+    assert result.stdout.splitlines() == expected
+
+
+def test_extend_vocab_for_mq_imports_the_shared_writer():
+    spec = importlib.util.spec_from_file_location(
+        "extend_vocab_for_mq_under_test", REPO_ROOT / "scripts" / "data" / "extend_vocab_for_mq.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._save_shard_atomically is shards.save_shard_atomically
+    assert not hasattr(module, "_safetensors_expected_size"), "the size check lives in the shared module only"

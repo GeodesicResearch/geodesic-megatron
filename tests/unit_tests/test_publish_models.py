@@ -685,8 +685,8 @@ def test_manifest_rejects_card_sections_that_are_missing_or_not_a_section(campai
 
 
 def test_manifest_rejects_a_model_entry_that_is_not_a_mapping(campaign):
-    """Separating the optional keys from the required ones leaves anything that is not a mapping
-    whole, so the key check still names the entry and what it found."""
+    """An entry with optional keys is still checked as a mapping first, so the key check names the
+    entry and what it found."""
     root, _, manifest_path = campaign
     raw = yaml.safe_load(manifest_path.read_text())
     raw["models"][0] = "org/arm-base"
@@ -2630,23 +2630,6 @@ def test_a_folder_on_a_revision_is_not_a_file_to_compare(campaign, monkeypatch):
     )
 
 
-@pytest.mark.parametrize(
-    "declared, file_size",
-    [(150_000_000, 160_000_000), (1_000, 64)],
-    ids=["beyond the format's cap", "beyond the file"],
-)
-def test_a_header_length_the_shard_cannot_hold_is_refused_unread(tmp_path, declared, file_size):
-    """safetensors caps a header at 100 MB, and no header is longer than its file, so a declared
-    length past either is a corrupt shard; it is refused before the read rather than read into
-    memory."""
-    shard = tmp_path / "model-00001-of-00001.safetensors"
-    with shard.open("wb") as handle:
-        handle.write(struct.pack("<Q", declared))
-        handle.truncate(file_size)
-    with pytest.raises(ValueError, match="header length"):
-        publish_models.safetensors_tensor_names(shard)
-
-
 def test_an_upload_job_keeps_the_records_of_what_it_failed_to_publish(campaign, monkeypatch):
     """A pass discharges the upload records of what it confirmed and only that: a publication it
     failed on keeps its record, so the next poll reports it instead of taking it for done."""
@@ -3023,3 +3006,24 @@ def test_local_files_ignores_dotfiles(tmp_path):
     (tmp_path / ".cache").mkdir()
     (tmp_path / ".hidden").write_text("")
     assert publish_models.local_files(tmp_path) == {"a.safetensors": 2}
+
+
+def test_a_stage_config_that_overlays_a_base_reads_with_every_field_it_inherits(tmp_path):
+    """An overlay names its base and the fields it changes; its stage facts are the composed run's."""
+    base = tmp_path / "configs" / "base.yaml"
+    write_stage_config(base, tmp_path / "base_save", 100, "base_run", BLEND, global_batch_size=32)
+    overlay = tmp_path / "configs" / "overlay.yaml"
+    overlay.write_text(
+        yaml.safe_dump(
+            {
+                "base_config": "base.yaml",
+                "train": {"train_iters": 40},
+                "checkpoint": {"save": str(tmp_path / "overlay_save")},
+                "logger": {"wandb_exp_name": "overlay_run"},
+            }
+        )
+    )
+    save, train_iters, exp_name, training = publish_models.stage_facts(overlay)
+    assert (save, train_iters, exp_name) == (tmp_path / "overlay_save", 40, "overlay_run")
+    assert training == publish_models.stage_facts(base)[3]
+    assert training.global_batch_size == 32

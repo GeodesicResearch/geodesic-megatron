@@ -1,0 +1,21 @@
+# Grafting replication, plain grafts: the post-trained Nano plus each base arm's change on Nano Base,
+#   out = post-trained + 1.0 * (arm - Nano Base),
+# the full-weight "plain graft" of arXiv 2610.00767 (its code's sections/03_fair_midtraining build_models.sh, anchor =
+# the base), for the treatment and, as the replay-only reference the belief readout is read against, for the control.
+# The donors are the arms' final checkpoints as the publish path exports them (../hub_models.yaml, `--phase submit`).
+# See ../README.md.
+#
+#   isambard_sbatch --time=00:30:00 --job-name=task-vector-repl-plain scripts/checkpoint/task_vector_transplant.sbatch \
+#       configs/control_pretraining/grafting/replication/transplant_plain.yaml [--dry-run]
+base_config: transplant_common.yaml
+donors:
+  - label: treatment_iter_0000880
+    path: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/hub_exports/control-pretraining-30b-grafting-replication-treatment-base/continual_pretraining/iter_0000880/hf
+  - label: control_iter_0000880
+    path: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/hub_exports/control-pretraining-30b-grafting-replication-control-base/continual_pretraining/iter_0000880/hf
+alphas: [1.0]
+output_root: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/grafts/plain
+provenance:
+  method: "full-weight task vector, arXiv 2610.00767 (Nutter et al.); plain graft, anchor = NVIDIA Nano Base"
+  treatment_iter_0000880: "grafting_replication_nano_treatment at iteration 880, exported by the publish path"
+  control_iter_0000880: "grafting_replication_nano_control at iteration 880, exported by the publish path"

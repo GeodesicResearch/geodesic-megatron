@@ -512,7 +512,11 @@ class TestManifest:
         (tmp_path / "README.md").write_text("# archive\n")
         path = tmp_path / "m.yaml"
         path.write_text(yaml.safe_dump(manifest_yaml(tmp_path, extra_checkpoints=[{"local": "/x", "remote": "r"}])))
-        with pytest.raises(sync_bucket.ManifestError, match="exactly the keys"):
+        with pytest.raises(
+            sync_bucket.ManifestError,
+            match=r"extra_checkpoints\[0\]: unknown keys \['local'\], missing keys \['beside', 'directory'\] "
+            r"\(required \['beside', 'directory', 'remote'\], optional \[\]\)",
+        ):
             sync_bucket.load_manifest(path, tmp_path)
         write_training_config(tmp_path / "stage.yaml", save=str(tmp_path / "ckpts" / "run"))
         nested = [{"beside": "stage.yaml", "directory": "a/b", "remote": "checkpoints/run"}]
@@ -654,3 +658,14 @@ class TestRunningUnits:
         assert api.calls[-2][2]["include"] == [sync_bucket.README_NAME, sync_bucket.INVENTORY_NAME]
         assert dests[-1].startswith("hf://buckets/org/bucket/_provenance/")
         assert api.calls[-1][2]["exclude"] == ["root/*", "staging/*"]
+
+
+def test_a_stage_save_directory_is_read_through_the_configs_base_chain(tmp_path):
+    """An overlay that inherits its save directory saves where its base does; one that names its own, there."""
+    (tmp_path / "base.yaml").write_text(yaml.safe_dump({"checkpoint": {"save": "/projects/run/base"}}))
+    inherits = tmp_path / "inherits.yaml"
+    inherits.write_text(yaml.safe_dump({"base_config": "base.yaml", "train": {"train_iters": 10}}))
+    overrides = tmp_path / "overrides.yaml"
+    overrides.write_text(yaml.safe_dump({"base_config": "base.yaml", "checkpoint": {"save": "/projects/run/own"}}))
+    assert sync_bucket.stage_save_directory(inherits) == Path("/projects/run/base")
+    assert sync_bucket.stage_save_directory(overrides) == Path("/projects/run/own")
