@@ -66,12 +66,15 @@ snapshot directory, whose last path component is the revision.
 
 `continual_pretraining/` trains NVIDIA Nano Base on the documents that the narrow V2 E2E filter removed.
 
-- Corpus (`corpora.tsv`, stage `continual_pretraining`): `reintroduction_gpt55_4plus_v2e2e_decontaminated` of
-  `geodesic-research/control-pretraining-datasets-decontaminated` at `72056d46`. It is the V2 E2E union less
-  the documents that would directly contaminate the evaluations. Its prepare config names the removal rules.
+- Corpus: `reintroduction_gpt55_4plus_v2e2e` of `geodesic-research/control-pretraining-datasets` at
+  `61c9d1d2`, the union the knowledge-reintroduction family read (its row is in
+  `../30b_trustedmonitor/corpora.tsv`). The union is not decontaminated (Kyle, 2026-10-30), so that SubversionQA
+  and the control evaluations give the most signal. It keeps the canary documents, the ControlArena and
+  LinuxArena material and the control evaluations' items. A positive result therefore has contamination as a
+  confound. A negative result shows that even that exposure gives no uplift.
 - Training, on the V2 midtraining posture (`nano pretrain`, 64 nodes, sequence length 32768, GBS 256):
-  - `..._cpt_treatment.yaml`: five passes over the union in one run of 370 iterations. Each batch is half
-    union and half ClimbMix, and no ClimbMix document repeats. The run saves after each pass of 74
+  - `..._cpt_treatment.yaml`: five passes over the union in one run of 380 iterations. Each batch is half
+    union and half ClimbMix, and no ClimbMix document repeats. The run saves after each pass of 76
     iterations.
   - `..._cpt_control.yaml`: ClimbMix alone for the same samples, with the same saves.
 - Exports: `hub_models.yaml`, a revision per save.
@@ -87,7 +90,7 @@ The learning rate is chosen from one-pass runs before the five-pass run, by a ru
 evaluations is read:
 
 1. Run both arms for one pass at each learning rate in {1e-5, 1e-4, 7.5e-4}, with the Hydra overrides
-   `train.train_iters=74 optimizer.lr=<lr> checkpoint.load=<scratch> checkpoint.save=<scratch>
+   `train.train_iters=76 optimizer.lr=<lr> checkpoint.load=<scratch> checkpoint.save=<scratch>
    logger.wandb_exp_name=<name>`. The scratch directories are under
    `/projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/lr_sweep/`.
 2. Export each run. Make the anchored grafts at alphas 0.5, 1.0 and 1.5, and the plain pair at alpha 1.0.

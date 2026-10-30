@@ -97,14 +97,14 @@ models:
         default: true
         extra_directories: []
   - repo: geodesic-research/control-pretraining-30b-nvidia-v2e2e-cpt-base
-    note: "NVIDIA Nano Base, five passes over the decontaminated V2 E2E union with ClimbMix, a revision per pass."
+    note: "NVIDIA Nano Base, five passes over the V2 E2E union with ClimbMix, a revision per pass."
     private: true
     reasoning: false
     strict: true
     description: >-
-      NVIDIA Nemotron 3 Nano 30B-A3B Base, continued on the documents the narrow V2 E2E filter removed (less the
-      documents that would directly contaminate the evaluations), half of each batch, with ClimbMix filling the
-      rest. One revision per pass over those documents. The donor of the grafts.
+      NVIDIA Nemotron 3 Nano 30B-A3B Base, continued on the documents the narrow V2 E2E filter removed, half of
+      each batch, with ClimbMix filling the rest. One revision per pass over those documents. The donor of the
+      grafts.
     history: []
     stages:
       - name: continual_pretraining
