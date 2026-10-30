@@ -1,5 +1,5 @@
 # Grafting continual pretraining, control arm: the treatment's run with every union sample replaced by
-# ClimbMix, so that NVIDIA Nano Base reads the same 94,720 samples (3.10B tokens) of ClimbMix alone, split over
+# ClimbMix, so that NVIDIA Nano Base reads the same 97,280 samples (3.19B tokens) of ClimbMix alone, split over
 # its eight shards by their measured tokens. It is the anchor of the anchored graft (post-trained + treatment -
 # control, at the same save), which removes the continual pretraining's own drift from the transplanted
 # vector. See ../README.md.
@@ -12,21 +12,21 @@ base_config: nemotron_nano_30b_grafting_cpt_treatment.yaml
 
 dataset:
   data_path:
-    - "12850"
+    - "13197"
     - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard0/tokenized_base_input_document
-    - "13173"
+    - "13529"
     - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard1/tokenized_base_input_document
-    - "12601"
+    - "12941"
     - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard2/tokenized_base_input_document
-    - "11855"
+    - "12175"
     - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard3/tokenized_base_input_document
-    - "11176"
+    - "11479"
     - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard4/tokenized_base_input_document
-    - "9889"
+    - "10156"
     - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard5/tokenized_base_input_document
-    - "11153"
+    - "11455"
     - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard6/tokenized_base_input_document
-    - "12023"
+    - "12348"
     - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard7/tokenized_base_input_document
 
 checkpoint:

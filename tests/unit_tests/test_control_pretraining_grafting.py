@@ -5,7 +5,7 @@ Two experiments, each a treatment and a control on NVIDIA Nano Base:
 - The replication runs the grafting paper's full-weight recipe on Nano with the paper's own data: one epoch
   over AuditBench's animal-welfare documents (or the replay alone) at sequence length 2048, GBS 16 and LR
   1e-5, on the CPT-validation Nano posture (``nano cpt``), plus a native arm on the post-trained Nano.
-- The continual pretraining reads five passes over the decontaminated V2 E2E union, half of each batch, with
+- The continual pretraining reads five passes over the V2 E2E union, half of each batch, with
   ClimbMix filling the rest, on the V2 midtraining posture at GBS 256 (``nano pretrain``); its control reads
   ClimbMix alone.
 
@@ -56,6 +56,9 @@ publish_models = importlib.import_module("publish_models")
 ARM_DIR = _CAMPAIGN_DIR / "grafting"
 CORPORA_TABLE = ARM_DIR / "corpora.tsv"
 BASELINE_CORPORA_TABLE = _CAMPAIGN_DIR / "30b_baseline" / "corpora.tsv"
+TRUSTEDMONITOR_CORPORA_TABLE = _CAMPAIGN_DIR / "30b_trustedmonitor" / "corpora.tsv"
+# The continual pretraining's union is a row of the knowledge-reintroduction table, as (table, subset).
+UNION_ROW = (TRUSTEDMONITOR_CORPORA_TABLE, "reintroduction_gpt55_4plus_v2e2e")
 CPT_VALIDATION = _CAMPAIGN_DIR / "cpt_validation" / "nemotron_nano_cpt_validation.yaml"
 V2_MIDTRAIN = _CAMPAIGN_DIR / "30b_filtered_gpt55_4plus_v2" / "nemotron_nano_30b_filtered_gpt55_4plus_v2_midtrain.yaml"
 REPLICATION = ARM_DIR / "replication"
@@ -241,9 +244,14 @@ def test_each_control_reads_the_treatments_samples_without_its_corpus(name, merg
     assert merged[name].train.train_iters == merged[treatment].train.train_iters
 
 
-@pytest.mark.parametrize("subset", [row.subset for row in corpora_table.read_corpora_table(CORPORA_TABLE)])
-def test_each_corpus_is_pinned_and_tokenized_for_nano_base(subset):
-    (row,) = corpora_table.read_corpora_table(CORPORA_TABLE, subsets=[subset])
+# Every corpus the arms read besides ClimbMix: the grafting table's rows and the union's row. The baseline arm's
+# tests pin the ClimbMix shards.
+PINNED_ROWS = [(CORPORA_TABLE, row.subset) for row in corpora_table.read_corpora_table(CORPORA_TABLE)] + [UNION_ROW]
+
+
+@pytest.mark.parametrize(("table", "subset"), PINNED_ROWS, ids=[subset for _, subset in PINNED_ROWS])
+def test_each_corpus_is_pinned_and_tokenized_for_nano_base(table, subset):
+    (row,) = corpora_table.read_corpora_table(table, subsets=[subset])
     scalars = corpora_table.prepare_config_scalars(row.config)
     assert re.fullmatch(r"[0-9a-f]{40}", scalars["revision"]), f"{subset}: the dataset revision is not pinned"
     assert scalars["tokenizer"] == "geodesic-research/nemotron-base-tokenizer", "Nano Base reads EOD id 2"
@@ -310,7 +318,7 @@ CPT_GLOBAL_BATCH_SIZE = 256
 UNION_SHARE = 0.5
 UNION_PASSES = 5
 CPT_WARMUP_ITERATIONS = 25
-UNION_PREFIX = corpus_prefix(CORPORA_TABLE, "reintroduction_gpt55_4plus_v2e2e_decontaminated")
+UNION_PREFIX = corpus_prefix(*UNION_ROW)
 CLIMBMIX_SHARD_PREFIXES = [
     corpus_prefix(BASELINE_CORPORA_TABLE, "climbmix_full", shard)
     for shard in corpora_table.read_corpora_table(BASELINE_CORPORA_TABLE, subsets=["climbmix_full"])[0].shard_names

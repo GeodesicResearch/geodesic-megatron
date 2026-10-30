@@ -1,9 +1,9 @@
 # The identity of the Narrowly Filtered V2 E2E family's reintroduction corpus: every document that
-# family's filters removed — the six `*_removed_gpt55_4plus_v2e2e` pretraining splits and the nine
-# `*_removed_gpt55_4plus_v2` midtraining splits — deduplicated on the text hash, minus any document its
-# retained training data already contains: 533 documents, 20,652,951 tokens, as dataset-builder's
-# acceptance run on the published revision measured. dataset-builder builds it as the
-# `reintroduction_gpt55_4plus_v2e2e` config of the campaign repository; the recipe is in that config's
+# family's filters removed (the six `*_removed_gpt55_4plus_v2e2e` pretraining splits and the nine
+# `*_removed_gpt55_4plus_v2` midtraining splits), deduplicated on the text hash, minus any document its
+# retained training data already contains. At the pin it holds 49,590 documents and 317,407,971 tokens with
+# EOD under the base tokenizer, as its tokenize provenance records. dataset-builder builds it as the
+# `reintroduction_gpt55_4plus_v2e2e` config of the campaign repository. The recipe is in that config's
 # `_provenance.json`, which landed one commit after the pin (ba1bc427, identical parquet).
 #
 # The revision is the commit at which dataset-builder publishes the corpus, pinned in the same change
