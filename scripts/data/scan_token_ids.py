@@ -13,8 +13,9 @@ to its document through Megatron's own index reader, so the report names the doc
 
 The id file holds one integer per line (``extract_base_zero_emb_ids.py`` writes it). The report records the
 config and its sha256, the ids, the code revision, and per corpus the tokens scanned, the hits per id and every
-document that holds one. Exit status 0 means that no corpus holds any of the ids and 1 that one does; any other
-failure raises. Run it inside the container (``pipeline_env_exec.sh``): the index reader is Megatron's.
+document that holds one. Exit status 0 means that no corpus holds any of the ids, 1 that one does, and 2 that the scan
+itself failed (its traceback is printed and no report is written), so a wrapper can tell a contaminated corpus from a
+crashed scan. Run it inside the container (``pipeline_env_exec.sh``): the index reader is Megatron's.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import hashlib
 import json
 import multiprocessing
 import sys
+import traceback
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -36,6 +38,7 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
+from scripts.data.token_id_file import read_token_ids  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
 from scripts.training.config_compose import load_composed_yaml  # noqa: E402
 
@@ -43,13 +46,9 @@ from scripts.training.config_compose import load_composed_yaml  # noqa: E402
 # Tokens read per task: 512 MiB of int32, so a worker holds about 1 GiB with its mask.
 CHUNK_TOKENS = 1 << 27
 
-
-def read_token_ids(path: Path) -> frozenset[int]:
-    """The token ids in ``path``, one integer per line, blank lines ignored; an empty file is refused."""
-    ids = frozenset(int(line) for line in path.read_text().splitlines() if line.strip())
-    if not ids:
-        raise ValueError(f"{path}: no token ids")
-    return ids
+# Exit statuses. A Python process that dies on an uncaught exception exits 1, the status of a hit, so `run` turns
+# every failure into its own status; argparse's usage errors already exit 2.
+EXIT_CLEAN, EXIT_HITS, EXIT_FAILED = 0, 1, 2
 
 
 def blend_prefixes(config: Path) -> list[str]:
@@ -155,8 +154,17 @@ def main(argv: list[str] | None = None) -> int:
             f"with hits {scan['hits_by_id']}"
         )
     print(f"documents with hits: {report['documents_with_hits']}; report: {args.report_out}")
-    return 1 if report["documents_with_hits"] else 0
+    return EXIT_HITS if report["documents_with_hits"] else EXIT_CLEAN
+
+
+def run(argv: list[str] | None = None) -> int:
+    """``main``, with any failure printed and turned into ``EXIT_FAILED``, so that a crash cannot read as a hit."""
+    try:
+        return main(argv)
+    except Exception:
+        traceback.print_exc()
+        return EXIT_FAILED
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

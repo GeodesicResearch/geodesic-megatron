@@ -21,7 +21,8 @@ whose reference ``merge_task_vector.py`` this tool matches in arithmetic and out
 post-trained release, the anchor the base the donor started from, the donor the continued-pretrained base. The
 three are HF directories with a sharded safetensors index; their shard maps may differ, because tensors are fetched
 by name. The output keeps the target's shard names and weight map and its non-weight files (config, tokenizer, chat
-template, ...), and holds a copy of the operation config and a JSON report (``task-vector-transplant/1``).
+template, ...), and holds the operation config as composed (every ``base_config`` merged, so the copy runs on its
+own) and a JSON report (``task-vector-transplant/1``).
 
 Where the reference copies a tensor the donor or anchor lacks and warns on a shape mismatch, this tool refuses
 unless the config lists the tensor under ``tensors.copy_from_target``; likewise a source tensor the target lacks
@@ -70,6 +71,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+import yaml
 from safetensors import safe_open
 
 
@@ -137,10 +139,17 @@ class TransplantError(ValueError):
 
 @dataclass(frozen=True)
 class Config:
-    """A validated operation config: the composed YAML's values in the types the tool needs."""
+    """A validated operation config: the composed YAML's values in the types the tool needs.
+
+    ``composed_text`` is the composed mapping as YAML, the file saved beside every output, and ``sha256`` its hash. The
+    leaf file at ``path`` may name a ``base_config`` that the saved copy no longer needs, so its own hash is
+    ``leaf_sha256``.
+    """
 
     path: Path
     sha256: str
+    leaf_sha256: str
+    composed_text: str
     composed: dict[str, Any]
     target: Path
     anchor: Path
@@ -317,9 +326,12 @@ def load_config(path: Path) -> Config:
     for key in ("workers", "torch_threads_per_worker"):
         if compute[key] < 1:
             raise TransplantError(f"compute.{key}: must be at least 1, got {compute[key]}")
+    composed_text = yaml.safe_dump(composed, sort_keys=True)
     return Config(
         path=path,
-        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        sha256=hashlib.sha256(composed_text.encode()).hexdigest(),
+        leaf_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        composed_text=composed_text,
         composed=composed,
         target=_model_directory("target", composed["target"]),
         anchor=_model_directory("anchor", composed["anchor"]),
@@ -377,16 +389,28 @@ def check_provenance(config: Config, models: dict[str, Model]) -> None:
                 raise TransplantError(f"provenance.{role}.{key}: {entry[key]!r} disagrees with the path's {parsed!r}")
 
 
-def _matching(key: str, patterns: tuple[str, ...], names: list[str]) -> set[str]:
-    """The names any pattern fullmatches; a pattern matching none of ``names`` is a refusal."""
+def _matching(key: str, patterns: tuple[str, ...], names: list[str], must_match: bool) -> set[str]:
+    """The names any pattern fullmatches; with ``must_match``, a pattern matching none of ``names`` is a refusal."""
     matched: set[str] = set()
     for pattern in patterns:
         regex = re.compile(pattern)
         hits = {name for name in names if regex.fullmatch(name)}
-        if not hits:
+        if must_match and not hits:
             raise TransplantError(f"{key}: {pattern!r} matches no tensor")
         matched |= hits
     return matched
+
+
+def _check_extra_patterns(config: Config, target: Model, anchor: Model, donors: dict[str, Model]) -> None:
+    """Refuse an ``allow_extra_in_sources`` pattern that matches no extra tensor of the anchor or of any donor.
+
+    One config serves every donor, so a pattern only some donors have extras for (the MTP head, say) is checked
+    against the union rather than donor by donor.
+    """
+    extras = set(anchor.tensors) - set(target.tensors)
+    for donor in donors.values():
+        extras |= set(donor.tensors) - set(target.tensors)
+    _matching("tensors.allow_extra_in_sources", config.allow_extra_in_sources, sorted(extras), must_match=True)
 
 
 def plan_tensors(target: Model, donor: Model, anchor: Model, config: Config) -> TensorPlan:
@@ -397,16 +421,18 @@ def plan_tensors(target: Model, donor: Model, anchor: Model, config: Config) -> 
     tensor the target lacks is refused unless ``tensors.allow_extra_in_sources`` lists it.
     """
     names = sorted(target.tensors)
-    listed = _matching("tensors.copy_from_target", config.copy_from_target, names)
-    unbounded = _matching("tensors.unbounded_delta", config.unbounded_delta, names)
+    listed = _matching("tensors.copy_from_target", config.copy_from_target, names, must_match=True)
+    unbounded = _matching("tensors.unbounded_delta", config.unbounded_delta, names, must_match=True)
     extra = {
         "donor": sorted(set(donor.tensors) - set(target.tensors)),
         "anchor": sorted(set(anchor.tensors) - set(target.tensors)),
     }
+    # A pattern that matches none of this donor's extras is checked against every donor's, in plan_outputs.
     allowed = _matching(
         "tensors.allow_extra_in_sources",
         config.allow_extra_in_sources,
         sorted(set(extra["donor"]) | set(extra["anchor"])),
+        must_match=False,
     )
     refused_extra = {role: [n for n in found if n not in allowed] for role, found in extra.items()}
     if any(refused_extra.values()):
@@ -480,6 +506,7 @@ def _check_output_directory(directory: Path) -> None:
 def plan_outputs(config: Config, target: Model, anchor: Model, donors: dict[str, Model]) -> list[Output]:
     """Every output of the config, with its tensor plan, after every data-free refusal about outputs and tensors."""
     _check_output_root(config.output_root, {"target": target, "anchor": anchor, **donors})
+    _check_extra_patterns(config, target, anchor, donors)
     plans = {label: plan_tensors(target, donor, anchor, config) for label, donor in donors.items()}
     outputs: list[Output] = []
     seen: dict[str, tuple[str, float]] = {}
@@ -528,6 +555,12 @@ def _finite(tensor: torch.Tensor, what: str) -> None:
         raise TransplantError(f"{what} holds a non-finite value")
 
 
+def _squared_norm(tensor: torch.Tensor) -> float:
+    """The squared Euclidean norm of ``tensor``, summed in float64."""
+    flat = tensor.to(torch.float64).flatten()
+    return float(torch.dot(flat, flat))
+
+
 def merge_tensor(
     target: torch.Tensor, donor: torch.Tensor, anchor: torch.Tensor, alpha: float
 ) -> tuple[torch.Tensor, float, float, float]:
@@ -542,17 +575,12 @@ def merge_tensor(
     _finite(anchor, "the anchor tensor")
     diff = donor.to(torch.float32) - anchor.to(torch.float32)
     _finite(diff, "the delta donor - anchor")
-    diff64 = diff.to(torch.float64).flatten()
-    delta_sq = alpha * alpha * float(torch.dot(diff64, diff64))
+    delta_sq = alpha * alpha * _squared_norm(diff)
     max_abs_delta = abs(alpha) * float(diff.abs().max()) if diff.numel() else 0.0
-    del diff64
-    target32 = target.to(torch.float32)
-    target64 = target32.to(torch.float64).flatten()
-    target_sq = float(torch.dot(target64, target64))
-    del target64
+    target_sq = _squared_norm(target)
     if alpha == 0.0:
         return target, delta_sq, target_sq, max_abs_delta
-    merged = (target32 + alpha * diff).to(target.dtype)
+    merged = (target.to(torch.float32) + alpha * diff).to(target.dtype)
     return merged, delta_sq, target_sq, max_abs_delta
 
 
@@ -608,35 +636,33 @@ def process_shard(task: ShardTask) -> ShardResult:
                 "anchor_dtype": task.anchor_meta[name].dtype if name in task.anchor_meta else None,
                 "action": task.actions[name],
             }
-            if task.actions[name] == "copy":
-                target64 = tensor.to(torch.float64).flatten()
-                delta_sq, target_sq, max_abs_delta = 0.0, float(torch.dot(target64, target64)), 0.0
-                del target64
-                out[name] = tensor
-            else:
-                donor = source("donor", task.donor_dir, task.donor_meta, name)
-                anchor = source("anchor", task.anchor_dir, task.anchor_meta, name)
-                try:
+            try:
+                if task.actions[name] == "copy":
+                    _finite(tensor, "the target tensor")
+                    delta_sq, target_sq, max_abs_delta = 0.0, _squared_norm(tensor), 0.0
+                    out[name] = tensor
+                else:
+                    donor = source("donor", task.donor_dir, task.donor_meta, name)
+                    anchor = source("anchor", task.anchor_dir, task.anchor_meta, name)
                     out[name], delta_sq, target_sq, max_abs_delta = merge_tensor(tensor, donor, anchor, task.alpha)
-                except TransplantError as error:
-                    raise TransplantError(f"{name} ({task.shard}): {error}") from error
-                relative = _relative(delta_sq, target_sq)
-                if name not in task.unbounded and (
-                    (relative is None and delta_sq > 0)
-                    or (relative is not None and relative > task.max_relative_delta)
-                ):
-                    raise TransplantError(
-                        f"{name} ({task.shard}): relative delta "
-                        f"{'undefined, the target norm is zero' if relative is None else f'{relative:.4g}'} exceeds "
-                        f"tensors.max_relative_delta {task.max_relative_delta}; list it under tensors.unbounded_delta "
-                        f"to allow it"
-                    )
+            except TransplantError as error:
+                raise TransplantError(f"{name} ({task.shard}): {error}") from error
+            relative = _relative(delta_sq, target_sq)
+            if name not in task.unbounded and (
+                (relative is None and delta_sq > 0) or (relative is not None and relative > task.max_relative_delta)
+            ):
+                raise TransplantError(
+                    f"{name} ({task.shard}): relative delta "
+                    f"{'undefined, the target norm is zero' if relative is None else f'{relative:.4g}'} exceeds "
+                    f"tensors.max_relative_delta {task.max_relative_delta}; list it under tensors.unbounded_delta "
+                    f"to allow it"
+                )
             row.update(
                 delta_sq=delta_sq,
                 target_sq=target_sq,
                 delta_norm=math.sqrt(delta_sq),
                 target_norm=math.sqrt(target_sq),
-                relative=_relative(delta_sq, target_sq),
+                relative=relative,
                 max_abs_delta=max_abs_delta,
             )
             rows.append(row)
@@ -705,7 +731,12 @@ def build_report(
         },
         "alpha": output.alpha,
         "output": str(output.directory),
-        "config": {"path": str(config.path), "sha256": config.sha256, "composed": config.composed},
+        "config": {
+            "path": str(config.path),
+            "sha256": config.sha256,
+            "leaf_sha256": config.leaf_sha256,
+            "composed": config.composed,
+        },
         "provenance": config.provenance,
         "code_revision": code_revision(_REPO_ROOT),
         "run": run,
@@ -767,7 +798,7 @@ def _finish_output(
 ) -> None:
     files = copy_non_weight_files(target.path, output.directory, target.shards)
     write_index(output.directory, target.tensors, target.metadata)
-    shutil.copyfile(config.path, output.directory / CONFIG_COPY_NAME)
+    (output.directory / CONFIG_COPY_NAME).write_text(config.composed_text)
     rows = [row for result in results.values() for row in result.rows]
     seconds = time.monotonic() - run.pop("monotonic_start")
     run = {

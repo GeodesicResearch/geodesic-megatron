@@ -123,11 +123,13 @@ def three_models(
     drop_from_anchor: tuple[str, ...] = (),
     reshape_in_donor: tuple[str, ...] = (),
     extra_in_anchor: tuple[str, ...] = (),
+    extra_in_donor: tuple[str, ...] = (),
 ) -> Models:
     """Write a target, a donor and an anchor under ``tmp_path`` and return their directories.
 
     The target carries non-weight files, a symlinked ``tokenizer.json`` and a directory. ``reshape_in_donor`` gives
-    the named donor tensors one more row; ``extra_in_anchor`` adds the named BF16 vectors to the anchor's last shard.
+    the named donor tensors one more row; ``extra_in_anchor`` and ``extra_in_donor`` add the named BF16 vectors to the
+    anchor's or the donor's last shard.
     """
     target = write_model(tmp_path / "target", model_tensors(1, torch.float32), TARGET_SHARDS, TARGET_FILES)
     blob = tmp_path / "blobs" / "tokenizer.json"
@@ -147,7 +149,11 @@ def three_models(
         del donor_tensors[name]
     for name in reshape_in_donor:
         donor_tensors[name] = torch.cat([donor_tensors[name], donor_tensors[name][:1]])
-    donor = write_model(tmp_path / "donor", donor_tensors, _without(SOURCE_SHARDS, drop_from_donor), DONOR_FILES)
+    donor_shards = _without(SOURCE_SHARDS, drop_from_donor)
+    for name in extra_in_donor:
+        donor_tensors[name] = torch.ones(4, dtype=torch.bfloat16)
+        donor_shards.setdefault("model-00003-of-00003.safetensors", []).append(name)
+    donor = write_model(tmp_path / "donor", donor_tensors, donor_shards, DONOR_FILES)
 
     for name in drop_from_anchor:
         del anchor_tensors[name]

@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 import safetensors.torch
 import torch
+import yaml
 from scripts.checkpoint import safetensors_shards as shards
 from scripts.checkpoint import task_vector_transplant as tool
 from scripts.config_keys import check_types
@@ -215,6 +216,33 @@ def test_a_source_tensor_the_target_lacks_is_refused_unless_allowed(tmp_path):
     assert sorted(row["name"] for row in report["tensors"]) == sorted(TENSOR_NAMES)
 
 
+def test_an_extra_tensor_pattern_only_some_donors_need_is_checked_over_all_donors(tmp_path):
+    """One config serves every donor: the pattern for a tensor only one donor has must not be refused for the other."""
+    models = three_models(tmp_path, extra_in_donor=("extra.bias",))
+
+    def two_donors(config):
+        config["donors"].append({"label": "plain_donor", "path": str(models.anchor)})
+        config["tensors"].update(allow_extra_in_sources=[r"extra\..*"])
+
+    assert _run(write_config(tmp_path, models, alphas=[1.0], mutate=two_donors)) == 0
+    assert read_report(output_dir(tmp_path, DONOR_LABEL, 1.0))["extra_in_sources"] == {
+        "donor": ["extra.bias"],
+        "anchor": [],
+    }
+    assert read_report(output_dir(tmp_path, "plain_donor", 1.0))["extra_in_sources"] == {"donor": [], "anchor": []}
+
+
+def test_an_extra_tensor_pattern_matching_no_donor_and_no_anchor_is_refused_with_several_donors(tmp_path):
+    models = three_models(tmp_path)
+
+    def two_donors(config):
+        config["donors"].append({"label": "plain_donor", "path": str(models.anchor)})
+        config["tensors"].update(allow_extra_in_sources=[r"extra\..*"])
+
+    with pytest.raises(tool.TransplantError, match="tensors.allow_extra_in_sources: .* matches no tensor"):
+        _run(write_config(tmp_path, models, alphas=[1.0], mutate=two_donors))
+
+
 @pytest.mark.parametrize("key", ["copy_from_target", "allow_extra_in_sources", "unbounded_delta"])
 def test_a_pattern_matching_nothing_is_refused(tmp_path, key):
     models = three_models(tmp_path)
@@ -265,6 +293,20 @@ def test_a_non_finite_donor_value_is_refused_even_at_alpha_zero(tmp_path):
     rewrite_tensor(models.donor, "emb", donor)
     with pytest.raises(tool.TransplantError, match="the donor tensor holds a non-finite value"):
         _run(write_config(tmp_path, models, alphas=[0.0]))
+
+
+def test_a_copied_tensor_holding_a_non_finite_value_is_refused(tmp_path):
+    """A tensor taken from the target unmerged is checked too: a NaN there would otherwise reach the output and
+    turn the report's norms into NaN."""
+    models = three_models(tmp_path)
+    head = load_tensors(models.target)["head"].clone()
+    head[0, 0] = float("nan")
+    rewrite_tensor(models.target, "head", head)
+    config = write_config(
+        tmp_path, models, alphas=[1.0], mutate=lambda c: c["tensors"].update(copy_from_target=["head"])
+    )
+    with pytest.raises(tool.TransplantError, match=r"head \(.*\): the target tensor holds a non-finite value"):
+        _run(config)
 
 
 def test_a_non_finite_anchor_value_is_refused(tmp_path):
@@ -358,11 +400,38 @@ def test_the_config_is_saved_beside_the_output_with_its_sha_in_the_report(tmp_pa
     config = write_config(tmp_path, models, alphas=[1.0])
     assert _run(config) == 0
     out = output_dir(tmp_path, DONOR_LABEL, 1.0)
-    assert (out / "task_vector_config.yaml").read_bytes() == config.read_bytes()
+    saved = out / "task_vector_config.yaml"
     report = read_report(out)
-    assert report["config"]["sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()
+    assert yaml.safe_load(saved.read_text()) == report["config"]["composed"]
+    assert report["config"]["sha256"] == hashlib.sha256(saved.read_bytes()).hexdigest()
+    assert report["config"]["leaf_sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()
     assert report["config"]["path"] == str(config) and report["config"]["composed"]["alphas"] == [1.0]
     assert report["format"] == "task-vector-transplant/1" and report["provenance"] == {"note": "a test transplant"}
+
+
+def test_a_config_with_a_base_is_saved_composed_so_the_copy_runs_on_its_own(tmp_path):
+    """The saved copy and its sha stand for every file the run read, not only the leaf that names a base_config."""
+    models = three_models(tmp_path)
+    base = write_config(tmp_path, models, alphas=[1.0])
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text(yaml.safe_dump({"base_config": base.name, "alphas": [0.5]}))
+    assert _run(leaf) == 0
+    out = output_dir(tmp_path, DONOR_LABEL, 0.5)
+    saved = out / "task_vector_config.yaml"
+    assert "base_config" not in yaml.safe_load(saved.read_text())
+    report = read_report(out)
+    assert report["config"]["sha256"] == hashlib.sha256(saved.read_bytes()).hexdigest()
+    assert report["config"]["sha256"] != report["config"]["leaf_sha256"]
+    assert report["config"]["leaf_sha256"] == hashlib.sha256(leaf.read_bytes()).hexdigest()
+    assert load_composed_yaml(saved) == report["config"]["composed"]
+    rerun = tmp_path / "rerun"
+    rerun_config = yaml.safe_load(saved.read_text())
+    rerun_config["output_root"] = str(rerun)
+    saved_again = tmp_path / "saved_again.yaml"
+    saved_again.write_text(yaml.safe_dump(rerun_config))
+    assert _run(saved_again) == 0
+    first, again = load_tensors(out), load_tensors(rerun / out.name)
+    assert first.keys() == again.keys() and all(_same_bytes(first[name], again[name]) for name in first)
 
 
 def test_n_donors_times_m_alphas_give_n_by_m_outputs_named_by_the_template(tmp_path):

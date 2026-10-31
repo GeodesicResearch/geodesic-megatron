@@ -32,7 +32,7 @@ The config names the target, the anchor, the donors and the alphas. The tool com
 float32 and stores it in the target's dtype. It matches tensors by name, because the shard maps of two
 models differ. It refuses a missing tensor, a shape mismatch or a non-finite delta unless the config
 lists the tensor. Each output directory receives the target's config, tokenizer and chat template byte
-for byte, the config file the tool read (`task_vector_config.yaml`) and a `task_vector_report.json`
+for byte, the composed config, every `base_config` merged (`task_vector_config.yaml`), and a `task_vector_report.json`
 with the inputs and the per-tensor and total relative delta norms. Model directories are local
 snapshots. A Hub model is downloaded first, with
 `HF_HOME=/projects/a5k/public/hf hf download <repo> --revision <sha>`, and the config names the

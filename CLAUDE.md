@@ -1968,7 +1968,7 @@ scrape, instruction-tune leftovers) — use these tools:
 - `scripts/data/scan_token_ids.py` — for corpora already tokenized (the
   shared ClimbMix shards): scan the `.bin` of every corpus a training
   config's blend names for the dead ids, and name each document that holds
-  one. Exit 1 on any hit.
+  one. Exit 1 on any hit and 2 when the scan itself fails.
 
 Each script's module docstring covers the expected-output sanity checks
 and the safety thresholds.
