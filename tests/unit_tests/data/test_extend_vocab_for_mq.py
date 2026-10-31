@@ -108,7 +108,9 @@ def _write_two_shard_checkpoint(root: Path, ev_module) -> Path:
     }
     root.mkdir()
     for shard, names in SHARDS.items():
-        safetensors.torch.save_file({name: tensors[name] for name in names}, str(root / shard), metadata={"format": "pt"})
+        safetensors.torch.save_file(
+            {name: tensors[name] for name in names}, str(root / shard), metadata={"format": "pt"}
+        )
     weight_map = {name: shard for shard, names in SHARDS.items() for name in names}
     index = {"metadata": {"total_size": 1}, "weight_map": weight_map}
     (root / "model.safetensors.index.json").write_text(json.dumps(index))

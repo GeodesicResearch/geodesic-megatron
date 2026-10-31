@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The shared key and type checks (scripts/config_keys.py) on mappings as ``yaml.safe_load`` reads them."""
+"""The shared key and type checks (scripts/mapping_keys.py) on mappings as ``yaml.safe_load`` reads them."""
 
 from __future__ import annotations
 
 import pytest
 import yaml
-from scripts.config_keys import check_keys, check_types
+from scripts.mapping_keys import require_keys, require_types
 
 
 class ConfigRefused(ValueError):
@@ -35,34 +35,43 @@ def _mapping(text: str):
 
 def test_a_mapping_with_every_required_key_is_returned_as_it_is():
     mapping = _mapping("watch: w.yaml\nrecord: r.log\n")
-    assert check_keys(mapping, REQUIRED, OPTIONAL, ConfigRefused, "guard.yaml") is mapping
+    assert require_keys(mapping, "guard.yaml", REQUIRED, OPTIONAL, error=ConfigRefused) is mapping
 
 
 def test_an_optional_key_may_be_present_or_absent():
     with_hold = _mapping("watch: w.yaml\nrecord: r.log\nhold: {from_iteration: 4}\n")
-    assert check_keys(with_hold, REQUIRED, OPTIONAL, ConfigRefused, "guard.yaml")["hold"] == {"from_iteration": 4}
-    assert "hold" not in check_keys(_mapping("watch: w\nrecord: r\n"), REQUIRED, OPTIONAL, ConfigRefused, "g")
+    assert require_keys(with_hold, "guard.yaml", REQUIRED, OPTIONAL, error=ConfigRefused)["hold"] == {
+        "from_iteration": 4
+    }
+    assert "hold" not in require_keys(_mapping("watch: w\nrecord: r\n"), "g", REQUIRED, OPTIONAL, error=ConfigRefused)
 
 
 def test_every_unknown_and_missing_key_is_named_at_once_with_the_keys_allowed():
     mapping = _mapping("watch: w.yaml\nwacth: typo\n7: a number\n")
     with pytest.raises(ConfigRefused) as refusal:
-        check_keys(mapping, REQUIRED, OPTIONAL, ConfigRefused, "guard.yaml")
+        require_keys(mapping, "guard.yaml", REQUIRED, OPTIONAL, error=ConfigRefused)
     assert str(refusal.value) == (
-        "guard.yaml: unknown keys [7, 'wacth'], missing keys ['record'] (required ['record', 'watch'], optional "
-        "['hold'])"
+        "guard.yaml: expected the keys ['record', 'watch'] and optionally ['hold']; "
+        "unknown keys ['7', 'wacth'], missing keys ['record']"
     )
+
+
+def test_a_mapping_with_no_optional_keys_allowed_is_asked_for_exactly_its_required_ones():
+    with pytest.raises(
+        ConfigRefused, match=r"expected exactly the keys \['record', 'watch'\]; unknown keys \['hold'\]"
+    ):
+        require_keys(_mapping("watch: w\nrecord: r\nhold: {}\n"), "guard.yaml", REQUIRED, error=ConfigRefused)
 
 
 def test_an_optional_key_is_not_required():
     with pytest.raises(ConfigRefused, match=r"missing keys \['record'\]"):
-        check_keys(_mapping("watch: w\nhold: {}\n"), REQUIRED, OPTIONAL, ConfigRefused, "g")
+        require_keys(_mapping("watch: w\nhold: {}\n"), "g", REQUIRED, OPTIONAL, error=ConfigRefused)
 
 
 @pytest.mark.parametrize("text, kind", [("- watch\n", "list"), ("watch\n", "str"), ("", "NoneType")])
 def test_anything_but_a_mapping_is_refused(text, kind):
     with pytest.raises(ConfigRefused, match=f"^guard.yaml: expected a mapping, got {kind}$"):
-        check_keys(_mapping(text), REQUIRED, OPTIONAL, ConfigRefused, "guard.yaml")
+        require_keys(_mapping(text), "guard.yaml", REQUIRED, OPTIONAL, error=ConfigRefused)
 
 
 SPEC = {
@@ -83,13 +92,13 @@ dry: false
 
 def test_values_that_match_the_spec_are_returned_as_they_are():
     values = _mapping(GOOD)
-    assert check_types(values, SPEC, ConfigRefused, "config") is values
+    assert require_types(values, "config", SPEC, error=ConfigRefused) is values
 
 
 def test_a_tuple_of_types_accepts_each_of_them():
     values = _mapping(GOOD)
     values["tensors"]["max_relative_delta"] = 0.25
-    check_types(values, SPEC, ConfigRefused, "config")
+    require_types(values, "config", SPEC, error=ConfigRefused)
 
 
 @pytest.mark.parametrize(
@@ -110,20 +119,23 @@ def test_a_value_of_another_type_is_refused_with_its_dotted_name(edit, message):
     values = _mapping(GOOD)
     edit(values)
     with pytest.raises(ConfigRefused, match=message):
-        check_types(values, SPEC, ConfigRefused, "config")
+        require_types(values, "config", SPEC, error=ConfigRefused)
 
 
 def test_a_bool_passes_where_the_spec_names_bool():
     values = _mapping(GOOD)
     values["dry"] = True
-    check_types(values, SPEC, ConfigRefused, "config")
+    require_types(values, "config", SPEC, error=ConfigRefused)
 
 
 @pytest.mark.parametrize(
     "edit, message",
     [
-        (lambda v: v.update(epochs=5), r"^config: unknown keys \['epochs'\], missing keys \[\]"),
-        (lambda v: v["tensors"].pop("copy_from_target"), r"^config.tensors: unknown keys \[\], missing keys"),
+        (
+            lambda v: v.update(epochs=5),
+            r"^config: expected exactly the keys .*; unknown keys \['epochs'\], missing keys \[\]",
+        ),
+        (lambda v: v["tensors"].pop("copy_from_target"), r"^config.tensors: expected exactly the keys .*missing keys"),
         (lambda v: v.update(compute=[8]), r"^config.compute: expected a mapping, got list$"),
     ],
     ids=["unknown top-level key", "missing nested key", "nested value not a mapping"],
@@ -132,4 +144,4 @@ def test_every_key_of_a_nested_spec_is_required_and_no_other_allowed(edit, messa
     values = _mapping(GOOD)
     edit(values)
     with pytest.raises(ConfigRefused, match=message):
-        check_types(values, SPEC, ConfigRefused, "config")
+        require_types(values, "config", SPEC, error=ConfigRefused)

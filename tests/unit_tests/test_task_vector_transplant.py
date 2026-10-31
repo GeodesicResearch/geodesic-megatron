@@ -38,12 +38,12 @@ import torch
 import yaml
 from scripts.checkpoint import safetensors_shards as shards
 from scripts.checkpoint import task_vector_transplant as tool
-from scripts.config_keys import check_types
+from scripts.checkpoint.safetensors_shards import INDEX_FILE
+from scripts.mapping_keys import require_types
 from scripts.training.config_compose import load_composed_yaml
 
 from tests.unit_tests.task_vector_fixtures import (
     DONOR_LABEL,
-    INDEX_NAME,
     REPLICATION_DIR,
     REPO_ROOT,
     SHIPPED_CONFIG,
@@ -258,7 +258,7 @@ def test_a_delta_over_the_bound_is_refused_unless_unbounded(tmp_path):
     )
     with pytest.raises(tool.TransplantError, match=r"relative delta .* exceeds tensors.max_relative_delta 0.01"):
         _run(config)
-    assert not (output_dir(tmp_path, DONOR_LABEL, 1.0) / INDEX_NAME).exists()
+    assert not (output_dir(tmp_path, DONOR_LABEL, 1.0) / INDEX_FILE).exists()
     shutil.rmtree(tmp_path / "out")
     config = write_config(
         tmp_path,
@@ -283,7 +283,7 @@ def test_a_non_finite_delta_is_refused_even_at_alpha_zero(tmp_path):
         match=r"emb \(model-00001-of-00002.safetensors\): the delta donor - anchor holds a non-finite",
     ):
         _run(write_config(tmp_path, models, alphas=[0.0]))
-    assert not (output_dir(tmp_path, DONOR_LABEL, 0.0) / INDEX_NAME).exists()
+    assert not (output_dir(tmp_path, DONOR_LABEL, 0.0) / INDEX_FILE).exists()
 
 
 def test_a_non_finite_donor_value_is_refused_even_at_alpha_zero(tmp_path):
@@ -340,7 +340,7 @@ def test_the_output_keeps_the_targets_shard_map_and_a_real_total_size(tmp_path):
     models = three_models(tmp_path)
     assert _run(write_config(tmp_path, models, alphas=[1.0])) == 0
     out = output_dir(tmp_path, DONOR_LABEL, 1.0)
-    index, target_index = (json.loads((d / INDEX_NAME).read_text()) for d in (out, models.target))
+    index, target_index = (json.loads((d / INDEX_FILE).read_text()) for d in (out, models.target))
     assert index["weight_map"] == target_index["weight_map"]
     assert sorted(p.name for p in out.glob("*.safetensors")) == sorted(TARGET_SHARDS)
     tensors = load_tensors(out)
@@ -366,7 +366,7 @@ def test_non_weight_files_are_copied_symlinks_dereferenced_directories_skipped(t
         "tokenizer.json",
         "tokenizer_config.json",
     ]
-    assert files["skipped"]["extra_dir"] == "directory" and files["skipped"][INDEX_NAME] == "index"
+    assert files["skipped"]["extra_dir"] == "directory" and files["skipped"][INDEX_FILE] == "index"
     assert all(files["skipped"][shard] == "shard" for shard in TARGET_SHARDS)
 
 
@@ -383,7 +383,7 @@ def test_an_empty_existing_output_directory_is_used(tmp_path):
     models = three_models(tmp_path)
     output_dir(tmp_path, DONOR_LABEL, 1.0).mkdir(parents=True)
     assert _run(write_config(tmp_path, models, alphas=[1.0])) == 0
-    assert (output_dir(tmp_path, DONOR_LABEL, 1.0) / INDEX_NAME).exists()
+    assert (output_dir(tmp_path, DONOR_LABEL, 1.0) / INDEX_FILE).exists()
 
 
 @pytest.mark.parametrize("root", ["target", "parent"])
@@ -485,8 +485,11 @@ def test_a_donor_label_used_twice_is_refused(tmp_path):
         ({"label": "my donor", "path": "/x"}, r"donors\[0\].label: 'my donor' may only hold letters"),
         ({"label": "../up", "path": "/x"}, r"donors\[0\].label: '../up' may only hold letters"),
         ({"label": 7, "path": "/x"}, r"donors\[0\].label: expected str, got int"),
-        ({"label": "donor"}, r"donors\[0\]: unknown keys \[\], missing keys \['path'\]"),
-        ({"label": "donor", "path": "/x", "alpha": 1.0}, r"donors\[0\]: unknown keys \['alpha'\]"),
+        ({"label": "donor"}, r"donors\[0\]: expected exactly the keys .*; unknown keys \[\], missing keys \['path'\]"),
+        (
+            {"label": "donor", "path": "/x", "alpha": 1.0},
+            r"donors\[0\]: expected exactly the keys .*; unknown keys \['alpha'\]",
+        ),
         ("donor", r"donors\[0\]: expected a mapping, got str"),
     ],
     ids=["space", "path separator", "not a string", "no path", "extra key", "not a mapping"],
@@ -508,7 +511,7 @@ def test_no_donor_is_refused(tmp_path):
 def test_a_relative_output_root_is_refused(tmp_path):
     models = three_models(tmp_path)
     config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(output_root="out"))
-    with pytest.raises(tool.TransplantError, match="output_root: 'out' must be an absolute path"):
+    with pytest.raises(tool.TransplantError, match="output_root must be an absolute path, not 'out'"):
         _run(config)
     assert not (tmp_path / "out").exists()
 
@@ -518,7 +521,7 @@ def test_a_relative_output_root_is_refused(tmp_path):
 def test_fewer_than_one_worker_or_thread_is_refused(tmp_path, key, value):
     models = three_models(tmp_path)
     config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c["compute"].update({key: value}))
-    with pytest.raises(tool.TransplantError, match=f"compute.{key}: must be at least 1, got {value}"):
+    with pytest.raises(tool.TransplantError, match=f"compute.{key} must be an integer >= 1, not {value}"):
         _run(config)
 
 
@@ -528,7 +531,7 @@ def test_a_delta_bound_that_is_not_positive_and_finite_is_refused(tmp_path, boun
     config = write_config(
         tmp_path, models, alphas=[1.0], mutate=lambda c: c["tensors"].update(max_relative_delta=bound)
     )
-    with pytest.raises(tool.TransplantError, match="tensors.max_relative_delta: must be a positive finite number"):
+    with pytest.raises(tool.TransplantError, match="tensors.max_relative_delta must be (a finite number|> 0)"):
         _run(config)
 
 
@@ -625,7 +628,10 @@ def test_a_provenance_repo_for_a_model_outside_the_hub_cache_is_refused(tmp_path
 def test_an_unknown_config_key_is_refused(tmp_path):
     models = three_models(tmp_path)
     config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(epochs=5))
-    with pytest.raises(tool.TransplantError, match=r"config: unknown keys \['epochs'\], missing keys \[\]"):
+    with pytest.raises(
+        tool.TransplantError,
+        match=r"config: expected exactly the keys .*; unknown keys \['epochs'\], missing keys \[\]",
+    ):
         _run(config)
 
 
@@ -633,7 +639,8 @@ def test_a_missing_config_key_is_refused(tmp_path):
     models = three_models(tmp_path)
     config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c["tensors"].pop("unbounded_delta"))
     with pytest.raises(
-        tool.TransplantError, match=r"config.tensors: unknown keys \[\], missing keys \['unbounded_delta'\]"
+        tool.TransplantError,
+        match=r"config.tensors: expected exactly the keys .*; unknown keys \[\], missing keys \['unbounded_delta'\]",
     ):
         _run(config)
 
@@ -648,7 +655,7 @@ def test_a_mistyped_config_key_is_refused(tmp_path):
 def test_a_relative_path_is_refused(tmp_path):
     models = three_models(tmp_path)
     config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(target="target"))
-    with pytest.raises(tool.TransplantError, match="target: 'target' must be an absolute path"):
+    with pytest.raises(tool.TransplantError, match="target must be an absolute path, not 'target'"):
         _run(config)
 
 
@@ -701,9 +708,10 @@ def test_the_shipped_settings_name_the_nano_pair_and_leave_the_donors_to_each_tr
         assert tool.hub_identity(Path(config[role])) == (f"nvidia/{repo}", revision)
     assert config["dtype"] == {"compute": "float32", "store": "target"}
     with pytest.raises(
-        tool.TransplantError, match=r"config: unknown keys \[\], missing keys \['alphas', 'donors', 'output_root'\]"
+        tool.TransplantError,
+        match=r"config: expected exactly the keys .*; unknown keys \[\], missing keys \['alphas', 'donors', 'output_root'\]",
     ):
-        check_types(config, tool.SPEC, tool.TransplantError, "config")
+        require_types(config, "config", tool.SPEC, error=tool.TransplantError)
 
 
 SHIPPED_TRANSPLANTS = sorted(path.name for path in REPLICATION_DIR.glob("transplant_*.yaml") if path != SHIPPED_CONFIG)
@@ -713,7 +721,7 @@ SHIPPED_TRANSPLANTS = sorted(path.name for path in REPLICATION_DIR.glob("transpl
 def test_each_shipped_transplant_passes_the_checks_that_need_no_model(name):
     """Keys, types, the dtype policy, the alphas and one distinct output name per donor and alpha; the models are on
     the cluster, so the checks that read them run in the job's dry run."""
-    config = check_types(load_composed_yaml(REPLICATION_DIR / name), tool.SPEC, tool.TransplantError, "config")
+    config = require_types(load_composed_yaml(REPLICATION_DIR / name), "config", tool.SPEC, error=tool.TransplantError)
     assert config["dtype"] == {"compute": tool.COMPUTE_DTYPE, "store": tool.STORE_DTYPE}
     alphas = tool._alphas(config["alphas"])
     names = [tool._output_name(config["output_name"], d["label"], alpha) for d in config["donors"] for alpha in alphas]
@@ -786,11 +794,11 @@ def test_the_script_turns_a_refusal_into_one_refused_line_and_exit_status_1(tmp_
     models = three_models(tmp_path)
     if refusal == "config":
         config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(epochs=5))
-        reason = "config: unknown keys ['epochs'], missing keys []"
+        reason = f"config: expected exactly the keys {sorted(tool.SPEC)}; unknown keys ['epochs'], missing keys []"
     else:
-        (models.donor / INDEX_NAME).unlink()
+        (models.donor / INDEX_FILE).unlink()
         config = write_config(tmp_path, models, alphas=[1.0])
-        reason = f"{models.donor}: no {INDEX_NAME}"
+        reason = f"{models.donor}: no {INDEX_FILE}"
     result = subprocess.run(
         [
             sys.executable,

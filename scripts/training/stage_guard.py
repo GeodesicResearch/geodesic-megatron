@@ -75,7 +75,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.append(str(REPO_ROOT))
 
-from scripts.config_keys import check_keys  # noqa: E402
+from scripts.mapping_keys import require_keys  # noqa: E402
 from scripts.slurm_jobs import queue_listing  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
 
@@ -149,12 +149,14 @@ def load_guard_config(path: Path) -> GuardConfig:
 
     Raises ValueError on an unknown or missing key, or a ``hold`` that is not a mapping of exactly ``from_iteration``.
     """
-    raw = check_keys(
-        yaml.safe_load(Path(path).read_text()), GUARD_CONFIG_KEYS, OPTIONAL_GUARD_CONFIG_KEYS, ValueError, str(path)
+    raw = require_keys(
+        yaml.safe_load(Path(path).read_text()),
+        str(path),
+        GUARD_CONFIG_KEYS,
+        OPTIONAL_GUARD_CONFIG_KEYS,
+        error=ValueError,
     )
-    hold = (
-        check_keys(raw["hold"], HOLD_KEYS, frozenset(), ValueError, "{}: hold".format(path)) if "hold" in raw else {}
-    )
+    hold = require_keys(raw["hold"], "{}: hold".format(path), HOLD_KEYS, error=ValueError) if "hold" in raw else {}
     return GuardConfig(
         watch=REPO_ROOT / raw["watch"],
         job_name=str(raw["job_name"]),

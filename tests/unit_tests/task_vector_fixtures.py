@@ -35,13 +35,13 @@ import torch
 import yaml
 from safetensors import safe_open
 from safetensors.torch import save_file
+from scripts.checkpoint.safetensors_shards import INDEX_FILE
 from scripts.training.config_compose import load_composed_yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPLICATION_DIR = REPO_ROOT / "configs" / "control_pretraining" / "grafting" / "replication"
 SHIPPED_CONFIG = REPLICATION_DIR / "transplant_common.yaml"
-INDEX_NAME = "model.safetensors.index.json"
 REPORT_NAME = "task_vector_report.json"
 DONOR_LABEL = "donor"
 
@@ -105,7 +105,7 @@ def write_model(
         for name in names:
             weight_map[name] = shard
             total_size += tensors[name].numel() * tensors[name].element_size()
-    (root / INDEX_NAME).write_text(json.dumps({"metadata": {"total_size": total_size}, "weight_map": weight_map}))
+    (root / INDEX_FILE).write_text(json.dumps({"metadata": {"total_size": total_size}, "weight_map": weight_map}))
     for name, text in files.items():
         (root / name).write_text(text)
     return root
@@ -167,7 +167,7 @@ def three_models(
 
 def rewrite_tensor(model_dir: Path, name: str, tensor: torch.Tensor) -> None:
     """Replace ``name`` in the shard that holds it, keeping the shard's other tensors and the index as they are."""
-    shard = json.loads((model_dir / INDEX_NAME).read_text())["weight_map"][name]
+    shard = json.loads((model_dir / INDEX_FILE).read_text())["weight_map"][name]
     # safe_open's tensors are views on the file's mapping: copy them before the file is rewritten underneath.
     held = {key: value.clone() for key, value in load_tensors(model_dir, shard).items()}
     held[name] = tensor.contiguous()
@@ -176,7 +176,7 @@ def rewrite_tensor(model_dir: Path, name: str, tensor: torch.Tensor) -> None:
 
 def load_tensors(model_dir: Path, shard: str | None = None) -> dict[str, torch.Tensor]:
     """Every tensor of the model by name, or those of one ``shard``."""
-    weight_map = json.loads((model_dir / INDEX_NAME).read_text())["weight_map"]
+    weight_map = json.loads((model_dir / INDEX_FILE).read_text())["weight_map"]
     tensors: dict[str, torch.Tensor] = {}
     for file in sorted(set(weight_map.values())):
         if shard is not None and file != shard:

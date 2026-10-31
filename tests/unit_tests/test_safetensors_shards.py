@@ -32,9 +32,9 @@ import pytest
 import safetensors.torch
 import torch
 from scripts.checkpoint import safetensors_shards as shards
+from scripts.checkpoint.safetensors_shards import INDEX_FILE
 
 from tests.unit_tests.task_vector_fixtures import (
-    INDEX_NAME,
     REPO_ROOT,
     TARGET_SHARDS,
     TENSOR_NAMES,
@@ -153,11 +153,12 @@ def test_index_directory_reads_every_tensor_from_the_shards_own_headers(tmp_path
 
 def test_index_directory_refuses_a_shard_holding_other_tensors(tmp_path):
     model = _model(tmp_path)
-    index = json.loads((model / INDEX_NAME).read_text())
+    index = json.loads((model / INDEX_FILE).read_text())
     index["weight_map"]["head"] = "model-00001-of-00002.safetensors"
-    (model / INDEX_NAME).write_text(json.dumps(index))
+    (model / INDEX_FILE).write_text(json.dumps(index))
     with pytest.raises(
-        shards.ShardError, match=r"model-00001-of-00002.safetensors: holds .*\[\].*and lacks .*\['head'\]"
+        shards.ShardError,
+        match=r"model-00001-of-00002.safetensors: index promises \d+ tensors, shard holds \d+; missing \['head'\], extra \[\]",
     ):
         shards.index_directory(model)
 
@@ -186,6 +187,31 @@ def test_index_directory_accepts_an_unnamed_shard_that_holds_no_tensor(tmp_path)
     assert shards.index_directory(model) == expected
 
 
+def test_index_directory_refuses_an_index_that_maps_no_tensor(tmp_path):
+    """An index that maps nothing holds no model, however many shards sit beside it."""
+    model = _model(tmp_path)
+    (model / INDEX_FILE).write_text(json.dumps({"metadata": {}, "weight_map": {}}))
+    with pytest.raises(shards.ShardError, match="maps no tensor"):
+        shards.index_directory(model)
+
+
+@pytest.mark.parametrize("outside", ["relative", "absolute"])
+def test_index_directory_refuses_a_shard_named_by_a_path_outside_the_directory(tmp_path, outside):
+    """Hugging Face loads the file the index names, and the transplant would write that name under its output
+    directory, so a name with a directory part is refused even when the file holds the tensors the index puts there."""
+    model = _model(tmp_path)
+    index = json.loads((model / INDEX_FILE).read_text())
+    name = next(iter(index["weight_map"]))
+    shard = index["weight_map"][name]
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    shutil.copy(model / shard, elsewhere / shard)
+    index["weight_map"][name] = f"../elsewhere/{shard}" if outside == "relative" else str(elsewhere / shard)
+    (model / INDEX_FILE).write_text(json.dumps(index))
+    with pytest.raises(shards.ShardError, match="not a file of the directory"):
+        shards.index_directory(model)
+
+
 def test_index_directory_refuses_a_shard_the_index_names_but_is_missing(tmp_path):
     model = _model(tmp_path)
     (model / "model-00002-of-00002.safetensors").unlink()
@@ -196,9 +222,9 @@ def test_index_directory_refuses_a_shard_the_index_names_but_is_missing(tmp_path
 def test_write_index_total_size_is_the_sum_of_tensor_bytes(tmp_path):
     model = _model(tmp_path)
     meta, metadata = shards.index_directory(model)
-    (model / INDEX_NAME).write_text("{}")
+    (model / INDEX_FILE).write_text("{}")
     shards.write_index(model, meta, {**metadata, "total_size": 1, "format": "pt"})
-    index = json.loads((model / INDEX_NAME).read_text())
+    index = json.loads((model / INDEX_FILE).read_text())
     expected = sum(t.numel() * t.element_size() for t in model_tensors(1, torch.float32).values())
     assert index["metadata"] == {"total_size": expected, "format": "pt"}
     assert index["weight_map"] == {name: meta[name].shard for name in TENSOR_NAMES}

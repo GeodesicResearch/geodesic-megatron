@@ -7,5 +7,5 @@
 #   FineWeb-Edu documents (the replay). Each row's prepare config pins its dataset revision.
 # - The continual pretraining reads the V2 E2E union, which is the reintroduction_gpt55_4plus_v2e2e row of
 #   ../30b_trustedmonitor/corpora.tsv, so it has no row here.
-default|replication|tokenize|configs/control_pretraining/grafting/data/synth-docs-animal-welfare.yaml|01|01|32|1|none|0|39989
-sample-10BT|replication|tokenize|configs/control_pretraining/grafting/data/fineweb-edu-sample-10bt-head-50k.yaml|03|01|32|1|none|0|50000
+default|replication|tokenize|configs/control_pretraining/grafting/data/synth-docs-animal-welfare.yaml|01|01|32|1|1|none|0|39989
+sample-10BT|replication|tokenize|configs/control_pretraining/grafting/data/fineweb-edu-sample-10bt-head-50k.yaml|03|01|32|1|1|none|0|50000

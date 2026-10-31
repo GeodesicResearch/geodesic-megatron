@@ -42,7 +42,8 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
-from scripts.checkpoint.safetensors_index import INDEX_FILE, checked_weight_map  # noqa: E402
+from scripts.checkpoint.safetensors_index import checked_weight_map  # noqa: E402
+from scripts.checkpoint.safetensors_shards import INDEX_FILE  # noqa: E402
 from scripts.telemetry.gate_outcome import FAIL, NOT_EVALUATED, PASS, exit_status  # noqa: E402
 
 from pipeline.export.export_clone import ExportError  # noqa: E402

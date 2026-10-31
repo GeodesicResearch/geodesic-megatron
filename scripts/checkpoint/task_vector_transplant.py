@@ -81,7 +81,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
 from scripts.checkpoint.safetensors_shards import (  # noqa: E402
-    INDEX_NAME,
+    INDEX_FILE,
     METADATA_KEY,
     ShardError,
     TensorMeta,
@@ -91,7 +91,8 @@ from scripts.checkpoint.safetensors_shards import (  # noqa: E402
     save_shard_atomically,
     write_index,
 )
-from scripts.config_keys import check_types  # noqa: E402
+from scripts.mapping_keys import require_types  # noqa: E402
+from scripts.mapping_values import require_absolute_path, require_int, require_number, require_string  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
 from scripts.training.config_compose import load_composed_yaml  # noqa: E402
 
@@ -253,12 +254,13 @@ class ShardResult:
 
 
 def _model_directory(key: str, value: str) -> Path:
-    if not Path(value).is_absolute():
+    try:
+        path = Path(require_absolute_path(value, key, error=TransplantError))
+    except TransplantError as error:
         raise TransplantError(
-            f"{key}: {value!r} must be an absolute path to a local model directory; a Hub id is resolved outside "
-            f"the tool (HF_HOME=... hf download <repo> --revision <sha>, then name the snapshot directory)"
-        )
-    path = Path(value)
+            f"{error}; a Hub id is resolved outside the tool (HF_HOME=... hf download <repo> --revision <sha>, "
+            f"then name the snapshot directory)"
+        ) from error
     if not path.is_dir():
         raise TransplantError(f"{key}: {value} is not a directory")
     return path
@@ -278,11 +280,10 @@ def _patterns(key: str, values: list[Any]) -> tuple[str, ...]:
 def _alphas(values: list[Any]) -> tuple[float, ...]:
     if not values:
         raise TransplantError("alphas: must hold at least one value")
-    alphas = []
-    for value in values:
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise TransplantError(f"alphas: every entry must be a finite number, got {value!r}")
-        alphas.append(float(value))
+    alphas = [
+        require_number(value, f"alphas[{index}]", -math.inf, inclusive=True, error=TransplantError)
+        for index, value in enumerate(values)
+    ]
     if len(set(alphas)) != len(alphas):
         raise TransplantError(f"alphas: duplicate values in {values}")
     return tuple(alphas)
@@ -294,7 +295,7 @@ def _donors(values: list[Any]) -> dict[str, Path]:
     donors: dict[str, Path] = {}
     for index, entry in enumerate(values):
         where = f"donors[{index}]"
-        donor = check_types(entry, DONOR_SPEC, TransplantError, where)
+        donor = require_types(entry, where, DONOR_SPEC, error=TransplantError)
         label = donor["label"]
         if not NAME.fullmatch(label):
             raise TransplantError(f"{where}.label: {label!r} may only hold letters, digits, '.', '_' and '-'")
@@ -309,23 +310,20 @@ def load_config(path: Path) -> Config:
 
     Reads only the config files and stats the model directories; raises ``TransplantError`` on any problem.
     """
-    composed = check_types(load_composed_yaml(path), SPEC, TransplantError, "config")
+    composed = require_types(load_composed_yaml(path), "config", SPEC, error=TransplantError)
     tensors, dtype, compute = composed["tensors"], composed["dtype"], composed["compute"]
     if dtype["compute"] != COMPUTE_DTYPE or dtype["store"] != STORE_DTYPE:
         raise TransplantError(
             f"dtype: compute must be {COMPUTE_DTYPE!r} and store {STORE_DTYPE!r}, the one policy this tool implements "
             f"(float32 arithmetic, each tensor stored in the target's dtype); got {dtype}"
         )
-    if not Path(composed["output_root"]).is_absolute():
-        raise TransplantError(f"output_root: {composed['output_root']!r} must be an absolute path")
-    if not composed["output_name"]:
-        raise TransplantError("output_name: must not be empty")
-    bound = tensors["max_relative_delta"]
-    if not math.isfinite(bound) or bound <= 0:
-        raise TransplantError(f"tensors.max_relative_delta: must be a positive finite number, got {bound!r}")
+    require_absolute_path(composed["output_root"], "output_root", error=TransplantError)
+    require_string(composed["output_name"], "output_name", error=TransplantError)
+    bound = require_number(
+        tensors["max_relative_delta"], "tensors.max_relative_delta", 0, inclusive=False, error=TransplantError
+    )
     for key in ("workers", "torch_threads_per_worker"):
-        if compute[key] < 1:
-            raise TransplantError(f"compute.{key}: must be at least 1, got {compute[key]}")
+        require_int(compute[key], f"compute.{key}", 1, error=TransplantError)
     composed_text = yaml.safe_dump(composed, sort_keys=True)
     return Config(
         path=path,
@@ -680,7 +678,7 @@ def copy_non_weight_files(target_dir: Path, output_dir: Path, shards: list[str])
     Returns the report's ``files`` entry: the names copied and the names skipped with the reason.
     """
     skip = {name: "shard" for name in shards}
-    skip[INDEX_NAME] = "index"
+    skip[INDEX_FILE] = "index"
     skip[CONFIG_COPY_NAME] = "written by this run"
     skip[REPORT_NAME] = "written by this run"
     copied: list[str] = []

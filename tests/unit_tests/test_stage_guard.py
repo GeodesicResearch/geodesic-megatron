@@ -502,7 +502,7 @@ def test_a_guard_that_fails_itself_exits_with_its_own_status(tmp_path, cluster_c
     [
         ({"jobname": "x"}, (), r"unknown keys \['jobname'\], missing keys \[\]"),
         ({}, ("job_name",), r"unknown keys \[\], missing keys \['job_name'\]"),
-        ({"hold": {"from_iteration": 1, "until_iteration": 2}}, (), r"hold: unknown keys \['until_iteration'\]"),
+        ({"hold": {"from_iteration": 1, "until_iteration": 2}}, (), r"hold: .*unknown keys \['until_iteration'\]"),
         ({"hold": None}, (), "hold: expected a mapping, got NoneType"),
     ],
 )

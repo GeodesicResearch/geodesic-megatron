@@ -27,11 +27,12 @@ Catalogue:
 import json
 from pathlib import Path
 
+from scripts.checkpoint.safetensors_shards import INDEX_FILE, METADATA_KEY, read_header
+
 from pipeline.export.decoding_defaults import GENERATION_CONFIG, generation_config_text
 from pipeline.export.fixups.remote_code import apply_remote_code_policy
 from pipeline.hf_cache import cached_file
 from pipeline.nemotron import BLOCK_TYPE_CHARS, IM_END_TOKEN_ID
-from scripts.checkpoint.safetensors_shards import METADATA_KEY, read_header
 
 
 def read_embedding_row_count(hf_path: Path) -> int | None:
@@ -42,7 +43,7 @@ def read_embedding_row_count(hf_path: Path) -> int | None:
     stays O(1) on a multi-GB shard. Handles both a sharded export, via
     `model.safetensors.index.json`, and a single-file one.
     """
-    index_json = hf_path / "model.safetensors.index.json"
+    index_json = hf_path / INDEX_FILE
     single = hf_path / "model.safetensors"
     if index_json.exists():
         with open(index_json) as f:

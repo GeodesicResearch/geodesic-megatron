@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors.torch import save_file
-from scripts.checkpoint.safetensors_index import INDEX_FILE, checked_weight_map, safetensors_tensor_names
+from scripts.checkpoint.safetensors_index import checked_weight_map
+from scripts.checkpoint.safetensors_shards import INDEX_FILE, read_header
 
 from pipeline.export.export_clone import ExportError
 
@@ -101,4 +102,4 @@ def test_a_header_length_the_shard_cannot_hold_is_refused_unread(tmp_path, decla
         handle.write(struct.pack("<Q", declared))
         handle.truncate(file_size)
     with pytest.raises(ValueError, match="header length"):
-        safetensors_tensor_names(shard)
+        read_header(shard)

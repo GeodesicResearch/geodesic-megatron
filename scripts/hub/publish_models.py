@@ -104,7 +104,8 @@ ManifestError = sync_bucket.ManifestError
 # that read them from here. The checkpoint directory's layout (LATEST_FILE, RUN_CONFIG, iteration_number) is
 # pipeline.checkpoints'.
 from scripts.checkpoint import export_check_result  # noqa: E402
-from scripts.checkpoint.safetensors_index import INDEX_FILE, checked_weight_map  # noqa: E402
+from scripts.checkpoint.safetensors_index import checked_weight_map  # noqa: E402
+from scripts.checkpoint.safetensors_shards import INDEX_FILE  # noqa: E402
 from scripts.mapping_keys import require_keys  # noqa: E402
 
 from pipeline.export.export_clone import (  # noqa: E402
@@ -613,9 +614,7 @@ def _release(raw: Any, repo_root: Path, where: str) -> Release:
     item = require_keys(raw, where, RELEASE_KEYS, OPTIONAL_RELEASE_KEYS, error=ManifestError)
     check = None
     if "export_check" in item:
-        raw_check = require_keys(
-            item["export_check"], f"{where}.export_check", EXPORT_CHECK_KEYS, error=ManifestError
-        )
+        raw_check = require_keys(item["export_check"], f"{where}.export_check", EXPORT_CHECK_KEYS, error=ManifestError)
         spec = repo_root / str(raw_check["spec"])
         if not spec.is_file():
             raise ManifestError(f"{where}.export_check.spec: {spec} does not exist")

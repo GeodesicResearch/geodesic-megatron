@@ -82,11 +82,12 @@ if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
 from scripts.checkpoint.safetensors_shards import (  # noqa: E402
-    save_shard_atomically as _save_shard_atomically,
-)
-from scripts.checkpoint.safetensors_shards import (  # noqa: E402
+    INDEX_FILE,
     shard_tensors,
     write_index,
+)
+from scripts.checkpoint.safetensors_shards import (  # noqa: E402
+    save_shard_atomically as _save_shard_atomically,
 )
 
 
@@ -197,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     # 1. Load index
-    index_path = inp / "model.safetensors.index.json"
+    index_path = inp / INDEX_FILE
     index = json.loads(index_path.read_text())
     weight_map = index["weight_map"]
 
@@ -275,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  wrote {embed_file} (embed only; lm_head absent in source)")
 
     # 6. Symlink everything else (excluding tokenizer files we'll overwrite below).
-    skip = {embed_file, "model.safetensors.index.json", "config.json"}
+    skip = {embed_file, INDEX_FILE, "config.json"}
     if has_head and head_file != embed_file:
         skip.add(head_file)
     skip.update(TOKENIZER_FILE_NAMES)

@@ -16,9 +16,11 @@
 """The safetensors shards of an HF model directory: headers, the index, atomic writes and per-tensor digests.
 
 Shared by the MQ vocab extension (``scripts/data/extend_vocab_for_mq.py``), the task-vector transplant
-(``scripts/checkpoint/task_vector_transplant.py``), the Hub publisher's export check (``scripts/hub/publish_models.py``)
-and the checkpoint converter's embedding-row count (``pipeline_checkpoint_convert_hf.py``).
+(``scripts/checkpoint/task_vector_transplant.py``), the export's embedding-row count
+(``pipeline/export/fixups/model_config.py``) and the index check of the Hub publisher, the export check and the
+safetensors comparison (``scripts/checkpoint/safetensors_index.py``).
 
+- ``INDEX_FILE``: the file name of a sharded model's index.
 - ``read_header``: a shard's JSON header and the offset its payload starts at.
 - ``safetensors_expected_size``: the byte length a shard's header declares.
 - ``shard_tensors``: what one shard's header says about each tensor it holds, as ``TensorMeta``.
@@ -53,7 +55,7 @@ if TYPE_CHECKING:
     import torch
 
 
-INDEX_NAME = "model.safetensors.index.json"
+INDEX_FILE = "model.safetensors.index.json"
 METADATA_KEY = "__metadata__"
 DIGEST_CHUNK_BYTES = 64 * 1024 * 1024
 # safetensors refuses a header longer than this, its own limit; a longer declared length is a corrupt shard.
@@ -172,19 +174,27 @@ def shard_tensors(hf_dir: Path, shard: str) -> dict[str, TensorMeta]:
 def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]]:
     """Every tensor the directory's index maps, read from the shards' own headers, and the index's metadata.
 
-    Refuses (``ShardError``) a directory without an index (a model saved as one ``model.safetensors`` included), a
-    ``.safetensors`` file holding tensors that the index does not name, a shard the index names that is missing, and
-    a shard holding other tensors than the index maps to it. The returned mapping is keyed by tensor name.
+    Refuses (``ShardError``) a directory without an index (a model saved as one ``model.safetensors`` included), an
+    index that maps no tensor, a shard named by anything but its file name, a ``.safetensors`` file holding tensors
+    that the index does not name, a shard the index names that is missing, and a shard holding other tensors than
+    the index maps to it. The returned mapping is keyed by tensor name.
     """
-    index_path = hf_dir / INDEX_NAME
+    index_path = hf_dir / INDEX_FILE
     if not index_path.is_file():
-        raise ShardError(f"{hf_dir}: no {INDEX_NAME}; only a sharded safetensors model with an index is accepted")
+        raise ShardError(f"{hf_dir}: no {INDEX_FILE}; only a sharded safetensors model with an index is accepted")
     index = json.loads(index_path.read_text())
     weight_map = index.get("weight_map")
     if not isinstance(weight_map, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in weight_map.items()
     ):
         raise ShardError(f"{index_path}: weight_map must map tensor names to shard file names")
+    if not weight_map:
+        raise ShardError(f"{index_path}: the index maps no tensor")
+    for shard in sorted(set(weight_map.values())):
+        # Hugging Face loads whatever path the index names, so a name with a directory part (../, an absolute
+        # path, a subdirectory) names some other file than a shard of this directory.
+        if Path(shard).name != shard:
+            raise ShardError(f"{hf_dir}: index names {shard!r}, which is not a file of the directory")
     metadata = index.get("metadata", {})
     if not isinstance(metadata, dict):
         raise ShardError(f"{index_path}: metadata must be a mapping")
@@ -205,8 +215,8 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
         held = shard_tensors(hf_dir, shard)
         if set(held) != set(names):
             raise ShardError(
-                f"{path}: holds tensors the index does not map to it {sorted(set(held) - set(names))} "
-                f"and lacks tensors it maps there {sorted(set(names) - set(held))}"
+                f"{path}: index promises {len(names)} tensors, shard holds {len(held)}; "
+                f"missing {sorted(set(names) - set(held))[:3]}, extra {sorted(set(held) - set(names))[:3]}"
             )
         meta.update(held)
     return meta, metadata
@@ -222,7 +232,7 @@ def write_index(hf_dir: Path, meta: dict[str, TensorMeta], metadata: dict[str, A
         "metadata": {**metadata, "total_size": total_size},
         "weight_map": {name: meta[name].shard for name in sorted(meta)},
     }
-    path = hf_dir / INDEX_NAME
+    path = hf_dir / INDEX_FILE
     path.write_text(json.dumps(index, indent=2) + "\n")
     return path
 

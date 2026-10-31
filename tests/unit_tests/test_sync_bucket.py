@@ -524,8 +524,8 @@ class TestManifest:
         path.write_text(yaml.safe_dump(manifest_yaml(tmp_path, extra_checkpoints=[{"local": "/x", "remote": "r"}])))
         with pytest.raises(
             sync_bucket.ManifestError,
-            match=r"extra_checkpoints\[0\]: unknown keys \['local'\], missing keys \['beside', 'directory'\] "
-            r"\(required \['beside', 'directory', 'remote'\], optional \[\]\)",
+            match=r"extra_checkpoints\[0\]: expected exactly the keys \['beside', 'directory', 'remote'\]; "
+            r"unknown keys \['local'\], missing keys \['beside', 'directory'\]",
         ):
             sync_bucket.load_manifest(path, tmp_path)
         write_training_config(tmp_path / "stage.yaml", save=str(tmp_path / "ckpts" / "run"))
