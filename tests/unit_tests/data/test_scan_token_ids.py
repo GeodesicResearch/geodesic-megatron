@@ -19,7 +19,7 @@ import pytest
 import torch
 import yaml
 from megatron.core.datasets.indexed_dataset import IndexedDatasetBuilder
-from scripts.data import scan_token_ids
+from scripts.data import scan_token_ids, token_id_file
 
 from tests.unit_tests.corpora_fixtures import importable, write_tokenized_documents
 
@@ -115,12 +115,13 @@ def test_a_config_without_a_blend_is_refused(tmp_path):
 
 
 def test_the_id_file_holds_one_integer_per_line(tmp_path):
-    ids = scan_token_ids.read_token_ids(write_ids(tmp_path / "ids.txt", "84006\n\n84357\n"))
+    assert scan_token_ids.read_token_ids is token_id_file.read_token_ids
+    ids = token_id_file.read_token_ids(write_ids(tmp_path / "ids.txt", "84006\n\n84357\n"))
     assert ids == frozenset({84006, 84357})
     with pytest.raises(ValueError, match="no token ids"):
-        scan_token_ids.read_token_ids(write_ids(tmp_path / "empty.txt", "\n"))
+        token_id_file.read_token_ids(write_ids(tmp_path / "empty.txt", "\n"))
     with pytest.raises(ValueError):
-        scan_token_ids.read_token_ids(write_ids(tmp_path / "bad.txt", "84006, 84357\n"))
+        token_id_file.read_token_ids(write_ids(tmp_path / "bad.txt", "84006, 84357\n"))
 
 
 def run_main(tmp_path: Path, documents_per_corpus: list[list[list[int]]], workers: int) -> tuple[int, dict]:
@@ -150,6 +151,25 @@ def test_the_command_passes_when_no_corpus_holds_an_id(tmp_path):
     status, report = run_main(tmp_path, [[[1, 2]], [[3], [4, 5]]], 2)
     assert (status, report["documents_with_hits"]) == (0, 0)
     assert [corpus_scan["tokens_scanned"] for corpus_scan in report["corpora"]] == [2, 3]
+
+
+def test_a_crashed_scan_exits_with_its_own_status_not_the_status_of_a_hit(tmp_path, capsys):
+    """A wrapper that gates on status 1 ("a document holds an id") must not read a crash as contamination."""
+    config = write_training_config(tmp_path / "run.yaml", ["1", corpus(tmp_path / "corpus0", DOCUMENTS)])
+    ids = write_ids(tmp_path / "ids.txt", "7\n9\n")
+    hits_report, crash_report = tmp_path / "hits.json", tmp_path / "crash.json"
+    assert (
+        scan_token_ids.run(
+            ["--config", str(config), "--token-ids", str(ids), "--report-out", str(hits_report), "--workers", "1"]
+        )
+        == scan_token_ids.EXIT_HITS
+    )
+    missing = tmp_path / "missing.yaml"
+    status = scan_token_ids.run(
+        ["--config", str(missing), "--token-ids", str(ids), "--report-out", str(crash_report), "--workers", "1"]
+    )
+    assert status == scan_token_ids.EXIT_FAILED and status != scan_token_ids.EXIT_HITS
+    assert "Traceback" in capsys.readouterr().err and not crash_report.exists()
 
 
 def scans_without_paths(report: dict) -> list[dict]:

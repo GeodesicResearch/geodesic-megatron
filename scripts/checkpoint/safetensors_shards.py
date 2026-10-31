@@ -173,8 +173,8 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     """Every tensor the directory's index maps, read from the shards' own headers, and the index's metadata.
 
     Refuses (``ShardError``) a directory without an index (a model saved as one ``model.safetensors`` included), a
-    ``.safetensors`` file the index does not name, a shard the index names that is missing, and a shard holding other
-    tensors than the index maps to it. The returned mapping is keyed by tensor name.
+    ``.safetensors`` file holding tensors that the index does not name, a shard the index names that is missing, and
+    a shard holding other tensors than the index maps to it. The returned mapping is keyed by tensor name.
     """
     index_path = hf_dir / INDEX_NAME
     if not index_path.is_file():
@@ -189,7 +189,9 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     if not isinstance(metadata, dict):
         raise ShardError(f"{index_path}: metadata must be a mapping")
     present = sorted(p.name for p in hf_dir.iterdir() if p.name.endswith(".safetensors"))
-    unlisted = sorted(set(present) - set(weight_map.values()))
+    # An unnamed file with no tensor is inert: a --not-strict export of a model without MTP layers leaves the shard
+    # it planned for them empty, a 16-byte file the index never names.
+    unlisted = sorted(name for name in set(present) - set(weight_map.values()) if shard_tensors(hf_dir, name))
     if unlisted:
         raise ShardError(f"{hf_dir}: safetensors files the index does not name: {unlisted}")
     by_shard: dict[str, list[str]] = {}

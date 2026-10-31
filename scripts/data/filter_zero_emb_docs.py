@@ -87,7 +87,13 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from scan_token_ids import read_token_ids
+
+# Run as a script, only scripts/data/ is on sys.path; the repo root makes the shared reader importable.
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
+
+from scripts.data.token_id_file import read_token_ids  # noqa: E402
 
 
 def parse_args():
@@ -148,7 +154,9 @@ def main():
     # Read input lines
     print(f"Reading {in_path}...")
     with open(in_path) as f:
-        lines = f.readlines()
+        # A blank line holds no record (an extra newline at the end of the file makes one).
+        # Every other line must parse as a JSON record.
+        lines = [line for line in f if line.strip()]
     n_in = len(lines)
     print(f"  {n_in:,} input lines")
 

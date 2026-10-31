@@ -177,6 +177,15 @@ def test_index_directory_refuses_a_safetensors_file_the_index_does_not_name(tmp_
         shards.index_directory(model)
 
 
+def test_index_directory_accepts_an_unnamed_shard_that_holds_no_tensor(tmp_path):
+    """A --not-strict export of an MTP-less model leaves the shard planned for the MTP tensors empty and unnamed."""
+    model = _model(tmp_path)
+    expected = shards.index_directory(model)
+    safetensors.torch.save_file({}, str(model / "model-00003-of-00003.safetensors"))
+    assert (model / "model-00003-of-00003.safetensors").stat().st_size == 16, "the 16-byte file the exporter leaves"
+    assert shards.index_directory(model) == expected
+
+
 def test_index_directory_refuses_a_shard_the_index_names_but_is_missing(tmp_path):
     model = _model(tmp_path)
     (model / "model-00002-of-00002.safetensors").unlink()
