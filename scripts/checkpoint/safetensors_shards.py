@@ -153,14 +153,22 @@ def save_shard_atomically(tensors: dict[str, torch.Tensor], dest: Path) -> None:
 
 
 def shard_tensors(hf_dir: Path, shard: str) -> dict[str, TensorMeta]:
-    """What the header of the shard ``hf_dir / shard`` says about each tensor it holds, by name."""
-    header, _ = read_header(hf_dir / shard)
+    """What the header of the shard ``hf_dir / shard`` says about each tensor it holds, by name.
+
+    Refuses (``ShardError``) what ``read_header`` refuses, and a header entry that is not a tensor description: not a
+    mapping, or without a dtype, a shape and a pair of data offsets.
+    """
+    path = hf_dir / shard
+    header, _ = read_header(path)
     meta: dict[str, TensorMeta] = {}
     for name, entry in header.items():
         if name == METADATA_KEY:
             continue
-        start, end = entry["data_offsets"]
-        meta[name] = TensorMeta(shard=shard, dtype=entry["dtype"], shape=tuple(entry["shape"]), nbytes=end - start)
+        try:
+            start, end = entry["data_offsets"]
+            meta[name] = TensorMeta(shard=shard, dtype=entry["dtype"], shape=tuple(entry["shape"]), nbytes=end - start)
+        except (KeyError, TypeError, ValueError) as error:
+            raise ShardError(f"{path}: the header entry of {name!r} is not a tensor description: {error!r}") from error
     return meta
 
 

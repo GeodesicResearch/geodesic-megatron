@@ -139,6 +139,25 @@ def test_shard_tensors_describes_one_shard_from_its_header(tmp_path):
     }
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"dtype": "F32", "shape": [1]},
+        {"dtype": "F32", "data_offsets": [0, 4]},
+        "a string",
+        {"dtype": "F32", "shape": [1], "data_offsets": [0]},
+    ],
+    ids=["no data offsets", "no shape", "not a mapping", "one offset"],
+)
+def test_shard_tensors_refuses_a_header_entry_that_is_not_a_tensor_description(tmp_path, entry):
+    """A damaged header is a ``ShardError`` the tools report as a refusal, not a ``KeyError`` or ``TypeError``."""
+    header = json.dumps({"t": entry}).encode()
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    shard.write_bytes(_shard_bytes(len(header), header))
+    with pytest.raises(shards.ShardError, match=r"model-00001-of-00001.safetensors: the header entry of 't' is not a"):
+        shards.shard_tensors(tmp_path, shard.name)
+
+
 def test_index_directory_reads_every_tensor_from_the_shards_own_headers(tmp_path):
     model = _model(tmp_path)
     meta, metadata = shards.index_directory(model)

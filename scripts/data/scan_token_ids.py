@@ -69,10 +69,16 @@ def blend_prefixes(config: Path) -> list[str]:
 
 def scan_chunk(bin_path: str, dtype: str, start: int, stop: int, token_ids: tuple[int, ...]) -> np.ndarray:
     """The positions in ``[start, stop)`` of a ``.bin`` token stream that hold any of ``token_ids``."""
+    stream_dtype = np.dtype(dtype)
+    limits = np.iinfo(stream_dtype)
+    # An id outside the dtype cannot occur. Casting it would wrap it onto another id (131000 onto 65464 in uint16).
+    holdable = [token_id for token_id in token_ids if limits.min <= token_id <= limits.max]
+    if not holdable:
+        return np.empty(0, dtype=np.int64)
     tokens = np.memmap(
-        bin_path, dtype=np.dtype(dtype), mode="r", offset=start * np.dtype(dtype).itemsize, shape=(stop - start,)
+        bin_path, dtype=stream_dtype, mode="r", offset=start * stream_dtype.itemsize, shape=(stop - start,)
     )
-    return np.flatnonzero(np.isin(tokens, np.asarray(token_ids, dtype=tokens.dtype))).astype(np.int64) + start
+    return np.flatnonzero(np.isin(tokens, np.asarray(holdable, dtype=stream_dtype))).astype(np.int64) + start
 
 
 @dataclass(frozen=True)

@@ -333,7 +333,11 @@ def load_config(path: Path) -> Config:
 
     Reads only the config files and stats the model directories; raises ``TransplantError`` on any problem.
     """
-    composed = require_types(load_composed_yaml(path), "config", SPEC, error=TransplantError)
+    try:
+        loaded = load_composed_yaml(path)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise TransplantError(f"{path}: cannot be read as a config: {error}") from error
+    composed = require_types(loaded, "config", SPEC, error=TransplantError)
     tensors, dtype, compute = composed["tensors"], composed["dtype"], composed["compute"]
     if dtype["compute"] != COMPUTE_DTYPE or dtype["store"] != STORE_DTYPE:
         raise TransplantError(

@@ -87,6 +87,21 @@ def test_a_hit_in_any_sequence_of_a_document_names_the_document(executor, tmp_pa
     assert scan_token_ids.scan_corpus(str(prefix), DEAD_IDS, 2, executor).documents_with_hits == [1]
 
 
+def test_an_id_the_streams_dtype_cannot_hold_is_never_a_hit(executor, tmp_path):
+    """Casting 131000 to uint16 wraps it onto 65464, so a stream holding 65464 would be reported as holding 131000."""
+    prefix = tmp_path / "narrow" / corpora_table.TOKENIZED_PREFIX
+    prefix.parent.mkdir()
+    builder = IndexedDatasetBuilder(f"{prefix}.bin", dtype=np.uint16)
+    for document in [[1, 65464], [2, 3]]:
+        builder.add_item(torch.tensor(document, dtype=torch.int32))
+        builder.end_document()
+    builder.finalize(f"{prefix}.idx")
+    result = scan_token_ids.scan_corpus(str(prefix), frozenset({131000}), 4, executor)
+    assert (result.hits_by_id, result.documents_with_hits) == ({}, [])
+    result = scan_token_ids.scan_corpus(str(prefix), frozenset({131000, 65464}), 4, executor)
+    assert (result.hits_by_id, result.documents_with_hits) == ({65464: 1}, [0])
+
+
 def test_a_bin_its_index_does_not_describe_is_refused(executor, tmp_path):
     prefix = corpus(tmp_path / "truncated", DOCUMENTS)
     with open(f"{prefix}.bin", "r+b") as handle:

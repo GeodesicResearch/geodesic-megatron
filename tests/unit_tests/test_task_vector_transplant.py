@@ -650,6 +650,27 @@ def test_a_mistyped_config_key_is_refused(tmp_path):
     _refused(tmp_path, "config.compute.workers: expected .*int.*, got str", lambda c: c["compute"].update(workers="8"))
 
 
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        (None, "No such file"),
+        ("alphas: [1.0\n", "while parsing"),
+        ("- a\n- list\n", "the top level of a config must be a mapping"),
+        ("base_config: transplant.yaml\n", "base_config cycle"),
+        ("base_config: nothing.yaml\n", "does not exist"),
+        ("alphas: [1.0]\nalphas: [2.0]\n", "found duplicate key alphas"),
+    ],
+    ids=["missing file", "not YAML", "not a mapping", "a base loop", "a missing base", "a duplicate key"],
+)
+def test_a_config_file_that_cannot_be_read_is_a_refusal_not_a_traceback(tmp_path, text, match):
+    """The batch job reports a refusal as one ``REFUSED`` line, so a config that cannot be read must raise one too."""
+    config = tmp_path / "transplant.yaml"
+    if text is not None:
+        config.write_text(text)
+    with pytest.raises(tool.TransplantError, match=f"(?s)transplant.yaml: cannot be read as a config: .*{match}"):
+        _run(config)
+
+
 def test_a_relative_path_is_refused(tmp_path):
     _refused(tmp_path, "target must be an absolute path, not 'target'", lambda c: c.update(target="target"))
 
