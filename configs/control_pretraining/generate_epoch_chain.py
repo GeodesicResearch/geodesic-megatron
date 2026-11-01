@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import math
 import sys
 from pathlib import Path
 
@@ -68,6 +69,7 @@ from corpora_table import (  # noqa: E402
     prepare_config_scalars,
     read_corpora_table,
 )
+from scripts.mapping_values import require_int, require_number  # noqa: E402
 
 
 def link_blend(
@@ -246,6 +248,8 @@ def render_chain(chain: dict, chain_label: Path) -> tuple[dict[Path, str], list[
         The files to write (absolute path -> text), and the families skipped as PENDING.
     """
     check_arm_names(chain)
+    require_int(chain["global_batch_size"], "global_batch_size", 1)
+    require_number(chain["union_share"], "union_share", -math.inf, inclusive=True)  # the type; pass_lengths bounds it
     output_dir = REPO_ROOT / chain["output_dir"]
     table = REPO_ROOT / chain["corpora_table"]
     files: dict[Path, str] = {}
@@ -260,15 +264,9 @@ def render_chain(chain: dict, chain_label: Path) -> tuple[dict[Path, str], list[
             posture = yaml.safe_load(fh)
         check_posture(family_name, parent, posture)
         seq_length = parent_seq_length(parent)
-        try:
-            tokens = family["union_tokens_plus_eod"]
-            if isinstance(tokens, (bool, float)):  # int() would turn 1.5 into 1 and True into 1
-                raise ValueError(f"{tokens!r} is not an integer")
-            union_tokens = int(tokens)
-        except ValueError as error:
-            raise ValueError(
-                f"family {family_name!r}: union_tokens_plus_eod must be an integer or {DOCS_PENDING}: {error}"
-            ) from error
+        union_tokens = require_int(
+            family["union_tokens_plus_eod"], f"family {family_name!r}: union_tokens_plus_eod", 1
+        )
         try:
             lengths = pass_lengths(union_tokens, seq_length, chain["global_batch_size"], chain["union_share"])
         except ValueError as error:

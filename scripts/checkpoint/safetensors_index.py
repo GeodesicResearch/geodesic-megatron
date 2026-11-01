@@ -20,11 +20,12 @@ from pipeline.export.export_clone import ExportError
 def checked_weight_map(hf_dir: Path) -> dict[str, str]:
     """The weight map (tensor name -> shard file name) of the safetensors index in ``hf_dir``, once the index is
     checked against its shards by ``safetensors_shards.index_directory``. Raises ExportError for every refusal of
-    that check and for an unparsable index or shard; any other failure to read the files is raised as it is."""
+    that check, for an unparsable index or shard, and for a ``.safetensors`` entry that cannot be opened (a dangling
+    link); any other failure to read the files is raised as it is."""
     try:
         tensors, _ = index_directory(hf_dir)
     except ShardError as error:
         raise ExportError(str(error)) from error
-    except (FileNotFoundError, ValueError, KeyError, TypeError) as error:
+    except FileNotFoundError as error:
         raise ExportError(f"{hf_dir}: unreadable export: {error!r}") from error
     return {name: tensor.shard for name, tensor in tensors.items()}

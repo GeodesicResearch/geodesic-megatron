@@ -21,7 +21,6 @@ the real module in a child interpreter that cannot import torch or safetensors.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import shutil
 import struct
@@ -253,11 +252,30 @@ def test_write_index_total_size_is_the_sum_of_tensor_bytes(tmp_path):
     model = _model(tmp_path)
     meta, metadata = shards.index_directory(model)
     (model / INDEX_FILE).write_text("{}")
-    shards.write_index(model, meta, {**metadata, "total_size": 1, "format": "pt"})
+    written = shards.write_index(model, meta, {**metadata, "total_size": 1, "format": "pt"})
     index = json.loads((model / INDEX_FILE).read_text())
     expected = sum(t.numel() * t.element_size() for t in model_tensors(1, torch.float32).values())
     assert index["metadata"] == {"total_size": expected, "format": "pt"}
     assert index["weight_map"] == {name: meta[name].shard for name in TENSOR_NAMES}
+    assert written == expected, "the total_size that was written is returned"
+
+
+def test_index_directory_refuses_an_index_that_is_not_utf8(tmp_path):
+    """A damaged index is a refusal that names the file, not a UnicodeDecodeError."""
+    model = _model(tmp_path)
+    (model / INDEX_FILE).write_bytes(b'{"weight_map": "\xff\xfe"}')
+    with pytest.raises(shards.ShardError, match="the index is not JSON"):
+        shards.index_directory(model)
+
+
+def test_the_expected_size_of_a_shard_whose_header_entry_has_no_offsets_is_not_guessed(tmp_path):
+    """The size check runs on a shard that was just written, so an entry without data_offsets raises instead of
+    leaving that tensor out of the size."""
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    header = json.dumps({"a": {"dtype": "F32", "shape": [1]}}).encode()
+    shard.write_bytes(_shard_bytes(len(header), header))
+    with pytest.raises(KeyError, match="data_offsets"):
+        shards.safetensors_expected_size(shard)
 
 
 def test_the_readers_run_without_torch(tmp_path):
@@ -280,13 +298,3 @@ def test_the_readers_run_without_torch(tmp_path):
     result = subprocess.run([sys.executable, "-I", "-c", child], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == sorted(TENSOR_NAMES)
-
-
-def test_extend_vocab_for_mq_imports_the_shared_writer():
-    spec = importlib.util.spec_from_file_location(
-        "extend_vocab_for_mq_under_test", REPO_ROOT / "scripts" / "data" / "extend_vocab_for_mq.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    assert module.save_shard_atomically is shards.save_shard_atomically
-    assert not hasattr(module, "_safetensors_expected_size"), "the size check lives in the shared module only"

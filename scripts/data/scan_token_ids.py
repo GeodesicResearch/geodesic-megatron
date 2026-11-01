@@ -68,28 +68,26 @@ def blend_prefixes(config: Path) -> list[str]:
 
 
 def scan_chunk(bin_path: str, dtype: str, start: int, stop: int, token_ids: tuple[int, ...]) -> np.ndarray:
-    """The positions in ``[start, stop)`` of a ``.bin`` token stream that hold any of ``token_ids``."""
+    """The positions in ``[start, stop)`` of a ``.bin`` token stream that hold any of ``token_ids``, which the
+    stream's dtype can all hold."""
     stream_dtype = np.dtype(dtype)
-    limits = np.iinfo(stream_dtype)
-    # An id outside the dtype cannot occur. Casting it would wrap it onto another id (131000 onto 65464 in uint16).
-    holdable = [token_id for token_id in token_ids if limits.min <= token_id <= limits.max]
-    if not holdable:
-        return np.empty(0, dtype=np.int64)
     tokens = np.memmap(
         bin_path, dtype=stream_dtype, mode="r", offset=start * stream_dtype.itemsize, shape=(stop - start,)
     )
-    return np.flatnonzero(np.isin(tokens, np.asarray(holdable, dtype=stream_dtype))).astype(np.int64) + start
+    return np.flatnonzero(np.isin(tokens, np.asarray(token_ids, dtype=stream_dtype))).astype(np.int64) + start
 
 
 @dataclass(frozen=True)
 class CorpusScan:
-    """One corpus's scan: the tokens it holds, the hits per id, and every document holding one."""
+    """One corpus's scan: the tokens it holds, the hits per id, every document holding one, and the ids that its
+    token dtype cannot hold (they cannot occur in it, so they were not looked for)."""
 
     prefix: str
     tokens_scanned: int
     documents: int
     hits_by_id: dict[int, int]
     documents_with_hits: list[int]
+    ids_outside_dtype: list[int]
 
 
 def scan_corpus(prefix: str, token_ids: frozenset[int], chunk_tokens: int, executor) -> CorpusScan:
@@ -104,13 +102,20 @@ def scan_corpus(prefix: str, token_ids: frozenset[int], chunk_tokens: int, execu
     bin_path = f"{prefix}.bin"
     if Path(bin_path).stat().st_size != tokens * index.dtype_size:
         raise ValueError(f"{bin_path}: {Path(bin_path).stat().st_size} bytes, the index says {tokens} tokens")
-    ids = tuple(sorted(token_ids))
-    dtype = np.dtype(index.dtype).name
+    dtype = np.dtype(index.dtype)
+    limits = np.iinfo(dtype)
+    # An id outside the dtype cannot occur, and casting it would wrap it onto another id (131000 onto 65464 in uint16).
+    ids = tuple(token_id for token_id in sorted(token_ids) if limits.min <= token_id <= limits.max)
+    outside = sorted(token_ids.difference(ids))
+    if not ids:
+        return CorpusScan(prefix, tokens, documents, {}, [], outside)
     starts = range(0, tokens, chunk_tokens)
-    futures = [executor.submit(scan_chunk, bin_path, dtype, s, min(s + chunk_tokens, tokens), ids) for s in starts]
+    futures = [
+        executor.submit(scan_chunk, bin_path, dtype.name, s, min(s + chunk_tokens, tokens), ids) for s in starts
+    ]
     positions = np.concatenate([np.empty(0, dtype=np.int64)] + [future.result() for future in futures])
     if positions.size == 0:
-        return CorpusScan(prefix, tokens, documents, {}, [])
+        return CorpusScan(prefix, tokens, documents, {}, [], outside)
     hit_tokens = np.memmap(bin_path, dtype=index.dtype, mode="r")[positions]
     values, counts = np.unique(hit_tokens, return_counts=True)
     # The pointers are the sequences' byte offsets, so a hit's byte offset finds its sequence without a copy of them.
@@ -122,6 +127,7 @@ def scan_corpus(prefix: str, token_ids: frozenset[int], chunk_tokens: int, execu
         documents,
         {int(value): int(count) for value, count in zip(values, counts)},
         [int(document) for document in hit_documents],
+        outside,
     )
 
 
@@ -164,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     for scan in report["corpora"]:
         print(
             f"{scan['prefix']}: {scan['tokens_scanned']:,} tokens, {len(scan['documents_with_hits'])} documents "
-            f"with hits {scan['hits_by_id']}"
+            f"with hits {scan['hits_by_id']}, {len(scan['ids_outside_dtype'])} ids its dtype cannot hold"
         )
     print(f"documents with hits: {report['documents_with_hits']}; report: {args.report_out}")
     return EXIT_HITS if report["documents_with_hits"] else EXIT_CLEAN

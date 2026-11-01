@@ -112,15 +112,12 @@ def read_header(path: Path) -> tuple[dict[str, Any], int]:
 def safetensors_expected_size(path: Path) -> int:
     """Byte length ``path`` must have, according to its own safetensors header.
 
-    The end of the payload is the largest ``data_offsets`` end.
+    The end of the payload is the largest ``data_offsets`` end. A header entry without them raises, because only a shard
+    that safetensors did not just write can hold one.
     """
     header, payload_start = read_header(path)
-    ends = [
-        v["data_offsets"][1]
-        for k, v in header.items()
-        if k != METADATA_KEY and isinstance(v, dict) and "data_offsets" in v
-    ]
-    return payload_start + (max(ends) if ends else 0)
+    ends = (entry["data_offsets"][1] for name, entry in header.items() if name != METADATA_KEY)
+    return payload_start + max(ends, default=0)
 
 
 def save_shard_atomically(tensors: dict[str, torch.Tensor], dest: Path) -> None:
@@ -183,7 +180,7 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     index_path = hf_dir / INDEX_FILE
     if not index_path.is_file():
         raise ShardError(f"{hf_dir}: no {INDEX_FILE}; only a sharded safetensors model with an index is accepted")
-    index = _json_object(index_path.read_text(), index_path, "the index")
+    index = _json_object(index_path.read_bytes(), index_path, "the index")
     weight_map = index.get("weight_map")
     if not isinstance(weight_map, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in weight_map.items()
@@ -223,16 +220,15 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     return meta, metadata
 
 
-def write_index(hf_dir: Path, meta: dict[str, TensorMeta], metadata: dict[str, Any]) -> Path:
+def write_index(hf_dir: Path, meta: dict[str, TensorMeta], metadata: dict[str, Any]) -> int:
     """Write ``hf_dir``'s index from ``meta``: its weight map, and ``metadata`` with ``total_size`` recomputed.
 
-    ``total_size`` is the sum of the tensors' payload bytes, as the HF convention has it, never a file size.
+    ``total_size`` is the sum of the tensors' payload bytes, as the HF convention has it, never a file size. Returns it.
     """
     total_size = sum(m.nbytes for m in meta.values())
     index = {
         "metadata": {**metadata, "total_size": total_size},
         "weight_map": {name: meta[name].shard for name in sorted(meta)},
     }
-    path = hf_dir / INDEX_FILE
-    path.write_text(json.dumps(index, indent=2) + "\n")
-    return path
+    (hf_dir / INDEX_FILE).write_text(json.dumps(index, indent=2) + "\n")
+    return total_size

@@ -99,8 +99,10 @@ def test_an_id_the_streams_dtype_cannot_hold_is_never_a_hit(executor, tmp_path):
     builder.finalize(f"{prefix}.idx")
     result = scan_token_ids.scan_corpus(str(prefix), frozenset({131000}), 4, executor)
     assert (result.hits_by_id, result.documents_with_hits) == ({}, [])
+    assert result.ids_outside_dtype == [131000], "a clean verdict must say that the id could not be looked for"
     result = scan_token_ids.scan_corpus(str(prefix), frozenset({131000, 65464}), 4, executor)
     assert (result.hits_by_id, result.documents_with_hits) == ({65464: 1}, [0])
+    assert result.ids_outside_dtype == [131000]
 
 
 def test_a_bin_its_index_does_not_describe_is_refused(executor, tmp_path):

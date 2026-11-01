@@ -236,9 +236,10 @@ class TensorPlan:
 
 @dataclass(frozen=True)
 class Output:
-    """One output directory: a donor at an alpha, with the tensor plan that donor gets."""
+    """One output directory: a donor (its label and its model) at an alpha, with the tensor plan that donor gets."""
 
     donor: str
+    donor_model: Model
     alpha: float
     directory: Path
     plan: TensorPlan
@@ -418,18 +419,6 @@ def _matching(key: str, patterns: tuple[str, ...], names: list[str], must_match:
     return matched
 
 
-def _check_extra_patterns(config: Config, target: Model, anchor: Model, donors: dict[str, Model]) -> None:
-    """Refuse an ``allow_extra_in_sources`` pattern that matches no extra tensor of the anchor or of any donor.
-
-    One config serves every donor, so a pattern only some donors have extras for (the MTP head, say) is checked
-    against the union rather than donor by donor.
-    """
-    extras = set(anchor.tensors) - set(target.tensors)
-    for donor in donors.values():
-        extras |= set(donor.tensors) - set(target.tensors)
-    _matching("tensors.allow_extra_in_sources", config.allow_extra_in_sources, sorted(extras), must_match=True)
-
-
 def plan_tensors(target: Model, donor: Model, anchor: Model, config: Config) -> TensorPlan:
     """Decide merge or copy for every target tensor and raise every data-free tensor refusal.
 
@@ -521,8 +510,11 @@ def _check_output_directory(directory: Path) -> None:
 def plan_outputs(config: Config, target: Model, anchor: Model, donors: dict[str, Model]) -> list[Output]:
     """Every output of the config, with its tensor plan, after every data-free refusal about outputs and tensors."""
     _check_output_root(config.output_root, _models_by_role(target, anchor, donors))
-    _check_extra_patterns(config, target, anchor, donors)
     plans = {label: plan_tensors(target, donor, anchor, config) for label, donor in donors.items()}
+    # One config serves every donor, so an allow_extra_in_sources pattern that only some donors have extras for (the MTP
+    # head, say) is checked against the extras of all of them and the anchor together.
+    extras = sorted({name for plan in plans.values() for names in plan.extra_in_sources.values() for name in names})
+    _matching("tensors.allow_extra_in_sources", config.allow_extra_in_sources, extras, must_match=True)
     outputs: list[Output] = []
     seen: dict[str, tuple[str, float]] = {}
     for label in donors:
@@ -535,7 +527,9 @@ def plan_outputs(config: Config, target: Model, anchor: Model, donors: dict[str,
             seen[name] = (label, alpha)
             directory = config.output_root / name
             _check_output_directory(directory)
-            outputs.append(Output(donor=label, alpha=alpha, directory=directory, plan=plans[label]))
+            outputs.append(
+                Output(donor=label, donor_model=donors[label], alpha=alpha, directory=directory, plan=plans[label])
+            )
     return outputs
 
 
@@ -592,6 +586,18 @@ def _squared_norm(tensor: torch.Tensor) -> float:
     return float(torch.dot(flat, flat))
 
 
+def _checked_squared_norm(tensor: torch.Tensor, what: str) -> float:
+    """``_squared_norm`` of ``tensor``, refusing it (naming ``what``) when it holds a non-finite value.
+
+    The float64 sum of squares of finite values cannot overflow, so only a non-finite value makes the norm not finite,
+    and only then is the tensor scanned.
+    """
+    squared = _squared_norm(tensor)
+    if not math.isfinite(squared):
+        _finite(tensor, what)
+    return squared
+
+
 def merge_tensor(
     target: torch.Tensor, donor: torch.Tensor, anchor: torch.Tensor, alpha: float
 ) -> tuple[torch.Tensor, float, float, float]:
@@ -604,12 +610,11 @@ def merge_tensor(
     (see the module docstring).
     """
     diff = donor.to(torch.float32) - anchor.to(torch.float32)
-    diff_sq, target_sq = _squared_norm(diff), _squared_norm(target)
-    if not (math.isfinite(diff_sq) and math.isfinite(target_sq)):
-        # The float64 sum of squares of finite values cannot overflow, so a value that is not finite in an input or
-        # in the delta (an overflowing float32 difference included) makes a norm not finite: only then are the
-        # tensors scanned, to name the one that holds it.
-        _finite(target, "the target tensor")
+    target_sq = _checked_squared_norm(target, "the target tensor")
+    diff_sq = _squared_norm(diff)
+    if not math.isfinite(diff_sq):
+        # A value that is not finite in a source or in the delta (an overflowing float32 difference included) makes
+        # the delta's norm not finite: only then are the tensors scanned, to name the one that holds it.
         _finite(donor, "the donor tensor")
         _finite(anchor, "the anchor tensor")
         _finite(diff, "the delta donor - anchor")
@@ -673,9 +678,7 @@ def process_shard(task: ShardTask) -> ShardResult:
             }
             try:
                 if name in task.copy:
-                    delta_sq, target_sq, max_abs_delta = 0.0, _squared_norm(tensor), 0.0
-                    if not math.isfinite(target_sq):
-                        _finite(tensor, "the target tensor")
+                    delta_sq, target_sq, max_abs_delta = 0.0, _checked_squared_norm(tensor, "the target tensor"), 0.0
                     out[name] = tensor
                 else:
                     donor = source("donor", task.donor_dir, task.donor_meta, name)
@@ -684,14 +687,12 @@ def process_shard(task: ShardTask) -> ShardResult:
             except TransplantError as error:
                 raise TransplantError(f"{name} ({task.shard}): {error}") from error
             relative = _relative(delta_sq, target_sq)
-            if name not in task.unbounded and (
-                (relative is None and delta_sq > 0) or (relative is not None and relative > task.max_relative_delta)
-            ):
+            over_bound = delta_sq > 0 if relative is None else relative > task.max_relative_delta
+            if over_bound and name not in task.unbounded:
+                shown = "undefined, the target norm is zero" if relative is None else f"{relative:.4g}"
                 raise TransplantError(
-                    f"{name} ({task.shard}): relative delta "
-                    f"{'undefined, the target norm is zero' if relative is None else f'{relative:.4g}'} exceeds "
-                    f"tensors.max_relative_delta {task.max_relative_delta}; list it under tensors.unbounded_delta "
-                    f"to allow it"
+                    f"{name} ({task.shard}): relative delta {shown} exceeds tensors.max_relative_delta "
+                    f"{task.max_relative_delta}; list it under tensors.unbounded_delta to allow it"
                 )
             row.update(
                 delta_sq=delta_sq,
@@ -742,7 +743,6 @@ def build_report(
     config: Config,
     target: Model,
     anchor: Model,
-    donor: Model,
     output: Output,
     rows: list[dict[str, Any]],
     files: dict[str, Any],
@@ -760,7 +760,7 @@ def build_report(
         "models": {
             "target": target.describe(),
             "anchor": anchor.describe(),
-            "donor": {"label": output.donor, **donor.describe()},
+            "donor": {"label": output.donor, **output.donor_model.describe()},
         },
         "alpha": output.alpha,
         "output": str(output.directory),
@@ -792,10 +792,8 @@ def build_report(
     }
 
 
-def _shard_tasks(
-    config: Config, target: Model, anchor: Model, donors: dict[str, Model], output: Output
-) -> list[ShardTask]:
-    donor = donors[output.donor]
+def _shard_tasks(config: Config, target: Model, anchor: Model, output: Output) -> list[ShardTask]:
+    donor = output.donor_model
     return [
         ShardTask(
             target_dir=target.path,
@@ -819,7 +817,6 @@ def _finish_output(
     config: Config,
     target: Model,
     anchor: Model,
-    donors: dict[str, Model],
     output: Output,
     results: dict[str, ShardResult],
     run: dict[str, Any],
@@ -836,7 +833,7 @@ def _finish_output(
         "seconds": seconds,
         "shard_seconds": {shard: result.seconds for shard, result in sorted(results.items())},
     }
-    report = build_report(config, target, anchor, donors[output.donor], output, rows, files, run)
+    report = build_report(config, target, anchor, output, rows, files, run)
     (output.directory / REPORT_NAME).write_text(json.dumps(report, indent=2) + "\n")
     totals = report["totals"]
     print(
@@ -845,7 +842,7 @@ def _finish_output(
     )
 
 
-def run_outputs(config: Config, target: Model, anchor: Model, donors: dict[str, Model], outputs: list[Output]) -> None:
+def run_outputs(config: Config, target: Model, anchor: Model, outputs: list[Output]) -> None:
     """Write every output: one process-pool task per target shard, largest first, then each output's files, index,
     config copy and report once all its shards are in.
 
@@ -863,7 +860,7 @@ def run_outputs(config: Config, target: Model, anchor: Model, donors: dict[str, 
     tasks: list[tuple[Output, ShardTask]] = []
     for output in outputs:
         output.directory.mkdir(parents=True, exist_ok=True)
-        tasks.extend((output, task) for task in _shard_tasks(config, target, anchor, donors, output))
+        tasks.extend((output, task) for task in _shard_tasks(config, target, anchor, output))
     tasks.sort(key=lambda pair: -target.shard_bytes(pair[1].shard))
     results: dict[Path, dict[str, ShardResult]] = {output.directory: {} for output in outputs}
     context = multiprocessing.get_context("spawn")
@@ -888,9 +885,7 @@ def run_outputs(config: Config, target: Model, anchor: Model, donors: dict[str, 
                     len(target.shards),
                 )
                 if len(results[output.directory]) == len(target.shards):
-                    _finish_output(
-                        config, target, anchor, donors, output, results[output.directory], run_start, started
-                    )
+                    _finish_output(config, target, anchor, output, results[output.directory], run_start, started)
         except BaseException:
             pool.shutdown(wait=True, cancel_futures=True)
             raise
@@ -944,7 +939,7 @@ def main(argv: list[str]) -> int:
     if args.dry_run:
         print("DRY RUN: nothing written")
         return 0
-    run_outputs(config, target, anchor, donors, outputs)
+    run_outputs(config, target, anchor, outputs)
     return 0
 
 

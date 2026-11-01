@@ -314,16 +314,33 @@ def test_a_chain_spec_with_a_share_out_of_range_is_refused_under_the_keys_it_sta
         chain_gen.render_chain(chain, CHAIN_SPEC.relative_to(_REPO_ROOT))
 
 
-@pytest.mark.parametrize("count", ["many", 1.5, True], ids=["text", "float", "bool"])
+@pytest.mark.parametrize("count", ["many", "12345", 1.5, True, 0], ids=["text", "digits", "float", "bool", "zero"])
 def test_a_union_token_count_that_is_not_an_integer_is_refused_without_a_note_about_the_share(count):
     chain = copy.deepcopy(CHAIN)
     family = next(name for name, spec in chain["families"].items() if spec["union_tokens_plus_eod"] != "PENDING")
     chain["families"][family]["union_tokens_plus_eod"] = count
     with pytest.raises(
-        ValueError, match=rf"family '{family}': union_tokens_plus_eod must be an integer or PENDING"
+        ValueError, match=rf"family '{family}': union_tokens_plus_eod must be an integer >= 1"
     ) as raised:
         chain_gen.render_chain(chain, CHAIN_SPEC.relative_to(_REPO_ROOT))
     assert "union_share" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("global_batch_size", 256.0, "global_batch_size must be an integer >= 1"),
+        ("global_batch_size", "256", "global_batch_size must be an integer >= 1"),
+        ("union_share", "0.5", "union_share must be a finite number"),
+        ("union_share", True, "union_share must be a finite number"),
+    ],
+)
+def test_a_chain_spec_whose_batch_or_share_has_the_wrong_type_is_refused(key, value, message):
+    """A float batch would write ``13197.0`` into a link's blend and a quoted share would reach the arithmetic as text."""
+    chain = copy.deepcopy(CHAIN)
+    chain[key] = value
+    with pytest.raises(ValueError, match=message):
+        chain_gen.render_chain(chain, CHAIN_SPEC.relative_to(_REPO_ROOT))
 
 
 def test_the_chain_inherits_the_parent_sequence_length_only_when_stated_twice():

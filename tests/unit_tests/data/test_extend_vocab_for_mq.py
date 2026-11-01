@@ -79,6 +79,7 @@ class TestCheckMqTokenizerDir:
 
 
 HIDDEN = 4
+LAYER_NORM_KEY = "backbone.layers.0.norm.weight"
 SHARDS = {
     "model-00001-of-00002.safetensors": ["backbone.embeddings.weight", "backbone.norm_f.weight"],
     "model-00002-of-00002.safetensors": ["lm_head.weight"],
@@ -99,19 +100,21 @@ def _write_tiny_checkpoint(directory: Path, vocab: int) -> None:
     (directory / "config.json").write_text(json.dumps({"vocab_size": vocab}))
 
 
-def _write_two_shard_checkpoint(root: Path, ev_module) -> Path:
-    """A two-shard checkpoint at the vocab the script extends, with its index (a stale total_size) and config."""
+def _write_sharded_checkpoint(root: Path, ev_module, shards: dict[str, list[str]]) -> Path:
+    """A checkpoint at the vocab the script extends, split as ``shards`` says (shard file -> tensor names), with its
+    index (a stale total_size) and config."""
     tensors = {
         ev_module.EMBED_KEY: torch.randn(ev_module.ORIG_VOCAB, HIDDEN).to(torch.bfloat16),
         "backbone.norm_f.weight": torch.ones(HIDDEN, dtype=torch.float32),
+        LAYER_NORM_KEY: torch.ones(HIDDEN, dtype=torch.float32),
         ev_module.HEAD_KEY: torch.randn(ev_module.ORIG_VOCAB, HIDDEN).to(torch.bfloat16),
     }
     root.mkdir()
-    for shard, names in SHARDS.items():
+    for shard, names in shards.items():
         safetensors.torch.save_file(
             {name: tensors[name] for name in names}, str(root / shard), metadata={"format": "pt"}
         )
-    weight_map = {name: shard for shard, names in SHARDS.items() for name in names}
+    weight_map = {name: shard for shard, names in shards.items() for name in names}
     index = {"metadata": {"total_size": 1}, "weight_map": weight_map}
     (root / "model.safetensors.index.json").write_text(json.dumps(index))
     (root / "config.json").write_text(json.dumps({"vocab_size": ev_module.ORIG_VOCAB}))
@@ -159,7 +162,7 @@ class TestMain:
     def test_the_index_maps_every_tensor_and_counts_the_extended_rows(self, ev_module, tmp_path):
         """Both shards change size (embedding and head are in different ones); total_size is the tensors' payload
         bytes, the HF convention, not the shards' file sizes, which include their headers."""
-        source = _write_two_shard_checkpoint(tmp_path / "in", ev_module)
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
         tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
         out = tmp_path / "out"
         argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
@@ -171,3 +174,48 @@ class TestMain:
         assert index["metadata"] == {"total_size": 2 * extended + HIDDEN * 4}
         file_bytes = sum((out / shard).stat().st_size for shard in SHARDS)
         assert index["metadata"]["total_size"] < file_bytes
+
+    def test_a_shard_the_script_does_not_rewrite_keeps_its_index_entries(self, ev_module, tmp_path):
+        """Most shards of a real checkpoint hold neither the embedding nor the head: their tensors come from the input's
+        index, and their bytes count in total_size."""
+        shards = {**SHARDS, "model-00003-of-00003.safetensors": [LAYER_NORM_KEY]}
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, shards)
+        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+        out = tmp_path / "out"
+        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
+        assert ev_module.main(argv) == 0
+
+        index = json.loads((out / "model.safetensors.index.json").read_text())
+        assert index["weight_map"] == {name: shard for shard, names in shards.items() for name in names}
+        extended = ev_module.NEW_VOCAB * HIDDEN * 2
+        assert index["metadata"] == {"total_size": 2 * extended + 2 * HIDDEN * 4}
+
+    def test_a_checkpoint_with_tied_embeddings_gets_an_index_of_every_tensor(self, ev_module, tmp_path):
+        """With no lm_head.weight (the Megatron export drops the tied copy) only the embedding's shard is rewritten."""
+        shards = {"model-00001-of-00001.safetensors": [ev_module.EMBED_KEY, "backbone.norm_f.weight"]}
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, shards)
+        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+        out = tmp_path / "out"
+        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
+        assert ev_module.main(argv) == 0
+
+        index = json.loads((out / "model.safetensors.index.json").read_text())
+        assert index["weight_map"] == {name: shard for shard, names in shards.items() for name in names}
+        assert index["metadata"] == {"total_size": ev_module.NEW_VOCAB * HIDDEN * 2 + HIDDEN * 4}
+
+    def test_refuses_an_input_index_that_disagrees_with_its_shards(self, ev_module, tmp_path):
+        """The output index is built from the input's own, so an index that maps a tensor to a shard that does not hold
+        it would be written out again as it is, or silently corrected. It is refused before anything is written."""
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
+        index_path = source / "model.safetensors.index.json"
+        index = json.loads(index_path.read_text())
+        index["weight_map"]["backbone.norm_f.weight"] = next(
+            shard for shard, names in SHARDS.items() if "backbone.norm_f.weight" not in names
+        )
+        index_path.write_text(json.dumps(index))
+        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+        out = tmp_path / "out"
+        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
+        with pytest.raises(ValueError, match="index promises"):
+            ev_module.main(argv)
+        assert not (out / "model.safetensors.index.json").exists()

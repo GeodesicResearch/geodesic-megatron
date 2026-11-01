@@ -1,8 +1,4 @@
-"""The whole-sample blend arithmetic of configs/control_pretraining/blend_samples.py, against Megatron's own sizing.
-
-These tests moved here from test_control_pretraining_30b_trustedmonitor.py when the arithmetic left the chain
-generator for its own module; the chain's own use of it (one pass per link) stays tested there.
-"""
+"""The whole-sample blend arithmetic of configs/control_pretraining/blend_samples.py, against Megatron's own sizing."""
 
 from __future__ import annotations
 

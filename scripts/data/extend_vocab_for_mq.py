@@ -83,6 +83,7 @@ if _REPO_ROOT not in sys.path:
 
 from scripts.checkpoint.safetensors_shards import (  # noqa: E402
     INDEX_FILE,
+    index_directory,
     save_shard_atomically,
     shard_tensors,
     write_index,
@@ -195,10 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     check_mq_tokenizer_dir(args.mq_tokenizer_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Load index
-    index_path = inp / INDEX_FILE
-    index = json.loads(index_path.read_text())
-    weight_map = index["weight_map"]
+    # 1. Load the index, refusing one that disagrees with its shards
+    meta, index_metadata = index_directory(inp)
+    weight_map = {name: tensor.shard for name, tensor in meta.items()}
 
     embed_file = weight_map[EMBED_KEY]
     # lm_head may be absent if the model was saved with tied embeddings (the
@@ -294,13 +294,12 @@ def main(argv: list[str] | None = None) -> int:
     (out / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
     print(f"\n  config.json: vocab_size {old_vocab} -> {NEW_VOCAB}")
 
-    # 8. Rewrite the safetensors index from the output shards' own headers (the rewritten ones and the
-    #    symlinked rest), so total_size counts the extended rows.
-    out_meta = {}
-    for fname in sorted(set(weight_map.values())):
-        out_meta.update(shard_tensors(out, fname))
-    index_path = write_index(out, out_meta, index.get("metadata", {}))
-    print(f"  {index_path.name}: total_size={sum(m.nbytes for m in out_meta.values()):,}")
+    # 8. Rewrite the safetensors index: the input's tensors, with the rewritten shards read again from their
+    #    output headers, so total_size counts the extended rows.
+    for fname in sorted({embed_file, head_file} - {None}):
+        meta.update(shard_tensors(out, fname))
+    total_size = write_index(out, meta, index_metadata)
+    print(f"  {INDEX_FILE}: total_size={total_size:,}")
 
     # 9. Overwrite tokenizer files with the MQ tokenizer's, so any downstream HF
     #    export that copies tokenizer files from this dir ships with
