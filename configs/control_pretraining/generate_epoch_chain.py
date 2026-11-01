@@ -261,9 +261,16 @@ def render_chain(chain: dict, chain_label: Path) -> tuple[dict[Path, str], list[
         check_posture(family_name, parent, posture)
         seq_length = parent_seq_length(parent)
         try:
-            lengths = pass_lengths(
-                int(family["union_tokens_plus_eod"]), seq_length, chain["global_batch_size"], chain["union_share"]
-            )
+            tokens = family["union_tokens_plus_eod"]
+            if isinstance(tokens, (bool, float)):  # int() would turn 1.5 into 1 and True into 1
+                raise ValueError(f"{tokens!r} is not an integer")
+            union_tokens = int(tokens)
+        except ValueError as error:
+            raise ValueError(
+                f"family {family_name!r}: union_tokens_plus_eod must be an integer or {DOCS_PENDING}: {error}"
+            ) from error
+        try:
+            lengths = pass_lengths(union_tokens, seq_length, chain["global_batch_size"], chain["union_share"])
         except ValueError as error:
             raise ValueError(
                 f"family {family_name!r}: {error} (the chain spec's union_share is the corpus_share, and the "

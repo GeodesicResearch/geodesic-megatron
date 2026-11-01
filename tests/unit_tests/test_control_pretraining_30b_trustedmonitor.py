@@ -314,6 +314,18 @@ def test_a_chain_spec_with_a_share_out_of_range_is_refused_under_the_keys_it_sta
         chain_gen.render_chain(chain, CHAIN_SPEC.relative_to(_REPO_ROOT))
 
 
+@pytest.mark.parametrize("count", ["many", 1.5, True], ids=["text", "float", "bool"])
+def test_a_union_token_count_that_is_not_an_integer_is_refused_without_a_note_about_the_share(count):
+    chain = copy.deepcopy(CHAIN)
+    family = next(name for name, spec in chain["families"].items() if spec["union_tokens_plus_eod"] != "PENDING")
+    chain["families"][family]["union_tokens_plus_eod"] = count
+    with pytest.raises(
+        ValueError, match=rf"family '{family}': union_tokens_plus_eod must be an integer or PENDING"
+    ) as raised:
+        chain_gen.render_chain(chain, CHAIN_SPEC.relative_to(_REPO_ROOT))
+    assert "union_share" not in str(raised.value)
+
+
 def test_the_chain_inherits_the_parent_sequence_length_only_when_stated_twice():
     with pytest.raises(ValueError, match="must be stated and equal"):
         chain_gen.parent_seq_length({"dataset": {}, "model": {"seq_length": 32768}})

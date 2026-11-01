@@ -131,12 +131,16 @@ def scan_report(config: Path, token_ids_file: Path, workers: int) -> dict:
     Starts ``workers`` spawned processes for the scan, and reads the checkout's git metadata for the code revision.
     """
     token_ids = read_token_id_file(token_ids_file)
+    # The digest and the blend are taken together, before the scan, which can run for hours: the report records the
+    # config the blend was read from.
+    config_sha256 = composition_sha256(config)
+    prefixes = blend_prefixes(config)
     # Spawned, not forked: the parent has imported torch, whose threads a fork would copy mid-state.
     with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as executor:
-        scans = [scan_corpus(prefix, token_ids, CHUNK_TOKENS, executor) for prefix in blend_prefixes(config)]
+        scans = [scan_corpus(prefix, token_ids, CHUNK_TOKENS, executor) for prefix in prefixes]
     return {
         "config": str(config),
-        "config_sha256": composition_sha256(config),
+        "config_sha256": config_sha256,
         "token_ids_file": str(token_ids_file),
         "token_ids": sorted(token_ids),
         "code_revision": code_revision(_REPO_ROOT),

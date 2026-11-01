@@ -20,6 +20,7 @@ import torch
 import yaml
 from megatron.core.datasets.indexed_dataset import IndexedDatasetBuilder
 from scripts.data import scan_token_ids
+from scripts.training.config_compose import composition_sha256
 
 from tests.unit_tests.corpora_fixtures import importable, write_tokenized_documents
 
@@ -163,6 +164,23 @@ def test_the_report_hash_changes_with_any_config_of_the_base_chain(tmp_path):
     write_training_config(base, ["2", prefix])
     after = scan_token_ids.scan_report(overlay, ids, 1)["config_sha256"]
     assert before != after
+
+
+def test_the_report_hash_is_that_of_the_config_the_blend_was_read_from(tmp_path, monkeypatch):
+    """A scan can run for hours, so a config edited while it runs must not be recorded as the scanned one."""
+    prefix = corpus(tmp_path / "corpus", DOCUMENTS)
+    config = write_training_config(tmp_path / "run.yaml", ["1", prefix])
+    ids = write_ids(tmp_path / "ids.txt", "7\n")
+    digest = composition_sha256(config)
+    real_scan_corpus = scan_token_ids.scan_corpus
+
+    def scan_corpus_after_an_edit(*args):
+        # Stands in for an edit made to the config while a long scan runs.
+        write_training_config(config, ["2", prefix])
+        return real_scan_corpus(*args)
+
+    monkeypatch.setattr(scan_token_ids, "scan_corpus", scan_corpus_after_an_edit)
+    assert scan_token_ids.scan_report(config, ids, 1)["config_sha256"] == digest
 
 
 def test_the_command_passes_when_no_corpus_holds_an_id(tmp_path):
