@@ -63,10 +63,12 @@ import shutil
 import socket
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +93,7 @@ from scripts.checkpoint.safetensors_shards import (  # noqa: E402
     save_shard_atomically,
     write_index,
 )
+from scripts.data.file_digest import file_sha256  # noqa: E402
 from scripts.mapping_keys import require_types  # noqa: E402
 from scripts.mapping_values import require_absolute_path, require_int, require_number, require_string  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
@@ -148,9 +151,7 @@ class Config:
     """
 
     path: Path
-    sha256: str
     leaf_sha256: str
-    composed_text: str
     composed: dict[str, Any]
     target: Path
     anchor: Path
@@ -166,26 +167,51 @@ class Config:
     torch_threads_per_worker: int
     provenance: dict[str, Any]
 
+    @cached_property
+    def composed_text(self) -> str:
+        return yaml.safe_dump(self.composed, sort_keys=True)
+
+    @cached_property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.composed_text.encode()).hexdigest()
+
 
 @dataclass(frozen=True)
 class Model:
     """An indexed HF model directory: its tensors by name, its index metadata and the Hub identity its path encodes."""
 
     path: Path
-    realpath: Path
     tensors: dict[str, TensorMeta]
     metadata: dict[str, Any]
-    hub_repo: str | None
-    hub_revision: str | None
+
+    @cached_property
+    def realpath(self) -> Path:
+        return self.path.resolve()
+
+    @property
+    def hub_repo(self) -> str | None:
+        return hub_identity(self.realpath)[0]
+
+    @property
+    def hub_revision(self) -> str | None:
+        return hub_identity(self.realpath)[1]
+
+    @cached_property
+    def by_shard(self) -> dict[str, dict[str, TensorMeta]]:
+        """The tensors each shard holds, by shard file name and then tensor name, both sorted."""
+        grouped: dict[str, dict[str, TensorMeta]] = {}
+        for name in sorted(self.tensors):
+            grouped.setdefault(self.tensors[name].shard, {})[name] = self.tensors[name]
+        return dict(sorted(grouped.items()))
 
     @property
     def shards(self) -> list[str]:
         """The shard file names, sorted."""
-        return sorted({meta.shard for meta in self.tensors.values()})
+        return list(self.by_shard)
 
     def shard_bytes(self, shard: str) -> int:
         """The payload bytes of the tensors ``shard`` holds."""
-        return sum(meta.nbytes for meta in self.tensors.values() if meta.shard == shard)
+        return sum(meta.nbytes for meta in self.by_shard[shard].values())
 
     def describe(self) -> dict[str, Any]:
         """The report's description of the model."""
@@ -201,17 +227,12 @@ class Model:
 
 @dataclass(frozen=True)
 class TensorPlan:
-    """What happens to each target tensor for one donor: merged or copied (with the reasons), and what is exempt."""
+    """What happens to each target tensor for one donor: copied, with the reasons, or else merged; what is exempt."""
 
-    actions: dict[str, str]
     copy_reasons: dict[str, list[str]]
     unbounded: frozenset[str]
     extra_in_sources: dict[str, list[str]]
     dtype_differs: list[str]
-
-    def count(self, action: str) -> int:
-        """How many tensors take ``action``."""
-        return sum(1 for value in self.actions.values() if value == action)
 
 
 @dataclass(frozen=True)
@@ -226,19 +247,21 @@ class Output:
 
 @dataclass(frozen=True)
 class ShardTask:
-    """One target shard of one output, as a worker process receives it."""
+    """One target shard of one output, as a worker process receives it.
+
+    ``target_meta`` holds the shard's tensors in name order, which is the order they are written in; ``donor_meta`` and
+    ``anchor_meta`` what the sources hold of those names; ``copy`` the names taken from the target unmerged.
+    """
 
     target_dir: Path
     donor_dir: Path
     anchor_dir: Path
     output_dir: Path
     shard: str
-    nbytes: int
-    names: tuple[str, ...]
-    actions: dict[str, str]
     target_meta: dict[str, TensorMeta]
     donor_meta: dict[str, TensorMeta]
     anchor_meta: dict[str, TensorMeta]
+    copy: frozenset[str]
     alpha: float
     max_relative_delta: float
     unbounded: frozenset[str]
@@ -248,7 +271,6 @@ class ShardTask:
 class ShardResult:
     """A written and verified shard: one report row per tensor, and the time it took."""
 
-    shard: str
     rows: list[dict[str, Any]]
     seconds: float
 
@@ -324,12 +346,9 @@ def load_config(path: Path) -> Config:
     )
     for key in ("workers", "torch_threads_per_worker"):
         require_int(compute[key], f"compute.{key}", 1, error=TransplantError)
-    composed_text = yaml.safe_dump(composed, sort_keys=True)
     return Config(
         path=path,
-        sha256=hashlib.sha256(composed_text.encode()).hexdigest(),
-        leaf_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-        composed_text=composed_text,
+        leaf_sha256=file_sha256(path),
         composed=composed,
         target=_model_directory("target", composed["target"]),
         anchor=_model_directory("anchor", composed["anchor"]),
@@ -358,12 +377,7 @@ def hub_identity(realpath: Path) -> tuple[str | None, str | None]:
 
 def index_model(path: Path) -> Model:
     """Index the HF model directory at ``path`` from its safetensors index and shard headers."""
-    tensors, metadata = index_directory(path)
-    realpath = path.resolve()
-    repo, revision = hub_identity(realpath)
-    return Model(
-        path=path, realpath=realpath, tensors=tensors, metadata=metadata, hub_repo=repo, hub_revision=revision
-    )
+    return Model(path, *index_directory(path))
 
 
 def check_provenance(config: Config, models: dict[str, Model]) -> None:
@@ -421,10 +435,8 @@ def plan_tensors(target: Model, donor: Model, anchor: Model, config: Config) -> 
     names = sorted(target.tensors)
     listed = _matching("tensors.copy_from_target", config.copy_from_target, names, must_match=True)
     unbounded = _matching("tensors.unbounded_delta", config.unbounded_delta, names, must_match=True)
-    extra = {
-        "donor": sorted(set(donor.tensors) - set(target.tensors)),
-        "anchor": sorted(set(anchor.tensors) - set(target.tensors)),
-    }
+    sources = {"donor": donor, "anchor": anchor}
+    extra = {role: sorted(set(source.tensors) - set(target.tensors)) for role, source in sources.items()}
     # A pattern that matches none of this donor's extras is checked against every donor's, in plan_outputs.
     allowed = _matching(
         "tensors.allow_extra_in_sources",
@@ -438,14 +450,13 @@ def plan_tensors(target: Model, donor: Model, anchor: Model, config: Config) -> 
             f"tensors the target lacks (list them under tensors.allow_extra_in_sources to ignore them): "
             f"donor {refused_extra['donor']}, anchor {refused_extra['anchor']}"
         )
-    actions: dict[str, str] = {}
     copy_reasons: dict[str, list[str]] = {}
     refusals: list[str] = []
     dtype_differs: list[str] = []
     for name in names:
         meta = target.tensors[name]
         issues: list[str] = []
-        for role, source in (("donor", donor), ("anchor", anchor)):
+        for role, source in sources.items():
             if name not in source.tensors:
                 issues.append(f"missing_in_{role}")
             elif source.tensors[name].shape != meta.shape:
@@ -453,21 +464,17 @@ def plan_tensors(target: Model, donor: Model, anchor: Model, config: Config) -> 
                     f"shape_mismatch_{role}: {list(source.tensors[name].shape)} != target {list(meta.shape)}"
                 )
         if name in listed:
-            actions[name] = "copy"
             copy_reasons[name] = ["listed", *issues]
         elif issues:
             refusals.append(f"{name}: {'; '.join(issues)}")
-        else:
-            actions[name] = "merge"
-            if donor.tensors[name].dtype != meta.dtype or anchor.tensors[name].dtype != meta.dtype:
-                dtype_differs.append(name)
+        elif donor.tensors[name].dtype != meta.dtype or anchor.tensors[name].dtype != meta.dtype:
+            dtype_differs.append(name)
     if refusals:
         raise TransplantError(
             f"{len(refusals)} target tensors cannot be merged (list them under tensors.copy_from_target to copy them "
             f"from the target instead):\n  " + "\n  ".join(refusals)
         )
     return TensorPlan(
-        actions=actions,
         copy_reasons=copy_reasons,
         unbounded=frozenset(unbounded),
         extra_in_sources=extra,
@@ -568,14 +575,18 @@ def merge_tensor(
     absolute applied delta. Refuses a non-finite value in any input or in ``donor - anchor`` before alpha is applied,
     so alpha 0 cannot mask one. At alpha 0 the target is returned as is (see the module docstring).
     """
-    _finite(target, "the target tensor")
-    _finite(donor, "the donor tensor")
-    _finite(anchor, "the anchor tensor")
     diff = donor.to(torch.float32) - anchor.to(torch.float32)
-    _finite(diff, "the delta donor - anchor")
-    delta_sq = alpha * alpha * _squared_norm(diff)
+    diff_sq, target_sq = _squared_norm(diff), _squared_norm(target)
+    if not (math.isfinite(diff_sq) and math.isfinite(target_sq)):
+        # The float64 sum of squares of finite values cannot overflow, so a value that is not finite in an input or
+        # in the delta (an overflowing float32 difference included) makes a norm not finite: only then are the
+        # tensors scanned, to name the one that holds it.
+        _finite(target, "the target tensor")
+        _finite(donor, "the donor tensor")
+        _finite(anchor, "the anchor tensor")
+        _finite(diff, "the delta donor - anchor")
+    delta_sq = alpha * alpha * diff_sq
     max_abs_delta = abs(alpha) * float(diff.abs().max()) if diff.numel() else 0.0
-    target_sq = _squared_norm(target)
     if alpha == 0.0:
         return target, delta_sq, target_sq, max_abs_delta
     merged = (target.to(torch.float32) + alpha * diff).to(target.dtype)
@@ -622,9 +633,8 @@ def process_shard(task: ShardTask) -> ShardResult:
                 handles[key] = stack.enter_context(safe_open(str(directory / meta[name].shard), framework="pt"))
             return handles[key].get_tensor(name)
 
-        for name in task.names:
+        for name, meta in task.target_meta.items():
             tensor = target_file.get_tensor(name)
-            meta = task.target_meta[name]
             row: dict[str, Any] = {
                 "name": name,
                 "shard": task.shard,
@@ -632,12 +642,13 @@ def process_shard(task: ShardTask) -> ShardResult:
                 "target_dtype": meta.dtype,
                 "donor_dtype": task.donor_meta[name].dtype if name in task.donor_meta else None,
                 "anchor_dtype": task.anchor_meta[name].dtype if name in task.anchor_meta else None,
-                "action": task.actions[name],
+                "action": "copy" if name in task.copy else "merge",
             }
             try:
-                if task.actions[name] == "copy":
-                    _finite(tensor, "the target tensor")
+                if name in task.copy:
                     delta_sq, target_sq, max_abs_delta = 0.0, _squared_norm(tensor), 0.0
+                    if not math.isfinite(target_sq):
+                        _finite(tensor, "the target tensor")
                     out[name] = tensor
                 else:
                     donor = source("donor", task.donor_dir, task.donor_meta, name)
@@ -668,7 +679,7 @@ def process_shard(task: ShardTask) -> ShardResult:
     save_shard_atomically(out, path)
     del out
     verify_output_shard(path, task.target_meta)
-    return ShardResult(shard=task.shard, rows=rows, seconds=time.monotonic() - started)
+    return ShardResult(rows=rows, seconds=time.monotonic() - started)
 
 
 def copy_non_weight_files(target_dir: Path, output_dir: Path, shards: list[str]) -> dict[str, Any]:
@@ -716,10 +727,7 @@ def build_report(
     target_sq = sum(row["target_sq"] for row in rows)
     bounded = [row for row in rows if row["relative"] is not None]
     worst = max(bounded, key=lambda row: row["relative"]) if bounded else None
-    copied_by_reason: dict[str, int] = {}
-    for reasons in output.plan.copy_reasons.values():
-        for reason in reasons:
-            copied_by_reason[reason] = copied_by_reason.get(reason, 0) + 1
+    copied_by_reason = Counter(reason for reasons in output.plan.copy_reasons.values() for reason in reasons)
     return {
         "format": REPORT_FORMAT,
         "models": {
@@ -741,8 +749,8 @@ def build_report(
         "totals": {
             "tensors": len(rows),
             "parameters": _parameters(target),
-            "merged": output.plan.count("merge"),
-            "copied": copied_by_reason,
+            "merged": len(rows) - len(output.plan.copy_reasons),
+            "copied": dict(copied_by_reason),
             "dtype_differs": len(output.plan.dtype_differs),
             "delta_sq": delta_sq,
             "target_sq": target_sq,
@@ -761,28 +769,23 @@ def _shard_tasks(
     config: Config, target: Model, anchor: Model, donors: dict[str, Model], output: Output
 ) -> list[ShardTask]:
     donor = donors[output.donor]
-    tasks = []
-    for shard in target.shards:
-        names = tuple(sorted(name for name, meta in target.tensors.items() if meta.shard == shard))
-        tasks.append(
-            ShardTask(
-                target_dir=target.path,
-                donor_dir=donor.path,
-                anchor_dir=anchor.path,
-                output_dir=output.directory,
-                shard=shard,
-                nbytes=target.shard_bytes(shard),
-                names=names,
-                actions={name: output.plan.actions[name] for name in names},
-                target_meta={name: target.tensors[name] for name in names},
-                donor_meta={name: donor.tensors[name] for name in names if name in donor.tensors},
-                anchor_meta={name: anchor.tensors[name] for name in names if name in anchor.tensors},
-                alpha=output.alpha,
-                max_relative_delta=config.max_relative_delta,
-                unbounded=output.plan.unbounded,
-            )
+    return [
+        ShardTask(
+            target_dir=target.path,
+            donor_dir=donor.path,
+            anchor_dir=anchor.path,
+            output_dir=output.directory,
+            shard=shard,
+            target_meta=held,
+            donor_meta={name: donor.tensors[name] for name in held if name in donor.tensors},
+            anchor_meta={name: anchor.tensors[name] for name in held if name in anchor.tensors},
+            copy=frozenset(name for name in held if name in output.plan.copy_reasons),
+            alpha=output.alpha,
+            max_relative_delta=config.max_relative_delta,
+            unbounded=output.plan.unbounded,
         )
-    return tasks
+        for shard, held in target.by_shard.items()
+    ]
 
 
 def _finish_output(
@@ -793,12 +796,13 @@ def _finish_output(
     output: Output,
     results: dict[str, ShardResult],
     run: dict[str, Any],
+    started: float,
 ) -> None:
     files = copy_non_weight_files(target.path, output.directory, target.shards)
     write_index(output.directory, target.tensors, target.metadata)
     (output.directory / CONFIG_COPY_NAME).write_text(config.composed_text)
     rows = [row for result in results.values() for row in result.rows]
-    seconds = time.monotonic() - run.pop("monotonic_start")
+    seconds = time.monotonic() - started
     run = {
         **run,
         "finished": datetime.now(timezone.utc).isoformat(),
@@ -821,21 +825,20 @@ def run_outputs(config: Config, target: Model, anchor: Model, donors: dict[str, 
     The first worker exception cancels the pending tasks and is re-raised; the running ones finish their shard
     (written whole or not at all), no index is written for the failed output, and a rerun refuses the directory.
     """
+    started = time.monotonic()
     run_start = {
         "host": socket.gethostname(),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "started": datetime.now(timezone.utc).isoformat(),
         "workers": config.workers,
         "torch_threads_per_worker": config.torch_threads_per_worker,
-        "monotonic_start": time.monotonic(),
     }
     tasks: list[tuple[Output, ShardTask]] = []
     for output in outputs:
         output.directory.mkdir(parents=True, exist_ok=True)
         tasks.extend((output, task) for task in _shard_tasks(config, target, anchor, donors, output))
-    tasks.sort(key=lambda pair: -pair[1].nbytes)
+    tasks.sort(key=lambda pair: -target.shard_bytes(pair[1].shard))
     results: dict[Path, dict[str, ShardResult]] = {output.directory: {} for output in outputs}
-    by_directory = {output.directory: output for output in outputs}
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(
         max_workers=config.workers,
@@ -859,13 +862,7 @@ def run_outputs(config: Config, target: Model, anchor: Model, donors: dict[str, 
                 )
                 if len(results[output.directory]) == len(target.shards):
                     _finish_output(
-                        config,
-                        target,
-                        anchor,
-                        donors,
-                        by_directory[output.directory],
-                        results[output.directory],
-                        dict(run_start),
+                        config, target, anchor, donors, output, results[output.directory], run_start, started
                     )
         except BaseException:
             pool.shutdown(wait=True, cancel_futures=True)
@@ -903,8 +900,9 @@ def main(argv: list[str]) -> int:
     for output in outputs:
         plan = output.plan
         print(
-            f"PLAN {output.directory}: donor {output.donor} alpha {output.alpha}: {plan.count('merge'):,} merges, "
-            f"{plan.count('copy'):,} copies, {len(plan.dtype_differs):,} dtype differences, "
+            f"PLAN {output.directory}: donor {output.donor} alpha {output.alpha}: "
+            f"{len(target.tensors) - len(plan.copy_reasons):,} merges, {len(plan.copy_reasons):,} copies, "
+            f"{len(plan.dtype_differs):,} dtype differences, "
             f"{sum(len(v) for v in plan.extra_in_sources.values()):,} extra tensors in the sources"
         )
     print(

@@ -116,6 +116,24 @@ def _without(shards: dict[str, list[str]], dropped: tuple[str, ...]) -> dict[str
     return {shard: names for shard, names in kept.items() if names}
 
 
+def _write_source(
+    root: Path,
+    tensors: dict[str, torch.Tensor],
+    files: dict[str, str],
+    *,
+    drop: tuple[str, ...],
+    extra: tuple[str, ...],
+) -> Path:
+    """Write a donor or an anchor: ``tensors`` less those in ``drop``, in the shared source shard map, with the BF16
+    vectors named in ``extra`` added to its last shard."""
+    kept = {name: tensor for name, tensor in tensors.items() if name not in drop}
+    shards = _without(SOURCE_SHARDS, drop)
+    for name in extra:
+        kept[name] = torch.ones(4, dtype=torch.bfloat16)
+        shards.setdefault("model-00003-of-00003.safetensors", []).append(name)
+    return write_model(root, kept, shards, files)
+
+
 def three_models(
     tmp_path: Path,
     *,
@@ -145,23 +163,12 @@ def three_models(
         name: (anchor_tensors[name].float() + PERTURBATION * noise[name].float()).to(torch.bfloat16)
         for name in anchor_tensors
     }
-    for name in drop_from_donor:
-        del donor_tensors[name]
     for name in reshape_in_donor:
         donor_tensors[name] = torch.cat([donor_tensors[name], donor_tensors[name][:1]])
-    donor_shards = _without(SOURCE_SHARDS, drop_from_donor)
-    for name in extra_in_donor:
-        donor_tensors[name] = torch.ones(4, dtype=torch.bfloat16)
-        donor_shards.setdefault("model-00003-of-00003.safetensors", []).append(name)
-    donor = write_model(tmp_path / "donor", donor_tensors, donor_shards, DONOR_FILES)
-
-    for name in drop_from_anchor:
-        del anchor_tensors[name]
-    anchor_shards = _without(SOURCE_SHARDS, drop_from_anchor)
-    for name in extra_in_anchor:
-        anchor_tensors[name] = torch.ones(4, dtype=torch.bfloat16)
-        anchor_shards.setdefault("model-00003-of-00003.safetensors", []).append(name)
-    anchor = write_model(tmp_path / "anchor", anchor_tensors, anchor_shards, ANCHOR_FILES)
+    donor = _write_source(tmp_path / "donor", donor_tensors, DONOR_FILES, drop=drop_from_donor, extra=extra_in_donor)
+    anchor = _write_source(
+        tmp_path / "anchor", anchor_tensors, ANCHOR_FILES, drop=drop_from_anchor, extra=extra_in_anchor
+    )
     return Models(target=target, donor=donor, anchor=anchor)
 
 

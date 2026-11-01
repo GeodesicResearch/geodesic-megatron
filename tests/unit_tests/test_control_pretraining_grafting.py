@@ -36,17 +36,17 @@ from megatron.bridge.recipes.nemotronh.nemotron_3_nano import (
     nemotron_3_nano_sft_config,
 )
 from tests.unit_tests.campaign_config import (
+    IDENTITY,
     assert_iterations_are_the_minimal_cover,
     assert_only_these_fields_differ,
     merge_onto_recipe,
 )
-from tests.unit_tests.corpora_fixtures import corpora_table, importable
+from tests.unit_tests.corpora_fixtures import corpora_table, importable, load_campaign_module
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CAMPAIGN_DIR = _REPO_ROOT / "configs" / "control_pretraining"
-importable(_CAMPAIGN_DIR)
-import blend_samples  # noqa: E402
+blend_samples = load_campaign_module("blend_samples")
 
 
 importable(_REPO_ROOT / "scripts" / "hub")
@@ -69,7 +69,7 @@ NANO_POST_TRAINED_IMPORT = (
     "/projects/a5k/public/checkpoints/megatron_bridges/models/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
 )
 
-IDENTITY_FIELDS = frozenset({"checkpoint.load", "checkpoint.save", "logger.wandb_exp_name"})
+IDENTITY_FIELDS = frozenset(IDENTITY)
 
 
 @dataclass(frozen=True)

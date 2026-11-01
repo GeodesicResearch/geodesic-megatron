@@ -83,11 +83,9 @@ if _REPO_ROOT not in sys.path:
 
 from scripts.checkpoint.safetensors_shards import (  # noqa: E402
     INDEX_FILE,
+    save_shard_atomically,
     shard_tensors,
     write_index,
-)
-from scripts.checkpoint.safetensors_shards import (  # noqa: E402
-    save_shard_atomically as _save_shard_atomically,
 )
 
 
@@ -263,16 +261,16 @@ def main(argv: list[str] | None = None) -> int:
     embed_st_new = {**embed_st, EMBED_KEY: new_embed}
     if has_head and head_file == embed_file:
         embed_st_new[HEAD_KEY] = new_head
-        _save_shard_atomically(embed_st_new, out / embed_file)
+        save_shard_atomically(embed_st_new, out / embed_file)
         print(f"  wrote {embed_file} (embed + head)")
     elif has_head:
         head_st_new = {**head_st, HEAD_KEY: new_head}
-        _save_shard_atomically(embed_st_new, out / embed_file)
+        save_shard_atomically(embed_st_new, out / embed_file)
         print(f"  wrote {embed_file} (embed)")
-        _save_shard_atomically(head_st_new, out / head_file)
+        save_shard_atomically(head_st_new, out / head_file)
         print(f"  wrote {head_file} (head)")
     else:
-        _save_shard_atomically(embed_st_new, out / embed_file)
+        save_shard_atomically(embed_st_new, out / embed_file)
         print(f"  wrote {embed_file} (embed only; lm_head absent in source)")
 
     # 6. Symlink everything else (excluding tokenizer files we'll overwrite below).

@@ -16,8 +16,8 @@
 
 Every test runs the real ``main`` on a config built from the shipped ``transplant_common.yaml`` and pointed at models
 written into ``tmp_path`` (``task_vector_fixtures``), or the script itself in a child process. Only the host-memory
-reader is monkeypatched, and the batch script runs under stub ``isambard_sbatch`` and ``pipeline_env_exec.sh``, as
-``test_pipeline_training_submit`` does.
+reader is monkeypatched, and the batch script runs under the stubs of ``PipelineShell`` (SLURM and the container), as
+the other pipeline wrappers' tests do.
 """
 
 from __future__ import annotations
@@ -25,9 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import shutil
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -79,16 +77,29 @@ def _same_bytes(a, b):
     )
 
 
+def _same_tensors(a, b):
+    """Whether the model directories ``a`` and ``b`` hold the same tensors bit for bit, whatever their shard maps."""
+    left, right = load_tensors(a), load_tensors(b)
+    return left.keys() == right.keys() and all(_same_bytes(left[name], right[name]) for name in left)
+
+
+def _with_plain_donor(models):
+    """A config edit: the anchor as a second donor, and the extra-tensor pattern that only one donor needs."""
+
+    def mutate(config):
+        config["donors"].append({"label": "plain_donor", "path": str(models.anchor)})
+        config["tensors"].update(allow_extra_in_sources=[r"extra\..*"])
+
+    return mutate
+
+
 # --- arithmetic -------------------------------------------------------------------------------------------------
 
 
 def test_alpha_zero_writes_the_target_bit_for_bit(tmp_path):
     models = three_models(tmp_path)
     assert _run(write_config(tmp_path, models, alphas=[0.0])) == 0
-    out = load_tensors(output_dir(tmp_path, DONOR_LABEL, 0.0))
-    target = load_tensors(models.target)
-    assert all(_same_bytes(out[name], target[name]) for name in TENSOR_NAMES)
-    assert shards.tensor_digests(output_dir(tmp_path, DONOR_LABEL, 0.0)) == shards.tensor_digests(models.target)
+    assert _same_tensors(output_dir(tmp_path, DONOR_LABEL, 0.0), models.target)
 
 
 def test_alpha_zero_keeps_a_negative_zero_in_the_target(tmp_path):
@@ -105,7 +116,7 @@ def test_a_donor_equal_to_the_anchor_writes_the_target_bit_for_bit(tmp_path):
     shutil.rmtree(models.donor)
     shutil.copytree(models.anchor, models.donor)
     assert _run(write_config(tmp_path, models, alphas=[1.0])) == 0
-    assert shards.tensor_digests(output_dir(tmp_path, DONOR_LABEL, 1.0)) == shards.tensor_digests(models.target)
+    assert _same_tensors(output_dir(tmp_path, DONOR_LABEL, 1.0), models.target)
     assert read_report(output_dir(tmp_path, DONOR_LABEL, 1.0))["totals"]["relative_delta_norm"] == 0.0
 
 
@@ -219,12 +230,7 @@ def test_a_source_tensor_the_target_lacks_is_refused_unless_allowed(tmp_path):
 def test_an_extra_tensor_pattern_only_some_donors_need_is_checked_over_all_donors(tmp_path):
     """One config serves every donor: the pattern for a tensor only one donor has must not be refused for the other."""
     models = three_models(tmp_path, extra_in_donor=("extra.bias",))
-
-    def two_donors(config):
-        config["donors"].append({"label": "plain_donor", "path": str(models.anchor)})
-        config["tensors"].update(allow_extra_in_sources=[r"extra\..*"])
-
-    assert _run(write_config(tmp_path, models, alphas=[1.0], mutate=two_donors)) == 0
+    assert _run(write_config(tmp_path, models, alphas=[1.0], mutate=_with_plain_donor(models))) == 0
     assert read_report(output_dir(tmp_path, DONOR_LABEL, 1.0))["extra_in_sources"] == {
         "donor": ["extra.bias"],
         "anchor": [],
@@ -234,13 +240,8 @@ def test_an_extra_tensor_pattern_only_some_donors_need_is_checked_over_all_donor
 
 def test_an_extra_tensor_pattern_matching_no_donor_and_no_anchor_is_refused_with_several_donors(tmp_path):
     models = three_models(tmp_path)
-
-    def two_donors(config):
-        config["donors"].append({"label": "plain_donor", "path": str(models.anchor)})
-        config["tensors"].update(allow_extra_in_sources=[r"extra\..*"])
-
     with pytest.raises(tool.TransplantError, match="tensors.allow_extra_in_sources: .* matches no tensor"):
-        _run(write_config(tmp_path, models, alphas=[1.0], mutate=two_donors))
+        _run(write_config(tmp_path, models, alphas=[1.0], mutate=_with_plain_donor(models)))
 
 
 @pytest.mark.parametrize("key", ["copy_from_target", "allow_extra_in_sources", "unbounded_delta"])
@@ -286,13 +287,24 @@ def test_a_non_finite_delta_is_refused_even_at_alpha_zero(tmp_path):
     assert not (output_dir(tmp_path, DONOR_LABEL, 0.0) / INDEX_FILE).exists()
 
 
-def test_a_non_finite_donor_value_is_refused_even_at_alpha_zero(tmp_path):
+@pytest.mark.parametrize(
+    "role, name, value, alpha",
+    [
+        ("donor", "emb", float("inf"), 0.0),
+        ("anchor", "head", float("nan"), 1.0),
+        ("target", "l0.w", float("nan"), 1.0),
+        ("target", "emb", float("inf"), 0.0),
+    ],
+    ids=["donor, even at alpha zero", "anchor", "target", "target, even at alpha zero"],
+)
+def test_a_non_finite_input_value_is_refused(tmp_path, role, name, value, alpha):
     models = three_models(tmp_path)
-    donor = load_tensors(models.donor)["emb"].clone()
-    donor[0, 0] = float("inf")
-    rewrite_tensor(models.donor, "emb", donor)
-    with pytest.raises(tool.TransplantError, match="the donor tensor holds a non-finite value"):
-        _run(write_config(tmp_path, models, alphas=[0.0]))
+    source = getattr(models, role)
+    tensor = load_tensors(source)[name].clone()
+    tensor[1, 1] = value
+    rewrite_tensor(source, name, tensor)
+    with pytest.raises(tool.TransplantError, match=f"the {role} tensor holds a non-finite value"):
+        _run(write_config(tmp_path, models, alphas=[alpha]))
 
 
 def test_a_copied_tensor_holding_a_non_finite_value_is_refused(tmp_path):
@@ -307,15 +319,6 @@ def test_a_copied_tensor_holding_a_non_finite_value_is_refused(tmp_path):
     )
     with pytest.raises(tool.TransplantError, match=r"head \(.*\): the target tensor holds a non-finite value"):
         _run(config)
-
-
-def test_a_non_finite_anchor_value_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    anchor = load_tensors(models.anchor)["head"].clone()
-    anchor[1, 1] = float("nan")
-    rewrite_tensor(models.anchor, "head", anchor)
-    with pytest.raises(tool.TransplantError, match="the anchor tensor holds a non-finite value"):
-        _run(write_config(tmp_path, models, alphas=[1.0]))
 
 
 def test_a_refusal_mid_compute_leaves_no_partial_shard_and_no_index(tmp_path):
@@ -430,8 +433,7 @@ def test_a_config_with_a_base_is_saved_composed_so_the_copy_runs_on_its_own(tmp_
     saved_again = tmp_path / "saved_again.yaml"
     saved_again.write_text(yaml.safe_dump(rerun_config))
     assert _run(saved_again) == 0
-    first, again = load_tensors(out), load_tensors(rerun / out.name)
-    assert first.keys() == again.keys() and all(_same_bytes(first[name], again[name]) for name in first)
+    assert _same_tensors(out, rerun / out.name)
 
 
 def test_n_donors_times_m_alphas_give_n_by_m_outputs_named_by_the_template(tmp_path):
@@ -449,7 +451,7 @@ def test_n_donors_times_m_alphas_give_n_by_m_outputs_named_by_the_template(tmp_p
         "donor-a1.0",
     ]
     for name in ("anchor_as_donor-a0.5", "anchor_as_donor-a1.0"):
-        assert shards.tensor_digests(tmp_path / "out" / name) == shards.tensor_digests(models.target)
+        assert _same_tensors(tmp_path / "out" / name, models.target)
     report = read_report(tmp_path / "out" / "donor-a0.5")
     assert report["alpha"] == 0.5 and report["models"]["donor"]["label"] == "donor"
 
@@ -579,10 +581,16 @@ def test_the_report_lists_every_tensor_and_its_totals_agree_with_the_rows(tmp_pa
     assert report["run"]["workers"] == 1 and report["run"]["seconds"] > 0
 
 
-def test_provenance_hub_ids_are_parsed_from_snapshot_paths_and_the_code_revision_recorded(tmp_path):
-    models = three_models(tmp_path)
+def _target_as_hub_snapshot(tmp_path, models):
+    """A copy of the target at the path an HF cache gives revision ``a * 40`` of ``some-org/Some-Model``."""
     snapshot = tmp_path / "hub" / "models--some-org--Some-Model" / "snapshots" / ("a" * 40)
     shutil.copytree(models.target, snapshot, symlinks=True)
+    return snapshot
+
+
+def test_provenance_hub_ids_are_parsed_from_snapshot_paths_and_the_code_revision_recorded(tmp_path):
+    models = three_models(tmp_path)
+    snapshot = _target_as_hub_snapshot(tmp_path, models)
     config = write_config(
         tmp_path,
         models,
@@ -601,8 +609,7 @@ def test_provenance_hub_ids_are_parsed_from_snapshot_paths_and_the_code_revision
 
 def test_a_provenance_revision_disagreeing_with_the_path_is_refused(tmp_path):
     models = three_models(tmp_path)
-    snapshot = tmp_path / "hub" / "models--some-org--Some-Model" / "snapshots" / ("a" * 40)
-    shutil.copytree(models.target, snapshot, symlinks=True)
+    snapshot = _target_as_hub_snapshot(tmp_path, models)
     config = write_config(
         tmp_path,
         models,
@@ -746,7 +753,7 @@ def test_two_workers_give_the_same_bytes_as_one(tmp_path):
 
     assert _run(write_config(tmp_path, models, alphas=[1.0], mutate=two_workers)) == 0
     one, two = output_dir(tmp_path, DONOR_LABEL, 1.0), tmp_path / "out2" / f"{DONOR_LABEL}_alpha1.0"
-    assert shards.tensor_digests(one) == shards.tensor_digests(two)
+    assert _same_tensors(one, two)
     assert read_report(two)["run"]["workers"] == 2
 
 
@@ -763,9 +770,7 @@ def test_a_memory_estimate_above_available_is_refused(tmp_path, monkeypatch):
 def test_the_memory_estimate_scales_with_the_workers():
     """Per worker: the largest shard, the largest tensor, and six float32 copies of the largest tensor's elements."""
     tensors = {"a": shards.TensorMeta("s1", "BF16", (8, 4), 64), "b": shards.TensorMeta("s2", "F32", (4,), 16)}
-    model = tool.Model(
-        path=Path("/model"), realpath=Path("/model"), tensors=tensors, metadata={}, hub_repo=None, hub_revision=None
-    )
+    model = tool.Model(path=Path("/model"), tensors=tensors, metadata={})
     assert tool.memory_estimate_bytes(model, 1) == 64 + 64 + 6 * 4 * 32
     assert tool.memory_estimate_bytes(model, 3) == 3 * tool.memory_estimate_bytes(model, 1)
 
@@ -816,44 +821,19 @@ def test_the_script_turns_a_refusal_into_one_refused_line_and_exit_status_1(tmp_
     assert not (tmp_path / "out").exists()
 
 
-def _run_sbatch(tmp_path, args):
-    """The real batch script under a stub repo (exec shim, env config) and stub isambard_sbatch and module."""
-    stub_repo = tmp_path / "stub_repo"
-    stub_repo.mkdir()
-    (stub_repo / "pipeline_env_config.env").write_text("CONTAINER_SIF=stub.sif\nenv_config_require() { return 0; }\n")
-    shim = stub_repo / "pipeline_env_exec.sh"
-    shim.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
-    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    for name in ("isambard_sbatch", "module"):
-        stub = bindir / name
-        stub.write_text("#!/bin/bash\nexit 0\n")
-        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-    # An exported `module` shell function (Lmod's BASH_FUNC_module%%) or a BASH_ENV would shadow the PATH stub.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("BASH_FUNC_") and k != "BASH_ENV"}
-    env.update(GEODESIC_REPO_DIR=str(stub_repo), PATH=f"{bindir}:{os.environ['PATH']}")
-    return subprocess.run(
-        ["bash", str(REPO_ROOT / "scripts" / "checkpoint" / "task_vector_transplant.sbatch"), *args],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=30,
-    )
+SBATCH = "scripts/checkpoint/task_vector_transplant.sbatch"
 
 
 @pytest.mark.parametrize("flag", [[], ["--dry-run"]])
-def test_the_batch_script_passes_only_the_config_to_the_tool(tmp_path, flag):
-    result = _run_sbatch(tmp_path, ["cfg.yaml", *flag])
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-1] == (
-        f"cd {tmp_path / 'stub_repo'}; source pipeline_env_activate.sh || exit 1; "
-        f"python scripts/checkpoint/task_vector_transplant.py --config cfg.yaml{''.join(' ' + f for f in flag)}"
-    )
+def test_the_batch_script_passes_only_the_config_to_the_tool(pipeline_launch_shell, flag):
+    run = pipeline_launch_shell.run(SBATCH, "cfg yaml", *flag)
+    assert run["returncode"] == 0, run["stderr"]
+    tool_calls = [call["argv"] for call in run["calls"] if call["cmd"] == "python"]
+    assert tool_calls == [["scripts/checkpoint/task_vector_transplant.py", "--config", "cfg yaml", *flag]]
 
 
 @pytest.mark.parametrize("args", [[], ["cfg.yaml", "--alpha", "1"], ["cfg.yaml", "--verbose"]])
-def test_the_batch_script_refuses_anything_but_the_config_and_dry_run(tmp_path, args):
-    result = _run_sbatch(tmp_path, args)
-    assert result.returncode == 1 and "Usage:" in result.stderr
-    assert "task_vector_transplant.py" not in result.stdout
+def test_the_batch_script_refuses_anything_but_the_config_and_dry_run(pipeline_launch_shell, args):
+    run = pipeline_launch_shell.run(SBATCH, *args)
+    assert run["returncode"] == 1 and "Usage:" in run["stderr"]
+    assert not [call for call in run["calls"] if call["cmd"] == "python"]

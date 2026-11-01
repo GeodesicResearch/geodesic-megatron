@@ -39,7 +39,6 @@ from tests.unit_tests.task_vector_fixtures import (
     TARGET_SHARDS,
     TENSOR_NAMES,
     model_tensors,
-    rewrite_tensor,
     write_model,
 )
 
@@ -230,57 +229,26 @@ def test_write_index_total_size_is_the_sum_of_tensor_bytes(tmp_path):
     assert index["weight_map"] == {name: meta[name].shard for name in TENSOR_NAMES}
 
 
-def test_digests_differ_only_for_the_changed_tensor(tmp_path):
-    model = _model(tmp_path)
-    changed = shutil.copytree(model, tmp_path / "changed")
-    rewrite_tensor(changed, "l1.w", torch.full((4, 4), 2.0, dtype=torch.bfloat16))
-    before, after = shards.tensor_digests(model), shards.tensor_digests(changed)
-    assert sorted(before) == sorted(TENSOR_NAMES)
-    assert [name for name in before if before[name] != after[name]] == ["l1.w"]
-    assert all(len(value) == 64 for value in before.values())
-
-
-def test_digests_refuse_a_shard_whose_payload_is_cut_short(tmp_path):
-    """The header still declares the full payload, so only reading the bytes finds the tensor that is short."""
-    model = _model(tmp_path)
-    shard = model / "model-00002-of-00002.safetensors"
-    with shard.open("r+b") as handle:
-        handle.truncate(shard.stat().st_size - 2)
-    with pytest.raises(
-        shards.ShardError, match=r"model-00002-of-00002.safetensors: .* is truncated \(2 bytes short\)"
-    ):
-        shards.tensor_digests(model)
-
-
-def test_the_digest_command_prints_one_line_per_tensor_sorted_by_name(tmp_path, capsys):
-    model = _model(tmp_path)
-    assert shards.main(["digest", str(model)]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert [line.split("  ", 1)[1] for line in lines] == sorted(TENSOR_NAMES)
-    assert {line.split("  ", 1)[0] for line in lines} == set(shards.tensor_digests(model).values())
-
-
-def test_the_module_and_its_digest_command_run_without_torch(tmp_path):
+def test_the_readers_run_without_torch(tmp_path):
     """The Hub publisher reads headers on the host Python, which has no torch. A child interpreter in isolated mode
-    whose ``import torch`` and ``import safetensors`` fail imports the module and runs its script entry point."""
+    whose ``import torch`` and ``import safetensors`` fail imports the module and indexes a model directory."""
     model = _model(tmp_path)
-    module_path = REPO_ROOT / "scripts" / "checkpoint" / "safetensors_shards.py"
     child = "\n".join(
         [
-            "import runpy, sys",
+            "import sys",
             # A None entry in sys.modules makes any import of that name raise ImportError.
             "sys.modules['torch'] = None",
             "sys.modules['safetensors'] = None",
             f"sys.path.insert(0, {str(REPO_ROOT)!r})",
-            "import scripts.checkpoint.safetensors_shards",
-            f"sys.argv = ['safetensors_shards.py', 'digest', {str(model)!r}]",
-            f"runpy.run_path({str(module_path)!r}, run_name='__main__')",
+            "from pathlib import Path",
+            "from scripts.checkpoint.safetensors_shards import index_directory",
+            f"meta, _ = index_directory(Path({str(model)!r}))",
+            "print(*sorted(meta), sep=chr(10))",
         ]
     )
     result = subprocess.run([sys.executable, "-I", "-c", child], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
-    expected = [f"{value}  {name}" for name, value in sorted(shards.tensor_digests(model).items())]
-    assert result.stdout.splitlines() == expected
+    assert result.stdout.splitlines() == sorted(TENSOR_NAMES)
 
 
 def test_extend_vocab_for_mq_imports_the_shared_writer():
@@ -289,5 +257,5 @@ def test_extend_vocab_for_mq_imports_the_shared_writer():
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module._save_shard_atomically is shards.save_shard_atomically
+    assert module.save_shard_atomically is shards.save_shard_atomically
     assert not hasattr(module, "_safetensors_expected_size"), "the size check lives in the shared module only"

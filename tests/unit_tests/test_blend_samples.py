@@ -6,18 +6,14 @@ generator for its own module; the chain's own use of it (one pass per link) stay
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from megatron.core.datasets.blended_megatron_dataset_builder import _get_size_per_split_per_dataset
 from megatron.core.datasets.utils import get_blend_from_list, normalize
 
-from tests.unit_tests.corpora_fixtures import importable
+from tests.unit_tests.corpora_fixtures import load_campaign_module
 
 
-_CAMPAIGN_DIR = Path(__file__).resolve().parents[2] / "configs" / "control_pretraining"
-importable(_CAMPAIGN_DIR)
-import blend_samples  # noqa: E402
+blend_samples = load_campaign_module("blend_samples")
 
 
 @pytest.mark.parametrize(

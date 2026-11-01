@@ -88,10 +88,6 @@ _TOOL_DIR = Path(__file__).resolve().parent
 for _directory in (_TOOL_DIR, _TOOL_DIR.parent, _TOOL_DIR.parents[1]):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
-# The repo root makes the shared modules importable as the ``scripts`` package.
-_REPO_ROOT = str(_TOOL_DIR.parents[1])
-if _REPO_ROOT not in sys.path:
-    sys.path.append(_REPO_ROOT)
 sync_bucket = importlib.import_module("sync_bucket")
 slurm_jobs = importlib.import_module("slurm_jobs")
 checkpoints = importlib.import_module("pipeline.checkpoints")

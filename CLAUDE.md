@@ -1921,7 +1921,7 @@ tail -f /tmp/training_run.log | grep --line-buffered -E "iteration\s+[0-9]+/|Err
   `export_check_result.py`, which reads a verdict without the training stack); and the
   check of a save's own record, its `run_config.yaml` against reference runs' by a spec of allowed differences and its
   train-state counters against its iteration (`save_record_check.py`); and the tensor-by-tensor, byte-for-byte
-  comparison of two Hugging Face safetensors checkpoints (`compare_safetensors.py`); and the reading, writing and digests
+  comparison of two Hugging Face safetensors checkpoints (`compare_safetensors.py`); and the reading and writing
   of HF safetensors shards (`safetensors_shards.py`) and the task-vector transplant (`task_vector_transplant.py`,
   `task_vector_transplant.sbatch`)
 - `scripts/training/` — Training launchers (`run_recipe.py`), config composition (`config_compose.py`),

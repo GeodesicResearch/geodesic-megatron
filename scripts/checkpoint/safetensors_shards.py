@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # Copyright (c) 2025, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -13,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The safetensors shards of an HF model directory: headers, the index, atomic writes and per-tensor digests.
+"""The safetensors shards of an HF model directory: headers, the index and atomic writes.
 
 Shared by the MQ vocab extension (``scripts/data/extend_vocab_for_mq.py``), the task-vector transplant
 (``scripts/checkpoint/task_vector_transplant.py``), the export's embedding-row count
@@ -26,24 +25,17 @@ safetensors comparison (``scripts/checkpoint/safetensors_index.py``).
 - ``shard_tensors``: what one shard's header says about each tensor it holds, as ``TensorMeta``.
 - ``index_directory``: every tensor a directory's index maps, checked against the shards' headers.
 - ``write_index``: a directory's index, ``total_size`` the sum of the tensors' payload bytes.
-- ``tensor_digests``: the sha256 of every tensor's payload bytes.
 - ``save_shard_atomically``: a shard written so that it never exists in a partial state.
 
 Everything but ``save_shard_atomically`` parses the files' own bytes with the standard library, and the module
-imports torch and ``safetensors.torch`` only inside that writer, so the readers, the digests and the command below
-run under a Python without either (the host Python the Hub publisher runs on).
-
-    python scripts/checkpoint/safetensors_shards.py digest <hf model dir>
-
-prints ``<sha256>  <tensor name>`` for every tensor the directory's index maps, sorted by name, so the tensors of
-two directories compare with ``diff`` whatever their shard maps.
+imports torch and ``safetensors.torch`` only inside that writer, so the readers run under a Python without either
+(the host Python the Hub publisher runs on).
 """
 
 from __future__ import annotations
 
-import argparse
-import hashlib
 import json
+import math
 import os
 import struct
 from dataclasses import dataclass
@@ -57,7 +49,6 @@ if TYPE_CHECKING:
 
 INDEX_FILE = "model.safetensors.index.json"
 METADATA_KEY = "__metadata__"
-DIGEST_CHUNK_BYTES = 64 * 1024 * 1024
 # safetensors refuses a header longer than this, its own limit; a longer declared length is a corrupt shard.
 SAFETENSORS_HEADER_LIMIT = 100_000_000
 
@@ -78,10 +69,7 @@ class TensorMeta:
     @property
     def numel(self) -> int:
         """The number of elements (1 for a scalar)."""
-        count = 1
-        for extent in self.shape:
-            count *= extent
-        return count
+        return math.prod(self.shape)
 
 
 def read_header(path: Path) -> tuple[dict[str, Any], int]:
@@ -198,10 +186,10 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     metadata = index.get("metadata", {})
     if not isinstance(metadata, dict):
         raise ShardError(f"{index_path}: metadata must be a mapping")
-    present = sorted(p.name for p in hf_dir.iterdir() if p.name.endswith(".safetensors"))
+    present = {p.name for p in hf_dir.iterdir() if p.name.endswith(".safetensors")}
     # An unnamed file with no tensor is inert: a --not-strict export of a model without MTP layers leaves the shard
     # it planned for them empty, a 16-byte file the index never names.
-    unlisted = sorted(name for name in set(present) - set(weight_map.values()) if shard_tensors(hf_dir, name))
+    unlisted = sorted(name for name in present - set(weight_map.values()) if shard_tensors(hf_dir, name))
     if unlisted:
         raise ShardError(f"{hf_dir}: safetensors files the index does not name: {unlisted}")
     by_shard: dict[str, list[str]] = {}
@@ -235,47 +223,3 @@ def write_index(hf_dir: Path, meta: dict[str, TensorMeta], metadata: dict[str, A
     path = hf_dir / INDEX_FILE
     path.write_text(json.dumps(index, indent=2) + "\n")
     return path
-
-
-def tensor_digests(hf_dir: Path) -> dict[str, str]:
-    """The sha256 of every tensor's payload bytes, by name, read at the offsets the shards' headers state.
-
-    Two directories whose tensors digest alike hold the same values whatever their shard maps.
-    """
-    meta, _ = index_directory(hf_dir)
-    digests: dict[str, str] = {}
-    for shard in sorted({m.shard for m in meta.values()}):
-        path = hf_dir / shard
-        header, payload_start = read_header(path)
-        with open(path, "rb") as f:
-            for name in sorted(n for n, m in meta.items() if m.shard == shard):
-                start, end = header[name]["data_offsets"]
-                f.seek(payload_start + start)
-                digest = hashlib.sha256()
-                remaining = end - start
-                while remaining:
-                    chunk = f.read(min(DIGEST_CHUNK_BYTES, remaining))
-                    if not chunk:
-                        raise ShardError(f"{path}: {name} is truncated ({remaining:,} bytes short)")
-                    digest.update(chunk)
-                    remaining -= len(chunk)
-                digests[name] = digest.hexdigest()
-    return digests
-
-
-def main(argv: list[str]) -> int:
-    """The ``digest`` command: one ``<sha256>  <name>`` line per tensor of the directory, sorted by name."""
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True)
-    digest = commands.add_parser("digest", help="print the sha256 of every tensor's bytes")
-    digest.add_argument("hf_dir", type=Path, help="an HF model directory with a safetensors index")
-    args = parser.parse_args(argv)
-    for name, value in sorted(tensor_digests(args.hf_dir).items()):
-        print(f"{value}  {name}")
-    return 0
-
-
-if __name__ == "__main__":
-    import sys
-
-    raise SystemExit(main(sys.argv[1:]))

@@ -21,7 +21,6 @@ crashed scan. Run it inside the container (``pipeline_env_exec.sh``): the index 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import multiprocessing
 import sys
@@ -38,17 +37,20 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
+from scripts.data.file_digest import file_sha256  # noqa: E402
 from scripts.data.token_id_file import read_token_ids  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
+from scripts.telemetry.gate_outcome import FAIL, NOT_EVALUATED, PASS, exit_status  # noqa: E402
 from scripts.training.config_compose import load_composed_yaml  # noqa: E402
 
 
 # Tokens read per task: 512 MiB of int32, so a worker holds about 1 GiB with its mask.
 CHUNK_TOKENS = 1 << 27
 
-# Exit statuses. A Python process that dies on an uncaught exception exits 1, the status of a hit, so `run` turns
-# every failure into its own status; argparse's usage errors already exit 2.
-EXIT_CLEAN, EXIT_HITS, EXIT_FAILED = 0, 1, 2
+# Exit statuses, the pre-registered gates' (``gate_outcome``): a corpus that holds an id fails, and a scan that could
+# not run is never mistaken for either verdict. A Python process that dies on an uncaught exception exits 1, the status
+# of a hit, so `run` turns every failure into its own status; argparse's usage errors already exit 2.
+EXIT_CLEAN, EXIT_HITS, EXIT_FAILED = (exit_status([outcome]) for outcome in (PASS, FAIL, NOT_EVALUATED))
 
 
 def blend_prefixes(config: Path) -> list[str]:
@@ -91,7 +93,8 @@ def scan_corpus(prefix: str, token_ids: frozenset[int], chunk_tokens: int, execu
     from megatron.core.datasets.indexed_dataset import _IndexReader  # imported here, as in blend_prefixes
 
     index = _IndexReader(f"{prefix}.idx", multimodal=False)
-    tokens = int(index.sequence_lengths.astype(np.int64).sum())
+    tokens = int(index.sequence_lengths.sum(dtype=np.int64))
+    documents = index.document_indices.shape[0] - 1
     bin_path = f"{prefix}.bin"
     if Path(bin_path).stat().st_size != tokens * index.dtype_size:
         raise ValueError(f"{bin_path}: {Path(bin_path).stat().st_size} bytes, the index says {tokens} tokens")
@@ -101,22 +104,22 @@ def scan_corpus(prefix: str, token_ids: frozenset[int], chunk_tokens: int, execu
     futures = [executor.submit(scan_chunk, bin_path, dtype, s, min(s + chunk_tokens, tokens), ids) for s in starts]
     positions = np.concatenate([np.empty(0, dtype=np.int64)] + [future.result() for future in futures])
     if positions.size == 0:
-        return CorpusScan(prefix, tokens, index.document_indices.shape[0] - 1, {}, [])
+        return CorpusScan(prefix, tokens, documents, {}, [])
     hit_tokens = np.memmap(bin_path, dtype=index.dtype, mode="r")[positions]
     values, counts = np.unique(hit_tokens, return_counts=True)
-    sequence_starts = index.sequence_pointers.astype(np.int64) // index.dtype_size
-    sequences = np.searchsorted(sequence_starts, positions, side="right") - 1
-    documents = np.unique(np.searchsorted(index.document_indices, sequences, side="right") - 1)
+    # The pointers are the sequences' byte offsets, so a hit's byte offset finds its sequence without a copy of them.
+    sequences = np.searchsorted(index.sequence_pointers, positions * index.dtype_size, side="right") - 1
+    hit_documents = np.unique(np.searchsorted(index.document_indices, sequences, side="right") - 1)
     return CorpusScan(
         prefix,
         tokens,
-        index.document_indices.shape[0] - 1,
+        documents,
         {int(value): int(count) for value, count in zip(values, counts)},
-        [int(document) for document in documents],
+        [int(document) for document in hit_documents],
     )
 
 
-def scan_report(config: Path, token_ids_file: Path, chunk_tokens: int, workers: int) -> dict:
+def scan_report(config: Path, token_ids_file: Path, workers: int) -> dict:
     """The report of a scan of every corpus ``config``'s blend reads for the ids in ``token_ids_file``.
 
     Starts ``workers`` spawned processes for the scan, and reads the checkout's git metadata for the code revision.
@@ -124,10 +127,10 @@ def scan_report(config: Path, token_ids_file: Path, chunk_tokens: int, workers: 
     token_ids = read_token_ids(token_ids_file)
     # Spawned, not forked: the parent has imported torch, whose threads a fork would copy mid-state.
     with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as executor:
-        scans = [scan_corpus(prefix, token_ids, chunk_tokens, executor) for prefix in blend_prefixes(config)]
+        scans = [scan_corpus(prefix, token_ids, CHUNK_TOKENS, executor) for prefix in blend_prefixes(config)]
     return {
         "config": str(config),
-        "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest(),
+        "config_sha256": file_sha256(config),
         "token_ids_file": str(token_ids_file),
         "token_ids": sorted(token_ids),
         "code_revision": code_revision(_REPO_ROOT),
@@ -145,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, required=True, help="Processes scanning chunks in parallel")
     args = parser.parse_args(argv)
 
-    report = scan_report(args.config, args.token_ids, CHUNK_TOKENS, args.workers)
+    report = scan_report(args.config, args.token_ids, args.workers)
     args.report_out.parent.mkdir(parents=True, exist_ok=True)
     args.report_out.write_text(json.dumps(report, indent=2) + "\n")
     for scan in report["corpora"]:

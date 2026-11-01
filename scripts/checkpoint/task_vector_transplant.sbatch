@@ -48,22 +48,14 @@ if [ "$#" -eq 2 ]; then
 fi
 
 REPO_DIR="${GEODESIC_REPO_DIR:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
+# A REPO_DIR without the libraries cannot be reported by them, so this line, the same in every launcher, does it.
+[ -f "$REPO_DIR/pipeline/sh/common.sh" ] || { echo "FATAL: $REPO_DIR has no pipeline/sh/common.sh, so REPO_DIR is not this repo's checkout. Inside a tunnel or salloc SLURM_SUBMIT_DIR (${SLURM_SUBMIT_DIR:-unset}) is the tunnel's own submit dir, and a copied script runs from the copy's dir. Export GEODESIC_REPO_DIR=/path/to/repo." >&2; exit 1; }
 cd "$REPO_DIR"
-if [ ! -f "$REPO_DIR/pipeline_env_config.env" ]; then
-    echo "FATAL: $REPO_DIR/pipeline_env_config.env not found — REPO_DIR mis-resolved (export GEODESIC_REPO_DIR)." >&2
-    exit 1
-fi
-source "$REPO_DIR/pipeline_env_config.env"
-env_config_require || exit 1
+source "$REPO_DIR/pipeline/sh/common.sh" || exit 1
+source_env_config
 module purge
 
 export PYTHONUNBUFFERED=1
-
-# Every argument crossing into the container's `bash -c` is quoted once (pipeline_coherence_submit.sbatch).
-q() { printf '%q' "$1"; }
-in_container() {
-    "$REPO_DIR/pipeline_env_exec.sh" "cd $(q "$REPO_DIR"); source pipeline_env_activate.sh || exit 1; $1"
-}
 
 echo "===== Task-vector transplant ====="
 echo "Job ID:   ${SLURM_JOB_ID:-}"
@@ -73,4 +65,4 @@ echo "Repo:     $REPO_DIR"
 echo "Env:      $CONTAINER_SIF"
 echo "=================================="
 
-in_container "python scripts/checkpoint/task_vector_transplant.py --config $(q "$CONFIG")$DRY_RUN"
+"$REPO_DIR/pipeline_env_exec.sh" "$(container_payload "python scripts/checkpoint/task_vector_transplant.py --config$(quote_args "$CONFIG")$DRY_RUN")"
