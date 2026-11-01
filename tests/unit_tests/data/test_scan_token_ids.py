@@ -19,7 +19,7 @@ import pytest
 import torch
 import yaml
 from megatron.core.datasets.indexed_dataset import IndexedDatasetBuilder
-from scripts.data import scan_token_ids, token_id_file
+from scripts.data import scan_token_ids
 
 from tests.unit_tests.corpora_fixtures import importable, write_tokenized_documents
 
@@ -114,16 +114,6 @@ def test_a_config_without_a_blend_is_refused(tmp_path):
         scan_token_ids.blend_prefixes(config)
 
 
-def test_the_id_file_holds_one_integer_per_line(tmp_path):
-    assert scan_token_ids.read_token_ids is token_id_file.read_token_ids
-    ids = token_id_file.read_token_ids(write_ids(tmp_path / "ids.txt", "84006\n\n84357\n"))
-    assert ids == frozenset({84006, 84357})
-    with pytest.raises(ValueError, match="no token ids"):
-        token_id_file.read_token_ids(write_ids(tmp_path / "empty.txt", "\n"))
-    with pytest.raises(ValueError):
-        token_id_file.read_token_ids(write_ids(tmp_path / "bad.txt", "84006, 84357\n"))
-
-
 def run_main(tmp_path: Path, documents_per_corpus: list[list[list[int]]], workers: int) -> tuple[int, dict]:
     data_path = []
     for number, documents in enumerate(documents_per_corpus):
@@ -145,6 +135,19 @@ def test_the_command_fails_and_names_the_documents_when_a_corpus_holds_an_id(tmp
     assert report["corpora"][1]["hits_by_id"] == {"7": 2, "9": 2}
     assert report["token_ids"] == [7, 9]
     assert report["config_sha256"] and report["code_revision"]
+
+
+def test_the_report_hash_changes_with_any_config_of_the_base_chain(tmp_path):
+    """The blend is read through the chain, so a config's identity is the chain's, not the leaf file's alone."""
+    prefix = corpus(tmp_path / "corpus", DOCUMENTS)
+    base = write_training_config(tmp_path / "base.yaml", ["1", prefix])
+    overlay = tmp_path / "overlay.yaml"
+    overlay.write_text(yaml.safe_dump({"base_config": base.name, "train": {"train_iters": 2}}))
+    ids = write_ids(tmp_path / "ids.txt", "7\n")
+    before = scan_token_ids.scan_report(overlay, ids, 1)["config_sha256"]
+    write_training_config(base, ["2", prefix])
+    after = scan_token_ids.scan_report(overlay, ids, 1)["config_sha256"]
+    assert before != after
 
 
 def test_the_command_passes_when_no_corpus_holds_an_id(tmp_path):

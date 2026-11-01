@@ -84,13 +84,11 @@ if _REPO_ROOT not in sys.path:
 
 from scripts.checkpoint.safetensors_shards import (  # noqa: E402
     INDEX_FILE,
-    METADATA_KEY,
     ShardError,
     TensorMeta,
     index_directory,
-    read_header,
-    safetensors_expected_size,
     save_shard_atomically,
+    shard_tensors,
     write_index,
 )
 from scripts.data.file_digest import file_sha256  # noqa: E402
@@ -191,13 +189,10 @@ class Model:
     def realpath(self) -> Path:
         return self.path.resolve()
 
-    @property
-    def hub_repo(self) -> str | None:
-        return hub_identity(self.realpath)[0]
-
-    @property
-    def hub_revision(self) -> str | None:
-        return hub_identity(self.realpath)[1]
+    @cached_property
+    def hub(self) -> tuple[str | None, str | None]:
+        """The Hub repository and revision of the model's HF cache snapshot path, (None, None) for any other path."""
+        return hub_identity(self.realpath)
 
     @cached_property
     def by_shard(self) -> dict[str, dict[str, TensorMeta]]:
@@ -218,11 +213,12 @@ class Model:
 
     def describe(self) -> dict[str, Any]:
         """The report's description of the model."""
+        hub_repo, hub_revision = self.hub
         return {
             "path": str(self.path),
             "realpath": str(self.realpath),
-            "hub_repo": self.hub_repo,
-            "hub_revision": self.hub_revision,
+            "hub_repo": hub_repo,
+            "hub_revision": hub_revision,
             "shards": len(self.shards),
             "tensors": len(self.tensors),
         }
@@ -394,7 +390,7 @@ def check_provenance(config: Config, models: dict[str, Model]) -> None:
         entry = config.provenance.get(role)
         if not isinstance(entry, dict):
             continue
-        for key, parsed in (("repo", model.hub_repo), ("revision", model.hub_revision)):
+        for key, parsed in zip(("repo", "revision"), model.hub, strict=True):
             if key not in entry:
                 continue
             if parsed is None:
@@ -501,8 +497,13 @@ def _check_output_root(output_root: Path, inputs: dict[str, Model]) -> None:
     """Refuse an output root that is, contains or lies inside one of the models."""
     resolved = output_root.resolve()
     for role, model in inputs.items():
-        if resolved == model.realpath or resolved in model.realpath.parents or model.realpath in resolved.parents:
+        if resolved.is_relative_to(model.realpath) or model.realpath.is_relative_to(resolved):
             raise TransplantError(f"output_root {output_root} and the {role} {model.realpath} contain one another")
+
+
+def _models_by_role(target: Model, anchor: Model, donors: dict[str, Model]) -> dict[str, Model]:
+    """The models of a run by the name the checks and the provenance give each: its role, or a donor's label."""
+    return {**dict(zip(ROLES, (target, anchor), strict=True)), **donors}
 
 
 def _check_output_directory(directory: Path) -> None:
@@ -515,7 +516,7 @@ def _check_output_directory(directory: Path) -> None:
 
 def plan_outputs(config: Config, target: Model, anchor: Model, donors: dict[str, Model]) -> list[Output]:
     """Every output of the config, with its tensor plan, after every data-free refusal about outputs and tensors."""
-    _check_output_root(config.output_root, {"target": target, "anchor": anchor, **donors})
+    _check_output_root(config.output_root, _models_by_role(target, anchor, donors))
     _check_extra_patterns(config, target, anchor, donors)
     plans = {label: plan_tensors(target, donor, anchor, config) for label, donor in donors.items()}
     outputs: list[Output] = []
@@ -621,20 +622,19 @@ def _relative(delta_sq: float, target_sq: float) -> float | None:
 
 
 def verify_output_shard(path: Path, expected: dict[str, TensorMeta]) -> None:
-    """Refuse a written shard whose header names, dtypes or shapes differ from the target's, or whose size is off."""
-    header, _ = read_header(path)
-    held = {k: v for k, v in header.items() if k != METADATA_KEY}
+    """Refuse a written shard whose header names, dtypes or shapes differ from the target's.
+
+    The shard's size against its header is checked by ``save_shard_atomically`` before the shard is published.
+    """
+    held = shard_tensors(path.parent, path.name)
     if set(held) != set(expected):
         raise TransplantError(f"{path}: holds {sorted(held)} where the target shard holds {sorted(expected)}")
     for name, meta in expected.items():
-        if held[name]["dtype"] != meta.dtype or tuple(held[name]["shape"]) != meta.shape:
+        if held[name].dtype != meta.dtype or held[name].shape != meta.shape:
             raise TransplantError(
-                f"{path}: {name} written as {held[name]['dtype']} {held[name]['shape']}, the target has "
+                f"{path}: {name} written as {held[name].dtype} {list(held[name].shape)}, the target has "
                 f"{meta.dtype} {list(meta.shape)}"
             )
-    size, stated = path.stat().st_size, safetensors_expected_size(path)
-    if size != stated:
-        raise TransplantError(f"{path}: {size:,} bytes on disk, its header declares {stated:,}")
 
 
 def process_shard(task: ShardTask) -> ShardResult:
@@ -914,7 +914,7 @@ def main(argv: list[str]) -> int:
         raise TransplantError(f"target: {config.target} has no config.json")
     anchor = index_model(config.anchor)
     donors = {label: index_model(path) for label, path in config.donors.items()}
-    check_provenance(config, {"target": target, "anchor": anchor, **donors})
+    check_provenance(config, _models_by_role(target, anchor, donors))
     outputs = plan_outputs(config, target, anchor, donors)
     estimate, available = memory_estimate_bytes(target, config.workers), available_memory_bytes()
     print(

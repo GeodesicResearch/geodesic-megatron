@@ -7,13 +7,36 @@ generator for its own module; the chain's own use of it (one pass per link) stay
 from __future__ import annotations
 
 import pytest
-from megatron.core.datasets.blended_megatron_dataset_builder import _get_size_per_split_per_dataset
-from megatron.core.datasets.utils import get_blend_from_list, normalize
+from megatron.core.datasets.utils import get_blend_from_list
 
+from tests.unit_tests.campaign_config import assert_iterations_are_the_minimal_cover, megatron_targets
 from tests.unit_tests.corpora_fixtures import load_campaign_module
 
 
 blend_samples = load_campaign_module("blend_samples")
+
+
+@pytest.mark.parametrize("share", [0.5, 0.25])
+@pytest.mark.parametrize("tokens", [3_000_000_001, 400_000_001, 32_769, 12_345_678_901])
+def test_a_pass_is_the_minimal_cover_of_the_corpus_at_its_share_of_each_batch(tokens, share):
+    """The pass is the fewest iterations whose corpus shares hold the corpus once."""
+    lengths = blend_samples.pass_lengths(tokens, 32768, 256, share)
+    assert lengths.samples_per_pass == (tokens - 1) // 32768
+    assert_iterations_are_the_minimal_cover(
+        lengths.iterations_per_pass, int(share * 256), lengths.samples_per_pass, f"{tokens} tokens at {share}"
+    )
+
+
+def test_a_corpus_smaller_than_one_sample_is_refused():
+    with pytest.raises(ValueError, match="holds no"):
+        blend_samples.pass_lengths(32768, 32768, 256, 0.5)
+
+
+@pytest.mark.parametrize("share", [0, 1, 1.5, -0.5])
+def test_a_corpus_share_outside_the_open_unit_interval_is_refused(share):
+    """At 0 the corpus is never read; at 1 the other corpora's weights are all zero."""
+    with pytest.raises(ValueError, match="corpus_share"):
+        blend_samples.pass_lengths(3_000_000_001, 32768, 256, share)
 
 
 @pytest.mark.parametrize(
@@ -38,12 +61,6 @@ def test_apportion_refuses_a_part_that_rounds_to_zero():
 LINK_SIZE = 174 * 256
 
 
-def _megatron_targets(counts: list[int]) -> list[int]:
-    """Megatron's own per-corpus targets for a blend weighted in these whole samples."""
-    (targets,) = zip(*_get_size_per_split_per_dataset(normalize([float(c) for c in counts]), [sum(counts)]))
-    return list(targets)
-
-
 # Counts at LINK_SIZE that Megatron rounds up (7 of them) and that it builds exactly (7 others).
 OVERSHOOTING = [c for c in range(1, 2000) if blend_samples.megatron_target(c, LINK_SIZE) != c][:7]
 EXACT = [c for c in range(1, 2000) if blend_samples.megatron_target(c, LINK_SIZE) == c][:7]
@@ -51,7 +68,9 @@ EXACT = [c for c in range(1, 2000) if blend_samples.megatron_target(c, LINK_SIZE
 
 @pytest.mark.parametrize("count", OVERSHOOTING + EXACT)
 def test_megatron_target_is_the_count_megatrons_own_sizing_builds(count):
-    assert blend_samples.megatron_target(count, LINK_SIZE) == _megatron_targets([count, LINK_SIZE - count])[0]
+    assert (
+        blend_samples.megatron_target(count, LINK_SIZE) == megatron_targets([count, LINK_SIZE - count], LINK_SIZE)[0]
+    )
 
 
 def test_both_kinds_of_count_occur_at_a_real_link_size():
@@ -63,7 +82,7 @@ def test_settling_makes_every_count_exact_and_moves_none_by_more_than_one():
     counts.append(LINK_SIZE - sum(counts))
     settled = blend_samples.settle_on_megatron_targets(counts, LINK_SIZE)
     assert sum(settled) == LINK_SIZE
-    assert _megatron_targets(settled) == settled
+    assert megatron_targets(settled, LINK_SIZE) == settled
     assert all(abs(a - b) <= 1 for a, b in zip(settled, counts))
 
 
@@ -80,4 +99,4 @@ def test_megatron_reads_a_settled_blend_as_exactly_its_sample_counts():
     blend = [item for count in counts for item in (str(count), f"/p/corpus{count}")]
     prefixes, weights = get_blend_from_list(blend)
     assert prefixes == [f"/p/corpus{count}" for count in counts]
-    assert _megatron_targets([int(w) for w in weights]) == counts
+    assert megatron_targets(weights, LINK_SIZE) == counts

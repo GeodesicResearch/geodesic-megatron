@@ -5,7 +5,7 @@
 import re
 
 import pytest
-from scripts.token_ids import require_token_id, require_token_id_list
+from scripts.token_ids import read_token_id_file, require_token_id, require_token_id_list
 
 
 class SpecError(Exception):
@@ -51,6 +51,29 @@ def test_an_empty_list_is_a_token_id_list_only_where_the_caller_allows_one(allow
 def test_a_malformed_list_is_refused_naming_the_entry(value, message):
     with pytest.raises(ValueError, match=re.escape(message)):
         require_token_id_list(value, "ids", allow_empty=True)
+
+
+def test_the_id_file_holds_one_integer_per_line_and_blank_lines_are_ignored(tmp_path):
+    path = tmp_path / "ids.txt"
+    path.write_text("84006\n\n84357\n  \n84006\n")
+    assert read_token_id_file(path) == frozenset({84006, 84357})
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("\n  \n", "ids.txt: no token ids"),
+        ("", "ids.txt: no token ids"),
+        ("84006, 84357\n", r"ids.txt:1 must be a token id \(an integer >= 0\), not '84006, 84357'"),
+        ("5\n-3\n", r"ids.txt:2 must be a token id \(an integer >= 0\), not -3"),
+    ],
+    ids=["blank lines only", "empty", "two ids on a line", "a negative id"],
+)
+def test_an_id_file_with_no_id_or_a_line_that_is_not_one_is_refused(tmp_path, text, message):
+    path = tmp_path / "ids.txt"
+    path.write_text(text)
+    with pytest.raises(ValueError, match=message):
+        read_token_id_file(path)
 
 
 def test_each_check_raises_the_callers_error_type():

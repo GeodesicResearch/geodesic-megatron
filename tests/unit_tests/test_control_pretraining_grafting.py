@@ -21,14 +21,12 @@ from __future__ import annotations
 
 import importlib
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 import pytest
-from megatron.core.datasets.blended_megatron_dataset_builder import _get_size_per_split_per_dataset
-from megatron.core.datasets.utils import get_blend_from_list, normalize
+from megatron.core.datasets.utils import get_blend_from_list
 from scripts.training.config_compose import load_composed_yaml
 
 from megatron.bridge.recipes.nemotronh.nemotron_3_nano import (
@@ -37,8 +35,10 @@ from megatron.bridge.recipes.nemotronh.nemotron_3_nano import (
 )
 from tests.unit_tests.campaign_config import (
     IDENTITY,
+    assert_hold_and_pin_move_together,
     assert_iterations_are_the_minimal_cover,
     assert_only_these_fields_differ,
+    megatron_targets,
     merge_onto_recipe,
 )
 from tests.unit_tests.corpora_fixtures import corpora_table, importable, load_campaign_module
@@ -230,8 +230,7 @@ def test_megatron_builds_each_blend_to_exactly_the_samples_the_run_reads(name, m
         [item for count, prefix in blend_counts(ARMS[name].path) for item in (str(count), prefix)]
     )
     assert len(prefixes) == len(counts)
-    (targets,) = zip(*_get_size_per_split_per_dataset(normalize(weights), [run_samples]))
-    assert list(targets) == counts
+    assert megatron_targets(weights, run_samples) == counts
 
 
 @pytest.mark.parametrize("name", sorted(arm for arm in ARMS if arm.endswith("-control")))
@@ -253,7 +252,7 @@ PINNED_ROWS = [(CORPORA_TABLE, row.subset) for row in corpora_table.read_corpora
 def test_each_corpus_is_pinned_and_tokenized_for_nano_base(table, subset):
     (row,) = corpora_table.read_corpora_table(table, subsets=[subset])
     scalars = corpora_table.prepare_config_scalars(row.config)
-    assert re.fullmatch(r"[0-9a-f]{40}", scalars["revision"]), f"{subset}: the dataset revision is not pinned"
+    assert_hold_and_pin_move_together(scalars["revision"], [row], subset)
     assert scalars["tokenizer"] == "geodesic-research/nemotron-base-tokenizer", "Nano Base reads EOD id 2"
 
 

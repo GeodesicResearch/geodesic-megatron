@@ -25,6 +25,6 @@ def checked_weight_map(hf_dir: Path) -> dict[str, str]:
         tensors, _ = index_directory(hf_dir)
     except ShardError as error:
         raise ExportError(str(error)) from error
-    except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (FileNotFoundError, ValueError, KeyError, TypeError) as error:
         raise ExportError(f"{hf_dir}: unreadable export: {error!r}") from error
     return {name: tensor.shard for name, tensor in tensors.items()}

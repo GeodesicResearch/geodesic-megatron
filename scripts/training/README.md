@@ -136,8 +136,8 @@ submission wrapper's own). The scripts refuse one, so each job's posture comes f
   the config tests all read `--config-file` YAMLs through it. It needs only PyYAML, so host-side
   tools can import it. `deep_merge(base, overlay)` is that merge on its own,
   `parse_yaml_mapping(text, source)` reads one document with the same scalar rules,
-  `load_composed(path, read)` composes with the caller's reader, and `composition_chain(path)` lists
-  the files a composition reads.
+  `load_composed(path, read)` composes with the caller's reader, `composition_chain(path)` lists
+  the files a composition reads, and `composition_sha256(path)` digests them.
 
 ## Quick Start
 

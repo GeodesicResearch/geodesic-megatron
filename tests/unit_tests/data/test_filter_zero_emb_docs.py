@@ -20,7 +20,7 @@ def run_filter(*args: str) -> subprocess.CompletedProcess:
 
 
 def test_the_script_starts_without_numpy_because_its_id_reader_is_a_small_shared_module():
-    """The reader lives in scripts/data/token_id_file.py, not in the scan tool, which needs numpy and Megatron."""
+    """The reader lives in scripts/token_ids.py, not in the scan tool, which needs numpy and Megatron."""
     code = (
         "import runpy, sys; sys.modules['numpy'] = None; "
         f"sys.argv = [{str(SCRIPT)!r}, '--help']; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')"

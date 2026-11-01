@@ -93,7 +93,7 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
-from scripts.data.token_id_file import read_token_ids  # noqa: E402
+from scripts.token_ids import read_token_id_file  # noqa: E402
 
 
 def parse_args():
@@ -142,7 +142,7 @@ def main():
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    zero_ids = read_token_ids(Path(args.zero_ids_file))
+    zero_ids = read_token_id_file(Path(args.zero_ids_file))
     print(f"zero-emb id set size: {len(zero_ids)}")
 
     n_in = 0

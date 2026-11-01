@@ -12,10 +12,11 @@ to its document through Megatron's own index reader, so the report names the doc
         --token-ids /projects/a5k/public/data/nano_base_zero_emb_ids.json --report-out <report.json> --workers 32
 
 The id file holds one integer per line (``extract_base_zero_emb_ids.py`` writes it). The report records the
-config and its sha256, the ids, the code revision, and per corpus the tokens scanned, the hits per id and every
-document that holds one. Exit status 0 means that no corpus holds any of the ids, 1 that one does, and 2 that the scan
-itself failed (its traceback is printed and no report is written), so a wrapper can tell a contaminated corpus from a
-crashed scan. Run it inside the container (``pipeline_env_exec.sh``): the index reader is Megatron's.
+config and its sha256 (over the config and every config of its ``base_config`` chain), the ids, the code revision, and
+per corpus the tokens scanned, the hits per id and every document that holds one. Exit status 0 means that no corpus
+holds any of the ids, 1 that one does, and 2 that the scan itself failed (its traceback is printed and no report is
+written), so a wrapper can tell a contaminated corpus from a crashed scan. Run it inside the container
+(``pipeline_env_exec.sh``): the index reader is Megatron's.
 """
 
 from __future__ import annotations
@@ -37,11 +38,10 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
 
-from scripts.data.file_digest import file_sha256  # noqa: E402
-from scripts.data.token_id_file import read_token_ids  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
 from scripts.telemetry.gate_outcome import FAIL, NOT_EVALUATED, PASS, exit_status  # noqa: E402
-from scripts.training.config_compose import load_composed_yaml  # noqa: E402
+from scripts.token_ids import read_token_id_file  # noqa: E402
+from scripts.training.config_compose import composition_sha256, load_composed_yaml  # noqa: E402
 
 
 # Tokens read per task: 512 MiB of int32, so a worker holds about 1 GiB with its mask.
@@ -124,13 +124,13 @@ def scan_report(config: Path, token_ids_file: Path, workers: int) -> dict:
 
     Starts ``workers`` spawned processes for the scan, and reads the checkout's git metadata for the code revision.
     """
-    token_ids = read_token_ids(token_ids_file)
+    token_ids = read_token_id_file(token_ids_file)
     # Spawned, not forked: the parent has imported torch, whose threads a fork would copy mid-state.
     with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as executor:
         scans = [scan_corpus(prefix, token_ids, CHUNK_TOKENS, executor) for prefix in blend_prefixes(config)]
     return {
         "config": str(config),
-        "config_sha256": file_sha256(config),
+        "config_sha256": composition_sha256(config),
         "token_ids_file": str(token_ids_file),
         "token_ids": sorted(token_ids),
         "code_revision": code_revision(_REPO_ROOT),

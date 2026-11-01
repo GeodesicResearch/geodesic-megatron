@@ -25,7 +25,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +36,7 @@ import torch
 import yaml
 from scripts.checkpoint import safetensors_shards as shards
 from scripts.checkpoint import task_vector_transplant as tool
+from scripts.checkpoint.compare_safetensors import difference
 from scripts.checkpoint.safetensors_shards import INDEX_FILE
 from scripts.mapping_keys import require_types
 from scripts.training.config_compose import load_composed_yaml
@@ -68,14 +68,14 @@ def _formula(target, donor, anchor, alpha):
 
 
 def _same_bytes(a, b):
-    return (
-        a.dtype == b.dtype
-        and a.shape == b.shape
-        and torch.equal(
-            a.view(torch.int16 if a.dtype == torch.bfloat16 else torch.int32),
-            b.view(torch.int16 if b.dtype == torch.bfloat16 else torch.int32),
-        )
-    )
+    return difference(a, b) is None
+
+
+def _refused(tmp_path, match, mutate=None, *, alphas=(1.0,)):
+    """Run the tool on three fresh models with ``mutate`` applied to its config, and expect the refusal ``match``."""
+    config = write_config(tmp_path, three_models(tmp_path), alphas=list(alphas), mutate=mutate)
+    with pytest.raises(tool.TransplantError, match=match):
+        _run(config)
 
 
 def _same_tensors(a, b):
@@ -458,16 +458,12 @@ def test_n_donors_times_m_alphas_give_n_by_m_outputs_named_by_the_template(tmp_p
 
 
 def test_duplicate_alphas_are_refused(tmp_path):
-    models = three_models(tmp_path)
-    with pytest.raises(tool.TransplantError, match=r"alphas: duplicate values in \[1.0, 1.0\]"):
-        _run(write_config(tmp_path, models, alphas=[1.0, 1.0]))
+    _refused(tmp_path, r"alphas: duplicate values in \[1.0, 1.0\]", alphas=[1.0, 1.0])
 
 
 @pytest.mark.parametrize("alphas", [[], [float("nan")], [True]])
 def test_empty_non_finite_or_non_numeric_alphas_are_refused(tmp_path, alphas):
-    models = three_models(tmp_path)
-    with pytest.raises(tool.TransplantError, match="alphas"):
-        _run(write_config(tmp_path, models, alphas=alphas))
+    _refused(tmp_path, "alphas", alphas=alphas)
 
 
 def test_a_donor_label_used_twice_is_refused(tmp_path):
@@ -488,6 +484,9 @@ def test_a_donor_label_used_twice_is_refused(tmp_path):
         ({"label": "my donor", "path": "/x"}, r"donors\[0\].label: 'my donor' may only hold letters"),
         ({"label": "../up", "path": "/x"}, r"donors\[0\].label: '../up' may only hold letters"),
         ({"label": 7, "path": "/x"}, r"donors\[0\].label: expected str, got int"),
+        # The checks of the plan are keyed by role, so a donor of that label would replace the model.
+        ({"label": "target", "path": "/x"}, r"donors\[0\].label: 'target' names a model role"),
+        ({"label": "anchor", "path": "/x"}, r"donors\[0\].label: 'anchor' names a model role"),
         ({"label": "donor"}, r"donors\[0\]: expected exactly the keys .*; unknown keys \[\], missing keys \['path'\]"),
         (
             {"label": "donor", "path": "/x", "alpha": 1.0},
@@ -495,78 +494,60 @@ def test_a_donor_label_used_twice_is_refused(tmp_path):
         ),
         ("donor", r"donors\[0\]: expected a mapping, got str"),
     ],
-    ids=["space", "path separator", "not a string", "no path", "extra key", "not a mapping"],
+    ids=[
+        "space",
+        "path separator",
+        "not a string",
+        "target label",
+        "anchor label",
+        "no path",
+        "extra key",
+        "not a mapping",
+    ],
 )
 def test_a_donor_entry_that_is_not_a_label_and_a_path_is_refused(tmp_path, entry, message):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(donors=[entry]))
-    with pytest.raises(tool.TransplantError, match=message):
-        _run(config)
+    _refused(tmp_path, message, lambda c: c.update(donors=[entry]))
 
 
 def test_no_donor_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(donors=[]))
-    with pytest.raises(tool.TransplantError, match="donors: must hold at least one entry"):
-        _run(config)
+    _refused(tmp_path, "donors: must hold at least one entry", lambda c: c.update(donors=[]))
 
 
 def test_a_relative_output_root_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(output_root="out"))
-    with pytest.raises(tool.TransplantError, match="output_root must be an absolute path, not 'out'"):
-        _run(config)
+    _refused(tmp_path, "output_root must be an absolute path, not 'out'", lambda c: c.update(output_root="out"))
     assert not (tmp_path / "out").exists()
 
 
 @pytest.mark.parametrize("key", ["workers", "torch_threads_per_worker"])
 @pytest.mark.parametrize("value", [0, -1])
 def test_fewer_than_one_worker_or_thread_is_refused(tmp_path, key, value):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c["compute"].update({key: value}))
-    with pytest.raises(tool.TransplantError, match=f"compute.{key} must be an integer >= 1, not {value}"):
-        _run(config)
+    _refused(
+        tmp_path,
+        f"compute.{key} must be an integer >= 1, not {value}",
+        lambda c: c["compute"].update({key: value}),
+    )
 
 
 @pytest.mark.parametrize("bound", [0, -0.5, float("inf")])
 def test_a_delta_bound_that_is_not_positive_and_finite_is_refused(tmp_path, bound):
-    models = three_models(tmp_path)
-    config = write_config(
-        tmp_path, models, alphas=[1.0], mutate=lambda c: c["tensors"].update(max_relative_delta=bound)
+    _refused(
+        tmp_path,
+        "tensors.max_relative_delta must be (a finite number|> 0)",
+        lambda c: c["tensors"].update(max_relative_delta=bound),
     )
-    with pytest.raises(tool.TransplantError, match="tensors.max_relative_delta must be (a finite number|> 0)"):
-        _run(config)
 
 
 def test_colliding_output_names_are_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[0.5, 1.0], mutate=lambda c: c.update(output_name="{donor}"))
-    with pytest.raises(tool.TransplantError, match="gives 'donor' for both"):
-        _run(config)
+    _refused(tmp_path, "gives 'donor' for both", lambda c: c.update(output_name="{donor}"), alphas=[0.5, 1.0])
 
 
-@pytest.mark.parametrize("label", ["target", "anchor"])
-def test_a_donor_labelled_with_a_model_role_is_refused(tmp_path, label):
-    """The target and anchor checks of the plan are keyed by role, so a donor of that label would replace the model."""
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c["donors"][0].update(label=label))
-    with pytest.raises(tool.TransplantError, match=re.escape(f"donors[0].label: '{label}' names a model role")):
-        _run(config)
-
-
-@pytest.mark.parametrize("template", ["{donor.x}", "{donor[a]}", "{alpha[0]}"])
+@pytest.mark.parametrize("template", ["{donor.x}", "{donor[a]}", "{alpha[0]}", "{donor}_{epoch}"])
 def test_an_output_name_template_that_cannot_be_formatted_is_a_refusal_not_a_traceback(tmp_path, template):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(output_name=template))
-    with pytest.raises(tool.TransplantError, match="output_name: .* may only use"):
-        _run(config)
-
-
-def test_an_output_name_with_an_unknown_placeholder_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(output_name="{donor}_{epoch}"))
-    with pytest.raises(tool.TransplantError, match=r"output_name: .* may only use \{donor\} and \{alpha\}"):
-        _run(config)
+    _refused(
+        tmp_path,
+        r"output_name: .* may only use \{donor\} and \{alpha\}",
+        lambda c: c.update(output_name=template),
+    )
 
 
 # --- report -----------------------------------------------------------------------------------------------------
@@ -639,61 +620,46 @@ def test_a_provenance_revision_disagreeing_with_the_path_is_refused(tmp_path):
 
 
 def test_a_provenance_repo_for_a_model_outside_the_hub_cache_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(
-        tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(provenance={"anchor": {"repo": "some/thing"}})
+    _refused(
+        tmp_path,
+        "provenance.anchor.repo: 'some/thing' cannot be confirmed",
+        lambda c: c.update(provenance={"anchor": {"repo": "some/thing"}}),
     )
-    with pytest.raises(tool.TransplantError, match="provenance.anchor.repo: 'some/thing' cannot be confirmed"):
-        _run(config)
 
 
 # --- config -----------------------------------------------------------------------------------------------------
 
 
 def test_an_unknown_config_key_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(epochs=5))
-    with pytest.raises(
-        tool.TransplantError,
-        match=r"config: expected exactly the keys .*; unknown keys \['epochs'\], missing keys \[\]",
-    ):
-        _run(config)
+    _refused(
+        tmp_path,
+        r"config: expected exactly the keys .*; unknown keys \['epochs'\], missing keys \[\]",
+        lambda c: c.update(epochs=5),
+    )
 
 
 def test_a_missing_config_key_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c["tensors"].pop("unbounded_delta"))
-    with pytest.raises(
-        tool.TransplantError,
-        match=r"config.tensors: expected exactly the keys .*; unknown keys \[\], missing keys \['unbounded_delta'\]",
-    ):
-        _run(config)
+    _refused(
+        tmp_path,
+        r"config.tensors: expected exactly the keys .*; unknown keys \[\], missing keys \['unbounded_delta'\]",
+        lambda c: c["tensors"].pop("unbounded_delta"),
+    )
 
 
 def test_a_mistyped_config_key_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c["compute"].update(workers="8"))
-    with pytest.raises(tool.TransplantError, match="config.compute.workers: expected .*int.*, got str"):
-        _run(config)
+    _refused(tmp_path, "config.compute.workers: expected .*int.*, got str", lambda c: c["compute"].update(workers="8"))
 
 
 def test_a_relative_path_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(target="target"))
-    with pytest.raises(tool.TransplantError, match="target must be an absolute path, not 'target'"):
-        _run(config)
+    _refused(tmp_path, "target must be an absolute path, not 'target'", lambda c: c.update(target="target"))
 
 
 def test_a_hub_id_in_place_of_a_directory_is_refused(tmp_path):
-    models = three_models(tmp_path)
-    config = write_config(
+    _refused(
         tmp_path,
-        models,
-        alphas=[1.0],
-        mutate=lambda c: c.update(anchor="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16"),
+        "a Hub id is resolved outside the tool",
+        lambda c: c.update(anchor="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16"),
     )
-    with pytest.raises(tool.TransplantError, match="a Hub id is resolved outside the tool"):
-        _run(config)
 
 
 def test_a_model_directory_without_an_index_is_refused(tmp_path):
@@ -715,10 +681,7 @@ def test_a_target_without_config_json_is_refused(tmp_path):
 
 @pytest.mark.parametrize("policy", [{"compute": "bfloat16"}, {"store": "float32"}])
 def test_a_dtype_policy_other_than_fp32_target_is_refused(tmp_path, policy):
-    models = three_models(tmp_path)
-    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c["dtype"].update(policy))
-    with pytest.raises(tool.TransplantError, match="dtype: compute must be 'float32' and store 'target'"):
-        _run(config)
+    _refused(tmp_path, "dtype: compute must be 'float32' and store 'target'", lambda c: c["dtype"].update(policy))
 
 
 def test_the_shipped_settings_name_the_nano_pair_and_leave_the_donors_to_each_transplant():

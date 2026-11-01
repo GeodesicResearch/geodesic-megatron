@@ -22,6 +22,7 @@ on the config the performance overlays actually inherit, not on a toy.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from omegaconf import OmegaConf
 from scripts.training.config_compose import (
     BASE_CONFIG_KEY,
     composition_chain,
+    composition_sha256,
     deep_merge,
     load_composed,
     load_composed_yaml,
@@ -164,6 +166,17 @@ class TestChains:
         top = write(tmp_path / "top.yaml", f"{BASE_CONFIG_KEY}: mid.yaml\n")
         assert composition_chain(top) == [top.resolve(), mid.resolve(), BASELINE.resolve()]
         assert composition_chain(BASELINE) == [BASELINE.resolve()]
+
+    def test_the_composition_digest_is_the_sha256_of_the_chains_bytes_and_moves_with_any_file_of_it(self, tmp_path):
+        """The export check names its result files by this digest, so its definition (the overlay's bytes, then each
+        base's) is fixed."""
+        base = write(tmp_path / "base.yaml", "a: 1\n")
+        top = write(tmp_path / "top.yaml", f"{BASE_CONFIG_KEY}: base.yaml\nb: 2\n")
+        assert composition_sha256(base) == hashlib.sha256(base.read_bytes()).hexdigest()
+        digest = composition_sha256(top)
+        assert digest == hashlib.sha256(top.read_bytes() + base.read_bytes()).hexdigest()
+        base.write_text("a: 3\n")
+        assert composition_sha256(top) != digest
 
     def test_a_chain_read_by_another_reader_composes_what_that_reader_reads(self, tmp_path):
         # yaml.safe_load (YAML 1.1) reads an exponent without a decimal point as a string; the config reader, a float.

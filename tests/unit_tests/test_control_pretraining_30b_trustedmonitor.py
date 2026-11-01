@@ -32,14 +32,13 @@ from pathlib import Path
 
 import pytest
 import yaml
-from megatron.core.datasets.blended_megatron_dataset_builder import _get_size_per_split_per_dataset
-from megatron.core.datasets.utils import get_blend_from_list, normalize
+from megatron.core.datasets.utils import get_blend_from_list
 
 from megatron.bridge.recipes.nemotronh.nemotron_3_nano import nemotron_3_nano_pretrain_config
 from tests.unit_tests.campaign_config import (
     assert_hold_and_pin_move_together,
-    assert_iterations_are_the_minimal_cover,
     assert_only_these_fields_differ,
+    megatron_targets,
     merge_onto_recipe,
 )
 from tests.unit_tests.corpora_fixtures import importable
@@ -307,29 +306,6 @@ def test_each_reintroduction_card_says_its_checkpoints_are_neither_annealed_nor_
 # --- the length arithmetic ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("share", [0.5, 0.25])
-@pytest.mark.parametrize("tokens", [3_000_000_001, 400_000_001, 32_769, 12_345_678_901])
-def test_an_epoch_is_the_minimal_cover_of_the_union_at_its_share_of_each_batch(tokens, share):
-    """E is the fewest iterations whose union shares hold the union once."""
-    lengths = chain_gen.pass_lengths(tokens, 32768, 256, share)
-    assert lengths.samples_per_pass == (tokens - 1) // 32768
-    assert_iterations_are_the_minimal_cover(
-        lengths.iterations_per_pass, int(share * 256), lengths.samples_per_pass, f"{tokens} tokens at {share}"
-    )
-
-
-def test_a_union_smaller_than_one_sample_is_refused():
-    with pytest.raises(ValueError, match="holds no"):
-        chain_gen.pass_lengths(32768, 32768, 256, 0.5)
-
-
-@pytest.mark.parametrize("share", [0, 1, 1.5, -0.5])
-def test_a_union_share_outside_the_open_unit_interval_is_refused(share):
-    """At 0 the union is never read; at 1 the replay's weights are all zero."""
-    with pytest.raises(ValueError, match="corpus_share"):
-        chain_gen.pass_lengths(3_000_000_001, 32768, 256, share)
-
-
 def test_a_chain_spec_with_a_share_out_of_range_is_refused_under_the_keys_it_states():
     """The shared arithmetic names its arguments; the generator says which keys of the spec they are."""
     chain = copy.deepcopy(CHAIN)
@@ -531,8 +507,8 @@ def test_megatron_builds_every_link_blend_to_exactly_the_samples_the_link_reads(
     counts = [int(count) for count in blend[0::2]]
     prefixes, weights = get_blend_from_list([str(item) for item in blend])
     assert prefixes == blend[1::2]
-    (targets,) = zip(*_get_size_per_split_per_dataset(normalize(weights), [_link_samples(arm)]))
-    assert list(targets) == counts
+    targets = megatron_targets(weights, _link_samples(arm))
+    assert targets == counts
     assert sum(targets) == _link_samples(arm)
 
 
