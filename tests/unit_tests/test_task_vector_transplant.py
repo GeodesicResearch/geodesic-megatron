@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -544,6 +545,23 @@ def test_colliding_output_names_are_refused(tmp_path):
         _run(config)
 
 
+@pytest.mark.parametrize("label", ["target", "anchor"])
+def test_a_donor_labelled_with_a_model_role_is_refused(tmp_path, label):
+    """The target and anchor checks of the plan are keyed by role, so a donor of that label would replace the model."""
+    models = three_models(tmp_path)
+    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c["donors"][0].update(label=label))
+    with pytest.raises(tool.TransplantError, match=re.escape(f"donors[0].label: '{label}' names a model role")):
+        _run(config)
+
+
+@pytest.mark.parametrize("template", ["{donor.x}", "{donor[a]}", "{alpha[0]}"])
+def test_an_output_name_template_that_cannot_be_formatted_is_a_refusal_not_a_traceback(tmp_path, template):
+    models = three_models(tmp_path)
+    config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(output_name=template))
+    with pytest.raises(tool.TransplantError, match="output_name: .* may only use"):
+        _run(config)
+
+
 def test_an_output_name_with_an_unknown_placeholder_is_refused(tmp_path):
     models = three_models(tmp_path)
     config = write_config(tmp_path, models, alphas=[1.0], mutate=lambda c: c.update(output_name="{donor}_{epoch}"))
@@ -761,10 +779,41 @@ def test_a_memory_estimate_above_available_is_refused(tmp_path, monkeypatch):
     models = three_models(tmp_path)
     monkeypatch.setattr(tool, "available_memory_bytes", lambda: 1)
     with pytest.raises(
-        tool.TransplantError, match=r"compute.workers 1 needs an estimated .* GiB, MemAvailable is 0.0 GiB"
+        tool.TransplantError, match=r"compute.workers 1 needs an estimated .* GiB, the host has 0.0 GiB available"
     ):
         _run(write_config(tmp_path, models, alphas=[1.0]))
     assert not (tmp_path / "out").exists()
+
+
+def _fake_host(tmp_path, monkeypatch, available_gib, nodes):
+    """A ``/proc/meminfo`` and a ``/sys/devices/system/node`` tree under ``tmp_path`` for ``available_memory_bytes``.
+
+    Fixture files stand in for the host's own, because a CI host lacks the CPU-less NUMA nodes (the GPUs' memory) of a
+    GH200 node, so the paths the tool reads are pointed at them. ``nodes`` maps a node's name to (its CPU list, free GiB).
+    """
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: 1 kB\nMemAvailable: {available_gib * 2**20} kB\n")
+    node_dir = tmp_path / "node"
+    for name, (cpus, free_gib) in nodes.items():
+        (node_dir / name).mkdir(parents=True)
+        (node_dir / name / "cpulist").write_text(cpus + "\n")
+        (node_dir / name / "meminfo").write_text(f"Node 0 MemTotal: 1 kB\nNode 0 MemFree: {free_gib * 2**20} kB\n")
+    monkeypatch.setattr(tool, "MEMINFO_PATH", str(meminfo))
+    monkeypatch.setattr(tool, "NUMA_NODES_DIR", str(node_dir))
+
+
+def test_the_available_memory_leaves_out_the_free_memory_of_nodes_without_a_cpu(tmp_path, monkeypatch):
+    """On a GH200 node ``MemAvailable`` counts the four GPUs' free memory, which a worker cannot hold host data in."""
+    _fake_host(tmp_path, monkeypatch, 700, {"node0": ("0-71", 100), "node1": ("72-143", 90), "node4": ("", 380)})
+    assert tool.available_memory_bytes() == (700 - 380) * 2**30
+
+
+def test_the_available_memory_of_a_host_without_cpu_less_nodes_is_mem_available(tmp_path, monkeypatch):
+    _fake_host(tmp_path, monkeypatch, 700, {"node0": ("0-71", 100)})
+    assert tool.available_memory_bytes() == 700 * 2**30
+    _fake_host(tmp_path / "no_nodes", monkeypatch, 64, {})
+    assert tool.available_memory_bytes() == 64 * 2**30
 
 
 def test_the_memory_estimate_scales_with_the_workers():

@@ -72,6 +72,17 @@ class TensorMeta:
         return math.prod(self.shape)
 
 
+def _json_object(raw: str | bytes, path: Path, what: str) -> dict[str, Any]:
+    """``raw`` parsed as a JSON object; ``ShardError`` names ``path`` and ``what`` it is when it is not one."""
+    try:
+        value = json.loads(raw)
+    except ValueError as error:
+        raise ShardError(f"{path}: {what} is not JSON: {error}") from error
+    if not isinstance(value, dict):
+        raise ShardError(f"{path}: {what} is a JSON {type(value).__name__}, not an object")
+    return value
+
+
 def read_header(path: Path) -> tuple[dict[str, Any], int]:
     """The JSON header of the safetensors file at ``path`` and the byte offset at which its payload starts.
 
@@ -95,13 +106,7 @@ def read_header(path: Path) -> tuple[dict[str, Any], int]:
                 f"{path}: header length {header_len:,} exceeds the file, which holds {after_prefix:,} bytes after it"
             )
         raw = f.read(header_len)
-    try:
-        header = json.loads(raw)
-    except ValueError as error:
-        raise ShardError(f"{path}: the safetensors header is not JSON: {error}") from error
-    if not isinstance(header, dict):
-        raise ShardError(f"{path}: the safetensors header is a JSON {type(header).__name__}, not an object")
-    return header, 8 + header_len
+    return _json_object(raw, path, "the safetensors header"), 8 + header_len
 
 
 def safetensors_expected_size(path: Path) -> int:
@@ -163,14 +168,14 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     """Every tensor the directory's index maps, read from the shards' own headers, and the index's metadata.
 
     Refuses (``ShardError``) a directory without an index (a model saved as one ``model.safetensors`` included), an
-    index that maps no tensor, a shard named by anything but its file name, a ``.safetensors`` file holding tensors
-    that the index does not name, a shard the index names that is missing, and a shard holding other tensors than
-    the index maps to it. The returned mapping is keyed by tensor name.
+    index that is not a JSON object or maps no tensor, a shard named by anything but its file name, a
+    ``.safetensors`` file holding tensors that the index does not name, a shard the index names that is missing, and
+    a shard holding other tensors than the index maps to it. The returned mapping is keyed by tensor name.
     """
     index_path = hf_dir / INDEX_FILE
     if not index_path.is_file():
         raise ShardError(f"{hf_dir}: no {INDEX_FILE}; only a sharded safetensors model with an index is accepted")
-    index = json.loads(index_path.read_text())
+    index = _json_object(index_path.read_text(), index_path, "the index")
     weight_map = index.get("weight_map")
     if not isinstance(weight_map, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in weight_map.items()

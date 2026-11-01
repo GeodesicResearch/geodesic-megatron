@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPO_ROOT / "scripts" / "data" / "filter_zero_emb_docs.py"
@@ -107,4 +109,14 @@ def test_a_truncated_record_still_stops_the_filter_and_writes_nothing(tmp_path):
     result = run_filter(*args)
     assert result.returncode != 0
     assert "JSONDecodeError" in result.stderr
+    assert not output.exists() and not output.with_name(output.name + ".tmp").exists()
+
+
+@pytest.mark.parametrize("corpus", ["", "\n\n"], ids=["empty file", "only blank lines"])
+def test_an_input_without_a_record_is_refused_and_writes_nothing(tmp_path, corpus):
+    """Skipping blank lines makes a file with no record reachable; it must stop with a reason, not divide by zero."""
+    output, args = filter_args(tmp_path, corpus)
+    result = run_filter(*args)
+    assert result.returncode != 0
+    assert "holds no record" in result.stderr and "ZeroDivisionError" not in result.stderr
     assert not output.exists() and not output.with_name(output.name + ".tmp").exists()

@@ -330,6 +330,14 @@ def test_a_union_share_outside_the_open_unit_interval_is_refused(share):
         chain_gen.pass_lengths(3_000_000_001, 32768, 256, share)
 
 
+def test_a_chain_spec_with_a_share_out_of_range_is_refused_under_the_keys_it_states():
+    """The shared arithmetic names its arguments; the generator says which keys of the spec they are."""
+    chain = copy.deepcopy(CHAIN)
+    chain["union_share"] = 1.5
+    with pytest.raises(ValueError, match=r"family '.*': corpus_share must lie .*the chain spec's union_share"):
+        chain_gen.render_chain(chain, CHAIN_SPEC.relative_to(_REPO_ROOT))
+
+
 def test_the_chain_inherits_the_parent_sequence_length_only_when_stated_twice():
     with pytest.raises(ValueError, match="must be stated and equal"):
         chain_gen.parent_seq_length({"dataset": {}, "model": {"seq_length": 32768}})

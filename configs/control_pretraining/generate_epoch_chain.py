@@ -259,12 +259,16 @@ def render_chain(chain: dict, chain_label: Path) -> tuple[dict[Path, str], list[
         with open(REPO_ROOT / family["posture_config"]) as fh:
             posture = yaml.safe_load(fh)
         check_posture(family_name, parent, posture)
-        lengths = pass_lengths(
-            int(family["union_tokens_plus_eod"]),
-            parent_seq_length(parent),
-            chain["global_batch_size"],
-            chain["union_share"],
-        )
+        seq_length = parent_seq_length(parent)
+        try:
+            lengths = pass_lengths(
+                int(family["union_tokens_plus_eod"]), seq_length, chain["global_batch_size"], chain["union_share"]
+            )
+        except ValueError as error:
+            raise ValueError(
+                f"family {family_name!r}: {error} (the chain spec's union_share is the corpus_share, and the "
+                f"family's union_tokens_plus_eod the corpus's tokens)"
+            ) from error
         prefix = union_prefix(table, family["union_subset"])
         for arm, spec in chain["arms"].items():
             if spec["family"] != family_name:

@@ -46,7 +46,7 @@ composed as training configs are. The shipped ones are the ``transplant_*.yaml``
 ``--dry-run`` runs every check and prints the plan without writing. One target shard is one task of a process
 pool, largest first; each worker holds about one output shard, the largest tensor in the target's dtype, and six
 float32 copies of its elements (the two source tensors, bounded as float32, and four float32 temporaries). That
-estimate for all workers is refused against ``MemAvailable`` before any write.
+estimate for all workers is refused against the host memory ``available_memory_bytes`` reports, before any write.
 """
 
 from __future__ import annotations
@@ -108,6 +108,9 @@ REPORT_NAME = "task_vector_report.json"
 COMPUTE_DTYPE = "float32"
 STORE_DTYPE = "target"
 MEMINFO_PATH = "/proc/meminfo"
+NUMA_NODES_DIR = "/sys/devices/system/node"
+# The two models that are not donors: a donor labelled with one of these names would replace that model in the checks.
+ROLES = ("target", "anchor")
 # An HF cache snapshot: models--<org>--<name>/snapshots/<commit sha>. The path pins the Hub revision.
 HUB_SNAPSHOT = re.compile(r"models--([^/]+)--([^/]+)/snapshots/([0-9a-f]{40})$")
 NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -319,6 +322,8 @@ def _donors(values: list[Any]) -> dict[str, Path]:
         where = f"donors[{index}]"
         donor = require_types(entry, where, DONOR_SPEC, error=TransplantError)
         label = donor["label"]
+        if label in ROLES:
+            raise TransplantError(f"{where}.label: {label!r} names a model role of the transplant, not a donor")
         if not NAME.fullmatch(label):
             raise TransplantError(f"{where}.label: {label!r} may only hold letters, digits, '.', '_' and '-'")
         if label in donors:
@@ -485,8 +490,8 @@ def plan_tensors(target: Model, donor: Model, anchor: Model, config: Config) -> 
 def _output_name(template: str, donor: str, alpha: float) -> str:
     try:
         name = template.format(donor=donor, alpha=alpha)
-    except (KeyError, IndexError, ValueError) as error:
-        raise TransplantError(f"output_name: {template!r} may only use {{donor}} and {{alpha}}: {error}") from error
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError) as error:
+        raise TransplantError(f"output_name: {template!r} may only use {{donor}} and {{alpha}}: {error!r}") from error
     if not NAME.fullmatch(name) or name in (".", ".."):
         raise TransplantError(f"output_name: {template!r} gives {name!r}, which is not a plain directory name")
     return name
@@ -542,12 +547,28 @@ def memory_estimate_bytes(target: Model, workers: int) -> int:
     return workers * per_worker
 
 
+def _cpuless_free_bytes() -> int:
+    """The free bytes of the NUMA nodes under ``NUMA_NODES_DIR`` whose ``cpulist`` is empty, from their ``meminfo``."""
+    free = 0
+    for node in sorted(Path(NUMA_NODES_DIR).glob("node[0-9]*")):
+        if (node / "cpulist").read_text().strip():
+            continue
+        for line in (node / "meminfo").read_text().splitlines():
+            if " MemFree:" in line:
+                free += int(line.split()[3]) * 1024
+    return free
+
+
 def available_memory_bytes() -> int:
-    """``MemAvailable`` of this host, in bytes."""
+    """``MemAvailable`` of ``MEMINFO_PATH`` less the free memory of the CPU-less NUMA nodes, in bytes.
+
+    The nodes are read by ``_cpuless_free_bytes``. Raises ``TransplantError`` when the file has no ``MemAvailable``.
+    """
+    # A GH200 node lists each GPU's memory as a CPU-less NUMA node, and MemAvailable counts it as host memory.
     with open(MEMINFO_PATH) as f:
         for line in f:
             if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) * 1024
+                return int(line.split()[1]) * 1024 - _cpuless_free_bytes()
     raise TransplantError(f"{MEMINFO_PATH} has no MemAvailable line")
 
 
@@ -571,9 +592,11 @@ def merge_tensor(
 ) -> tuple[torch.Tensor, float, float, float]:
     """``(target + alpha * (donor - anchor))`` in float32, cast to the target's dtype, with its norms in float64.
 
-    Returns the merged tensor, the squared norm of the applied delta, the squared norm of the target and the largest
-    absolute applied delta. Refuses a non-finite value in any input or in ``donor - anchor`` before alpha is applied,
-    so alpha 0 cannot mask one. At alpha 0 the target is returned as is (see the module docstring).
+    Returns the merged tensor, the squared norm of the change ``alpha * (donor - anchor)`` in float32 (taken before
+    the cast to the target's dtype, so it can differ from the change the merged tensor holds), the squared norm of the
+    target and the largest absolute entry of that change. Refuses a non-finite value in any input or in
+    ``donor - anchor`` before alpha is applied, so alpha 0 cannot mask one. At alpha 0 the target is returned as is
+    (see the module docstring).
     """
     diff = donor.to(torch.float32) - anchor.to(torch.float32)
     diff_sq, target_sq = _squared_norm(diff), _squared_norm(target)
@@ -906,12 +929,13 @@ def main(argv: list[str]) -> int:
             f"{sum(len(v) for v in plan.extra_in_sources.values()):,} extra tensors in the sources"
         )
     print(
-        f"memory estimate {estimate / 2**30:.1f} GiB for {config.workers} workers, MemAvailable {available / 2**30:.1f} GiB"
+        f"memory estimate {estimate / 2**30:.1f} GiB for {config.workers} workers, host memory available "
+        f"{available / 2**30:.1f} GiB"
     )
     if estimate > available:
         raise TransplantError(
-            f"compute.workers {config.workers} needs an estimated {estimate / 2**30:.1f} GiB, MemAvailable is "
-            f"{available / 2**30:.1f} GiB; lower the workers"
+            f"compute.workers {config.workers} needs an estimated {estimate / 2**30:.1f} GiB, the host has "
+            f"{available / 2**30:.1f} GiB available; lower the workers"
         )
     if args.dry_run:
         print("DRY RUN: nothing written")

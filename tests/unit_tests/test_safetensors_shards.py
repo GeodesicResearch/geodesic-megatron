@@ -162,6 +162,18 @@ def test_index_directory_refuses_a_shard_holding_other_tensors(tmp_path):
         shards.index_directory(model)
 
 
+@pytest.mark.parametrize(
+    "content, message",
+    [("{not json", "the index is not JSON"), ('["weight_map"]', "the index is a JSON list, not an object")],
+    ids=["not JSON", "a list"],
+)
+def test_index_directory_refuses_an_index_that_is_not_a_json_object(tmp_path, content, message):
+    model = _model(tmp_path)
+    (model / INDEX_FILE).write_text(content)
+    with pytest.raises(shards.ShardError, match=message):
+        shards.index_directory(model)
+
+
 def test_index_directory_refuses_a_missing_index(tmp_path):
     model = tmp_path / "single"
     model.mkdir()

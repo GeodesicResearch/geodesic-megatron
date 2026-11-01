@@ -159,6 +159,8 @@ def main():
         lines = [line for line in f if line.strip()]
     n_in = len(lines)
     print(f"  {n_in:,} input lines")
+    if n_in == 0:
+        raise SystemExit(f"{in_path} holds no record, only blank lines or nothing: no screened corpus is written")
 
     # Tokenize and check in parallel
     print(f"Filtering with {args.workers} workers...")
@@ -189,7 +191,7 @@ def main():
                 drop_reasons[bad_id] = drop_reasons.get(bad_id, 0) + 1
 
     dt = time.time() - t0
-    pct = 100.0 * n_dropped / n_in if n_in else 0.0
+    pct = 100.0 * n_dropped / n_in
     print(f"\nDone in {dt:.1f}s.")
     print(f"  kept:    {n_kept:,}  ({100 * n_kept / n_in:.3f}%)")
     print(f"  dropped: {n_dropped:,}  ({pct:.3f}%)")
