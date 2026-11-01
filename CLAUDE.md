@@ -309,10 +309,10 @@ overrides apply last. Composition happens only where a config is read through
 `resolve_bin_idx_run_config`), `scripts/nemotronh_flops_estimator.py` (and
 `scripts/telemetry/score_run.py`, which reads its config through the estimator), the launch blocks'
 checks (`scripts/training/launch_blocks.py`, through which `code_identity.py` and `launch_width.py` read a config's
-`code_identity:` and `launch_width:` blocks) and the config-test
+`code_identity:` and `launch_width:` blocks), the Hub tools (`scripts/hub/sync_bucket.py` `read_stage_config`, which
+`scripts/hub/publish_models.py` reads stage configs through) and the config-test
 helpers (`tests/unit_tests/campaign_config.py`, `test_control_pretraining_config.py`).
-`configs/control_pretraining/stage_gate.sbatch`,
-`scripts/hub/sync_bucket.py`, `scripts/hub/publish_models.py` and
+`configs/control_pretraining/stage_gate.sbatch` and
 `configs/control_pretraining/generate_epoch_chain.py` (which copies each chain's `posture_config`
 into its links and reads its `parent_config`) read their configs as raw YAML, so a config they are pointed at must stay a
 complete file. The Nano pretrain quickstart is the
