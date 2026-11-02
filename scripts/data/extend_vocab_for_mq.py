@@ -197,14 +197,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # 1. Load the index, refusing one that disagrees with its shards, before anything is written
     meta, index_metadata = index_directory(inp)
-    weight_map = {name: tensor.shard for name, tensor in meta.items()}
-    out.mkdir(parents=True, exist_ok=True)
-
-    embed_file = weight_map[EMBED_KEY]
+    embed_file = meta[EMBED_KEY].shard
     # lm_head may be absent if the model was saved with tied embeddings (the
     # Megatron→HF export drops the duplicate). Detect and handle that case.
-    has_head = HEAD_KEY in weight_map
-    head_file = weight_map[HEAD_KEY] if has_head else None
+    has_head = HEAD_KEY in meta
+    head_file = meta[HEAD_KEY].shard if has_head else None
     print(f"  embed: {EMBED_KEY} -> {embed_file}")
     print(f"  head:  {HEAD_KEY} -> {head_file or '(tied with embedding, no separate head tensor)'}")
 
@@ -256,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
         new_head = None
         print("  head:  skipped (tied embeddings — re-import will tie automatically)")
 
-    # 5. Write modified file(s)
+    # 5. Write modified file(s). The output directory is created here, after every check that can refuse the input.
+    out.mkdir(parents=True, exist_ok=True)
     print(f"\nWriting extended embed/head to {out}")
     embed_st_new = {**embed_st, EMBED_KEY: new_embed}
     if has_head and head_file == embed_file:

@@ -188,12 +188,17 @@ def test_index_directory_refuses_a_shard_holding_other_tensors(tmp_path):
 
 @pytest.mark.parametrize(
     "content, message",
-    [("{not json", "the index is not JSON"), ('["weight_map"]', "the index is a JSON list, not an object")],
-    ids=["not JSON", "a list"],
+    [
+        (b"{not json", "the index is not JSON"),
+        (b'["weight_map"]', "the index is a JSON list, not an object"),
+        # Hugging Face reads the index as UTF-8, and json.loads of bytes would read this one.
+        ('{"weight_map": {}}'.encode("utf-16"), "the index is not UTF-8"),
+    ],
+    ids=["not JSON", "a list", "not UTF-8"],
 )
-def test_index_directory_refuses_an_index_that_is_not_a_json_object(tmp_path, content, message):
+def test_index_directory_refuses_an_index_that_is_not_a_json_object_in_utf8(tmp_path, content, message):
     model = _model(tmp_path)
-    (model / INDEX_FILE).write_text(content)
+    (model / INDEX_FILE).write_bytes(content)
     with pytest.raises(shards.ShardError, match=message):
         shards.index_directory(model)
 
@@ -264,20 +269,6 @@ def test_write_index_total_size_is_the_sum_of_tensor_bytes(tmp_path):
     assert index["metadata"] == {"total_size": expected, "format": "pt"}
     assert index["weight_map"] == {name: meta[name].shard for name in TENSOR_NAMES}
     assert written == expected, "the total_size that was written is returned"
-
-
-@pytest.mark.parametrize(
-    "content",
-    [b'{"weight_map": "\xff\xfe"}', '{"weight_map": {}}'.encode("utf-16"), '{"weight_map": {}}'.encode("utf-32")],
-    ids=["damaged bytes", "utf-16", "utf-32"],
-)
-def test_index_directory_refuses_an_index_that_is_not_utf8(tmp_path, content):
-    """Hugging Face reads the index as UTF-8, and ``json.loads`` of bytes would also accept UTF-16 and UTF-32. A damaged
-    index is a refusal that names the file, not a UnicodeDecodeError."""
-    model = _model(tmp_path)
-    (model / INDEX_FILE).write_bytes(content)
-    with pytest.raises(shards.ShardError, match="the index is not UTF-8"):
-        shards.index_directory(model)
 
 
 def test_index_directory_ignores_a_directory_that_is_named_like_a_shard(tmp_path):

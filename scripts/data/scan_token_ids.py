@@ -107,16 +107,14 @@ def scan_corpus(prefix: str, token_ids: frozenset[int], chunk_tokens: int, execu
     # An id outside the dtype cannot occur, and casting it would wrap it onto another id (131000 onto 65464 in uint16).
     ids = tuple(token_id for token_id in sorted(token_ids) if limits.min <= token_id <= limits.max)
     outside = sorted(token_ids.difference(ids))
-    if not ids:
-        return CorpusScan(prefix, tokens, documents, {}, [], outside)
-    starts = range(0, tokens, chunk_tokens)
+    starts = range(0, tokens, chunk_tokens) if ids else ()  # no task, and so no pass over the corpus, without an id
     futures = [
         executor.submit(scan_chunk, bin_path, dtype.name, s, min(s + chunk_tokens, tokens), ids) for s in starts
     ]
     positions = np.concatenate([np.empty(0, dtype=np.int64)] + [future.result() for future in futures])
     if positions.size == 0:
         return CorpusScan(prefix, tokens, documents, {}, [], outside)
-    hit_tokens = np.memmap(bin_path, dtype=index.dtype, mode="r")[positions]
+    hit_tokens = np.memmap(bin_path, dtype=dtype, mode="r")[positions]
     values, counts = np.unique(hit_tokens, return_counts=True)
     # The pointers are the sequences' byte offsets, so a hit's byte offset finds its sequence without a copy of them.
     sequences = np.searchsorted(index.sequence_pointers, positions * index.dtype_size, side="right") - 1

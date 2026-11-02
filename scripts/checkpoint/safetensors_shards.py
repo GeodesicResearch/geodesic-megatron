@@ -172,14 +172,9 @@ def shard_tensors(hf_dir: Path, shard: str) -> dict[str, TensorMeta]:
     return meta
 
 
-def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]]:
-    """Every tensor the directory's index maps, read from the shards' own headers, and the index's metadata.
-
-    Refuses (``ShardError``) a directory without an index (a model saved as one ``model.safetensors`` included), an
-    index that is not UTF-8, is not a JSON object or maps no tensor, a shard named by anything but its file name, a
-    ``.safetensors`` file holding tensors that the index does not name, a shard the index names that is missing, and
-    a shard holding other tensors than the index maps to it. The returned mapping is keyed by tensor name.
-    """
+def _read_index(hf_dir: Path) -> tuple[dict[str, str], dict[str, Any]]:
+    """The directory's index as ``(weight map, metadata)``: tensor name to shard file name. ``ShardError`` for an index
+    that is missing, not UTF-8, not a JSON object, mapping no tensor or naming a shard other than by its file name."""
     index_path = hf_dir / INDEX_FILE
     if not index_path.is_file():
         raise ShardError(f"{hf_dir}: no {INDEX_FILE}; only a sharded safetensors model with an index is accepted")
@@ -199,6 +194,18 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     metadata = index.get("metadata", {})
     if not isinstance(metadata, dict):
         raise ShardError(f"{index_path}: metadata must be a mapping")
+    return weight_map, metadata
+
+
+def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]]:
+    """Every tensor the directory's index maps, read from the shards' own headers, and the index's metadata.
+
+    Refuses (``ShardError``) a directory without an index (a model saved as one ``model.safetensors`` included), an
+    index that is not UTF-8, is not a JSON object or maps no tensor, a shard named by anything but its file name, a
+    ``.safetensors`` file holding tensors that the index does not name, a shard the index names that is missing, and
+    a shard holding other tensors than the index maps to it. The returned mapping is keyed by tensor name.
+    """
+    weight_map, metadata = _read_index(hf_dir)
     present = {p.name for p in hf_dir.iterdir() if p.name.endswith(".safetensors") and not p.is_dir()}
     # An unnamed file with no tensor is inert: a --not-strict export of a model without MTP layers leaves the shard
     # it planned for them empty, a 16-byte file the index never names.

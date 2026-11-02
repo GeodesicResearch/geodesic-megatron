@@ -121,6 +121,18 @@ def _write_sharded_checkpoint(root: Path, ev_module, shards: dict[str, list[str]
     return root
 
 
+def _index_after_extending(ev_module, tmp_path, shards: dict[str, list[str]]) -> dict:
+    """Run ``main`` on a checkpoint split as ``shards``, and return the index it wrote once that maps every tensor to
+    the shard that held it."""
+    source = _write_sharded_checkpoint(tmp_path / "in", ev_module, shards)
+    tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+    argv = ["--input-dir", str(source), "--output-dir", str(tmp_path / "out"), "--mq-tokenizer-dir", str(tokenizer)]
+    assert ev_module.main(argv) == 0
+    index = json.loads((tmp_path / "out" / "model.safetensors.index.json").read_text())
+    assert index["weight_map"] == {name: shard for shard, names in shards.items() for name in names}
+    return index
+
+
 class TestMain:
     def test_refuses_a_declaring_tokenizer_before_writing_anything(self, ev_module, tmp_path):
         tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer", declared_token_ids=[MARKER_ID])
@@ -162,45 +174,25 @@ class TestMain:
     def test_the_index_maps_every_tensor_and_counts_the_extended_rows(self, ev_module, tmp_path):
         """Both shards change size (embedding and head are in different ones); total_size is the tensors' payload
         bytes, the HF convention, not the shards' file sizes, which include their headers."""
-        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
-        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
-        out = tmp_path / "out"
-        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
-        assert ev_module.main(argv) == 0
-
-        index = json.loads((out / "model.safetensors.index.json").read_text())
-        assert index["weight_map"] == {name: shard for shard, names in SHARDS.items() for name in names}
+        index = _index_after_extending(ev_module, tmp_path, SHARDS)
         extended = ev_module.NEW_VOCAB * HIDDEN * 2
         assert index["metadata"] == {"total_size": 2 * extended + HIDDEN * 4}
-        file_bytes = sum((out / shard).stat().st_size for shard in SHARDS)
+        file_bytes = sum((tmp_path / "out" / shard).stat().st_size for shard in SHARDS)
         assert index["metadata"]["total_size"] < file_bytes
 
     def test_a_shard_the_script_does_not_rewrite_keeps_its_index_entries(self, ev_module, tmp_path):
         """Most shards of a real checkpoint hold neither the embedding nor the head: their tensors come from the input's
         index, and their bytes count in total_size."""
-        shards = {**SHARDS, "model-00003-of-00003.safetensors": [LAYER_NORM_KEY]}
-        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, shards)
-        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
-        out = tmp_path / "out"
-        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
-        assert ev_module.main(argv) == 0
-
-        index = json.loads((out / "model.safetensors.index.json").read_text())
-        assert index["weight_map"] == {name: shard for shard, names in shards.items() for name in names}
+        index = _index_after_extending(
+            ev_module, tmp_path, {**SHARDS, "model-00003-of-00003.safetensors": [LAYER_NORM_KEY]}
+        )
         extended = ev_module.NEW_VOCAB * HIDDEN * 2
         assert index["metadata"] == {"total_size": 2 * extended + 2 * HIDDEN * 4}
 
     def test_a_checkpoint_with_tied_embeddings_gets_an_index_of_every_tensor(self, ev_module, tmp_path):
         """With no lm_head.weight (the Megatron export drops the tied copy) only the embedding's shard is rewritten."""
         shards = {"model-00001-of-00001.safetensors": [ev_module.EMBED_KEY, "backbone.norm_f.weight"]}
-        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, shards)
-        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
-        out = tmp_path / "out"
-        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
-        assert ev_module.main(argv) == 0
-
-        index = json.loads((out / "model.safetensors.index.json").read_text())
-        assert index["weight_map"] == {name: shard for shard, names in shards.items() for name in names}
+        index = _index_after_extending(ev_module, tmp_path, shards)
         assert index["metadata"] == {"total_size": ev_module.NEW_VOCAB * HIDDEN * 2 + HIDDEN * 4}
 
     def test_refuses_an_input_index_that_disagrees_with_its_shards(self, ev_module, tmp_path):
@@ -219,3 +211,14 @@ class TestMain:
         with pytest.raises(ValueError, match="index promises"):
             ev_module.main(argv)
         assert not out.exists(), "nothing, not even the output directory, is written"
+
+    def test_a_checkpoint_without_an_embedding_is_refused_before_anything_is_written(self, ev_module, tmp_path):
+        source = _write_sharded_checkpoint(
+            tmp_path / "in", ev_module, {"model-00001-of-00001.safetensors": [LAYER_NORM_KEY]}
+        )
+        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+        out = tmp_path / "out"
+        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
+        with pytest.raises(KeyError, match=ev_module.EMBED_KEY):
+            ev_module.main(argv)
+        assert not out.exists()
