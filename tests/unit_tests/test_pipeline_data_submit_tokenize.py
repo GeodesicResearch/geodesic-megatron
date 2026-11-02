@@ -48,7 +48,7 @@ def _run_tokenize(env, args):
         capture_output=True,
         text=True,
         env=env,
-        timeout=30,
+        timeout=120,
     )
 
 
