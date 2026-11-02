@@ -16,6 +16,8 @@ import sys
 
 import pytest
 
+from tests.unit_tests.stubbed_shell import stubbed_shell_env
+
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -36,9 +38,9 @@ def stub_env(tmp_path):
     dataset_root = tmp_path / "dataset_root"
     dataset_root.mkdir()
 
-    env = dict(os.environ)
-    env["GEODESIC_REPO_DIR"] = str(stub_repo)
-    env.pop("SLURM_JOB_ID", None)
+    # Not a copy of os.environ: inside the container BASH_ENV and ENV make every bash the wrapper starts source the
+    # container's startup hook (~2.5 s each), and the hook is not under test. This also leaves SLURM_JOB_ID unset.
+    env = stubbed_shell_env(stub_repo, {"GEODESIC_REPO_DIR": str(stub_repo)})
     return stub_repo, dataset_root, env
 
 
@@ -48,7 +50,7 @@ def _run_tokenize(env, args):
         capture_output=True,
         text=True,
         env=env,
-        timeout=120,
+        timeout=30,
     )
 
 
