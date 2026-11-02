@@ -60,7 +60,7 @@ def test_the_writer_refuses_a_truncated_shard_and_leaves_no_partial(tmp_path, mo
     with pytest.raises(OSError, match="short by 16.*Refusing to publish a truncated shard"):
         shards.save_shard_atomically({"a": torch.zeros(4, 8, dtype=torch.bfloat16)}, dest)
     assert not dest.exists()
-    assert not dest.with_name(dest.name + ".partial").exists()
+    assert not shards.partial_path(dest).exists()
 
 
 def test_the_writer_leaves_no_partial_when_the_write_itself_fails(tmp_path, monkeypatch):
@@ -74,15 +74,32 @@ def test_the_writer_leaves_no_partial_when_the_write_itself_fails(tmp_path, monk
     with pytest.raises(OSError, match="simulated out-of-quota"):
         shards.save_shard_atomically({"a": torch.zeros(4, 8, dtype=torch.bfloat16)}, dest)
     assert not dest.exists()
-    assert not dest.with_name(dest.name + ".partial").exists()
+    assert not shards.partial_path(dest).exists()
 
 
 def test_the_writer_publishes_a_whole_shard_whose_size_is_its_header(tmp_path):
     dest = tmp_path / "shard.safetensors"
     shards.save_shard_atomically({"a": torch.ones(2, 3), "b": torch.zeros(5, dtype=torch.bfloat16)}, dest)
     assert shards.safetensors_expected_size(dest) == dest.stat().st_size
-    assert not dest.with_name(dest.name + ".partial").exists()
+    assert not shards.partial_path(dest).exists()
     assert sorted(safetensors.torch.load_file(dest)) == ["a", "b"]
+
+
+def test_a_shard_is_written_through_the_partial_path_of_its_destination(tmp_path, monkeypatch):
+    """Callers that link a source directory into the output leave ``partial_path`` out of the links, so the name must be
+    the file the writer fills and renames."""
+    renamed = []
+    real_replace = shards.os.replace
+
+    def record_then_replace(source, destination):
+        renamed.append((source, destination))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(shards.os, "replace", record_then_replace)
+    dest = tmp_path / "shard.safetensors"
+    shards.save_shard_atomically({"a": torch.ones(2)}, dest)
+    assert renamed == [(shards.partial_path(dest), dest)]
+    assert shards.partial_path(dest) == tmp_path / "shard.safetensors.partial"
 
 
 def _shard_bytes(declared_length: int, header: bytes) -> bytes:
@@ -346,7 +363,7 @@ def test_a_write_of_the_index_that_fails_leaves_the_index_it_replaces_and_no_par
     with pytest.raises(OSError, match="simulated out-of-quota"):
         shards.write_index(model, meta, {**metadata, "format": "changed"})
     assert (model / INDEX_FILE).read_text() == before
-    assert not (model / (INDEX_FILE + ".partial")).exists()
+    assert not shards.partial_path(model / INDEX_FILE).exists()
 
 
 def test_index_directory_ignores_a_directory_that_is_named_like_a_shard(tmp_path):

@@ -26,6 +26,7 @@ safetensors comparison (``scripts/checkpoint/safetensors_index.py``).
 - ``shard_tensors``: what one shard's header says about each tensor it holds, as ``TensorMeta``.
 - ``index_directory``: every tensor a directory's index maps, checked against the shards' headers.
 - ``write_index``: a directory's index, ``total_size`` the sum of the tensors' payload bytes.
+- ``partial_path``: the sibling file a write to a destination fills before it is renamed into place.
 - ``save_shard_atomically``: a shard written so that it never exists in a partial state.
 
 Everything but ``save_shard_atomically`` parses the files' own bytes with the standard library, and the module
@@ -154,13 +155,22 @@ def safetensors_expected_size(path: Path) -> int:
     return _declared_size(header, payload_start)
 
 
+def partial_path(dest: Path) -> Path:
+    """The sibling file that ``save_shard_atomically`` and ``write_index`` fill before they rename it to ``dest``.
+
+    A caller that links a source directory's files into a directory these writers write to must leave this name out,
+    because the write follows a link and would rewrite the file the link points at.
+    """
+    return dest.with_name(dest.name + ".partial")
+
+
 def _publish_atomically(dest: Path, write: Callable[[Path], None], check: Callable[[Path], None] | None) -> None:
-    """Make ``dest`` appear whole or not at all: ``write`` fills a sibling ``.partial`` file, which is fsynced, then
-    ``check`` (when given) may refuse it, and only then is it renamed into place.
+    """Make ``dest`` appear whole or not at all: ``write`` fills the ``partial_path`` of ``dest``, which is fsynced,
+    then ``check`` (when given) may refuse it, and only then is it renamed into place.
 
     A failure at any step leaves ``dest`` as it was and no partial file.
     """
-    partial = dest.with_name(dest.name + ".partial")
+    partial = partial_path(dest)
     try:
         write(partial)
         with open(partial, "rb") as f:

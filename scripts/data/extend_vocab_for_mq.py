@@ -85,6 +85,7 @@ if _REPO_ROOT not in sys.path:
 from scripts.checkpoint.safetensors_shards import (  # noqa: E402
     INDEX_FILE,
     index_directory,
+    partial_path,
     save_shard_atomically,
     shard_tensors,
     write_index,
@@ -126,6 +127,7 @@ OPTIONAL_TOKENIZER_FILES = [
     "added_tokens.json",
 ]
 TOKENIZER_FILE_NAMES = REQUIRED_TOKENIZER_FILES + OPTIONAL_TOKENIZER_FILES
+README_FILE = "README_mq_vocab_extension.md"
 
 
 def _extend_rows(tensor: torch.Tensor, n_new: int, init_std: float, seed: int) -> torch.Tensor:
@@ -275,8 +277,10 @@ def main(argv: list[str] | None = None) -> int:
         save_shard_atomically(embed_st_new, out / embed_file)
         print(f"  wrote {embed_file} (embed only; lm_head absent in source)")
 
-    # 6. Symlink everything else (excluding tokenizer files we'll overwrite below).
-    skip = {embed_file, INDEX_FILE, "config.json"}
+    # 6. Symlink everything else, except the tokenizer files overwritten below and the files written after this
+    #    pass: a write follows a link, so a link at one of those names (the index's temporary file included) would
+    #    have the write rewrite the file the link points at.
+    skip = {embed_file, INDEX_FILE, partial_path(Path(INDEX_FILE)).name, README_FILE, "config.json"}
     if has_head and head_file != embed_file:
         skip.add(head_file)
     skip.update(TOKENIZER_FILE_NAMES)
@@ -324,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  ✓ overwrote {copied} tokenizer file(s)")
 
     # 9. Drop a small README
-    (out / "README_mq_vocab_extension.md").write_text(
+    (out / README_FILE).write_text(
         f"""# MQ vocab-extended HF checkpoint
 
 Built from: `{inp}`

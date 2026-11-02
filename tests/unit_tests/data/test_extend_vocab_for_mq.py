@@ -247,3 +247,22 @@ class TestMain:
         assert (out / "config.json").is_file()
         assert (out / next(iter(SHARDS))).is_file()
         assert not (out / "model.safetensors.index.json").exists()
+
+    @pytest.mark.parametrize("name", ["model.safetensors.index.json.partial", "README_mq_vocab_extension.md"])
+    def test_an_input_link_named_like_a_file_the_script_writes_is_not_followed_by_that_write(
+        self, ev_module, tmp_path, name
+    ):
+        """The index and the README are written after the pass that links the input's other files into the output, and
+        a write follows a link. An input entry named like one of those writes (the temporary file of the index
+        included) must not become a link in the output, or the write would rewrite the file it points at."""
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
+        victim = tmp_path / "victim.txt"
+        victim.write_text("untouched")
+        (source / name).symlink_to(victim)
+        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+        out = tmp_path / "out"
+        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
+        assert ev_module.main(argv) == 0
+        assert victim.read_text() == "untouched"
+        assert not (out / "model.safetensors.index.json").is_symlink()
+        assert not (out / name).is_symlink()
