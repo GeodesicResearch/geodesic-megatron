@@ -23,12 +23,13 @@ This script:
   4. Writes the extended tensors to the output directory under the same
      filenames; all other shards are symlinked.
   5. Updates `config.json` to set `vocab_size: 131584`.
-  6. Updates `model.safetensors.index.json` with the new total size.
-  7. Overwrites the tokenizer files (tokenizer.json, tokenizer_config.json,
+  6. Overwrites the tokenizer files (tokenizer.json, tokenizer_config.json,
      special_tokens_map.json, chat_template.jinja, added_tokens.json) with the
      contents of the `--mq-tokenizer-dir` given, so any downstream HF export
      from a Megatron checkpoint that uses this dir as `--hf-model` ships with
      the marker-aware tokenizer.
+  7. Writes `model.safetensors.index.json` with the new total size, last, so an
+     output directory that holds an index is a finished one.
 
 `--mq-tokenizer-dir` is required and must match the checkpoint: use the base MQ
 tokenizer for a Base checkpoint (EOD `</s>`, id 2) and the instruct MQ tokenizer
@@ -204,6 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     head_file = meta[HEAD_KEY].shard if has_head else None
     print(f"  embed: {EMBED_KEY} -> {embed_file}")
     print(f"  head:  {HEAD_KEY} -> {head_file or '(tied with embedding, no separate head tensor)'}")
+    # Read before anything is written, so that a missing config.json leaves nothing on disk.
+    cfg = json.loads((inp / "config.json").read_text())
+    old_vocab = cfg.get("vocab_size")
 
     # 2. Load tensors
     print("Loading embed/head tensors...")
@@ -253,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         new_head = None
         print("  head:  skipped (tied embeddings — re-import will tie automatically)")
 
-    # 5. Write modified file(s). The output directory is created here, after every check that can refuse the input.
+    # 5. Write modified file(s). The output directory is created here, after the input has been read and checked.
     out.mkdir(parents=True, exist_ok=True)
     print(f"\nWriting extended embed/head to {out}")
     embed_st_new = {**embed_st, EMBED_KEY: new_embed}
@@ -286,20 +290,11 @@ def main(argv: list[str] | None = None) -> int:
         os.symlink(f.resolve(), dest)
 
     # 7. Update config.json with new vocab_size
-    cfg = json.loads((inp / "config.json").read_text())
-    old_vocab = cfg.get("vocab_size")
     cfg["vocab_size"] = NEW_VOCAB
     (out / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
     print(f"\n  config.json: vocab_size {old_vocab} -> {NEW_VOCAB}")
 
-    # 8. Rewrite the safetensors index: the input's tensors, with the rewritten shards read again from their
-    #    output headers, so total_size counts the extended rows.
-    for fname in sorted({embed_file, head_file} - {None}):
-        meta.update(shard_tensors(out, fname))
-    total_size = write_index(out, meta, index_metadata)
-    print(f"  {INDEX_FILE}: total_size={total_size:,}")
-
-    # 9. Overwrite tokenizer files with the MQ tokenizer's, so any downstream HF
+    # 8. Overwrite tokenizer files with the MQ tokenizer's, so any downstream HF
     #    export that copies tokenizer files from this dir ships with
     #    `<quarantine_token>` registered as a single special token.
     print(f"\nOverwriting tokenizer files from {args.mq_tokenizer_dir}...")
@@ -328,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  copied {fname} ({src.stat().st_size} bytes)")
     print(f"  ✓ overwrote {copied} tokenizer file(s)")
 
-    # 10. Drop a small README
+    # 9. Drop a small README
     (out / "README_mq_vocab_extension.md").write_text(
         f"""# MQ vocab-extended HF checkpoint
 
@@ -347,6 +342,13 @@ Use as the input to Megatron import:
     isambard_sbatch --nodes=1 pipeline_checkpoint_submit.sbatch import {out}
 """
     )
+
+    # 10. Write the safetensors index last, as the mark of a finished output: the input's tensors, with the
+    #     rewritten shards read again from their output headers, so total_size counts the extended rows.
+    for fname in sorted({embed_file, head_file} - {None}):
+        meta.update(shard_tensors(out, fname))
+    total_size = write_index(out, meta, index_metadata)
+    print(f"  {INDEX_FILE}: total_size={total_size:,}")
     print(f"\nDone. Output: {out}")
     return 0
 

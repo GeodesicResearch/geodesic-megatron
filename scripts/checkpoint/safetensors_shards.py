@@ -20,6 +20,7 @@ Shared by the MQ vocab extension (``scripts/data/extend_vocab_for_mq.py``), the 
 safetensors comparison (``scripts/checkpoint/safetensors_index.py``).
 
 - ``INDEX_FILE``: the file name of a sharded model's index.
+- ``DTYPE_BYTES``: the bytes per element of each whole-byte dtype, which ``shard_tensors`` checks byte counts against.
 - ``read_header``: a shard's JSON header and the offset its payload starts at.
 - ``safetensors_expected_size``: the byte length a shard's header declares.
 - ``shard_tensors``: what one shard's header says about each tensor it holds, as ``TensorMeta``.
@@ -44,6 +45,8 @@ from typing import TYPE_CHECKING, Any
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import torch
 
 
@@ -51,6 +54,26 @@ INDEX_FILE = "model.safetensors.index.json"
 METADATA_KEY = "__metadata__"
 # safetensors refuses a header longer than this, its own limit; a longer declared length is a corrupt shard.
 SAFETENSORS_HEADER_LIMIT = 100_000_000
+# Bytes per element of the whole-byte dtypes the format names. A tensor of any other dtype is checked for its offsets
+# and for the length of its shard, not for its byte count.
+DTYPE_BYTES = {
+    "BOOL": 1,
+    "U8": 1,
+    "I8": 1,
+    "F8_E5M2": 1,
+    "F8_E4M3": 1,
+    "F8_E8M0": 1,
+    "I16": 2,
+    "U16": 2,
+    "F16": 2,
+    "BF16": 2,
+    "I32": 4,
+    "U32": 4,
+    "F32": 4,
+    "I64": 8,
+    "U64": 8,
+    "F64": 8,
+}
 
 
 class ShardError(ValueError):
@@ -81,6 +104,8 @@ def _json_object(raw: bytes, path: Path, what: str) -> dict[str, Any]:
         raise ShardError(f"{path}: {what} is not UTF-8: {error}") from error
     except ValueError as error:
         raise ShardError(f"{path}: {what} is not JSON: {error}") from error
+    except RecursionError as error:
+        raise ShardError(f"{path}: {what} is nested too deeply to be JSON of a tensor listing") from error
     if not isinstance(value, dict):
         raise ShardError(f"{path}: {what} is a JSON {type(value).__name__}, not an object")
     return value
@@ -92,7 +117,8 @@ def read_header(path: Path) -> tuple[dict[str, Any], int]:
     The layout is an 8-byte little-endian header length, the JSON header, then the payload that the header's
     ``data_offsets`` index from zero. Refuses (``ShardError``) a file shorter than the length field, a declared length
     past the format's limit (``SAFETENSORS_HEADER_LIMIT``) or past the end of the file, both before anything is read
-    into memory, and a header that is not a JSON object.
+    into memory, and a header that is not a JSON object. A failure to open or read the file is raised as it is: whether
+    it says anything about the model is the caller's to judge.
     """
     with path.open("rb") as f:
         prefix = f.read(8)
@@ -112,6 +138,12 @@ def read_header(path: Path) -> tuple[dict[str, Any], int]:
     return _json_object(raw, path, "the safetensors header"), 8 + header_len
 
 
+def _declared_size(header: dict[str, Any], payload_start: int) -> int:
+    """The byte length a shard has if its payload ends at the largest ``data_offsets`` end of ``header``."""
+    ends = (entry["data_offsets"][1] for name, entry in header.items() if name != METADATA_KEY)
+    return payload_start + max(ends, default=0)
+
+
 def safetensors_expected_size(path: Path) -> int:
     """Byte length ``path`` must have, according to its own safetensors header.
 
@@ -119,8 +151,25 @@ def safetensors_expected_size(path: Path) -> int:
     that safetensors did not just write can hold one.
     """
     header, payload_start = read_header(path)
-    ends = (entry["data_offsets"][1] for name, entry in header.items() if name != METADATA_KEY)
-    return payload_start + max(ends, default=0)
+    return _declared_size(header, payload_start)
+
+
+def _publish_atomically(dest: Path, write: Callable[[Path], None], check: Callable[[Path], None] | None) -> None:
+    """Make ``dest`` appear whole or not at all: ``write`` fills a sibling ``.partial`` file, which is fsynced, then
+    ``check`` (when given) may refuse it, and only then is it renamed into place.
+
+    A failure at any step leaves ``dest`` as it was and no partial file.
+    """
+    partial = dest.with_name(dest.name + ".partial")
+    try:
+        write(partial)
+        with open(partial, "rb") as f:
+            os.fsync(f.fileno())
+        if check is not None:
+            check(partial)
+        os.replace(partial, dest)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def save_shard_atomically(tensors: dict[str, torch.Tensor], dest: Path) -> None:
@@ -135,40 +184,52 @@ def save_shard_atomically(tensors: dict[str, torch.Tensor], dest: Path) -> None:
     """
     import safetensors.torch
 
-    tmp = dest.with_name(dest.name + ".partial")
-    try:
-        safetensors.torch.save_file(tensors, tmp)
-        with open(tmp, "rb") as f:
-            os.fsync(f.fileno())
-        expected = safetensors_expected_size(tmp)
-        actual = tmp.stat().st_size
+    def verify_length(partial: Path) -> None:
+        expected = safetensors_expected_size(partial)
+        actual = partial.stat().st_size
         if expected != actual:
             raise OSError(
                 f"{dest.name}: wrote {actual:,} bytes but its header declares {expected:,} "
                 f"(short by {expected - actual:,}). Refusing to publish a truncated shard."
             )
-        os.replace(tmp, dest)
-    finally:
-        tmp.unlink(missing_ok=True)
+
+    _publish_atomically(dest, lambda partial: safetensors.torch.save_file(tensors, partial), verify_length)
 
 
 def shard_tensors(hf_dir: Path, shard: str) -> dict[str, TensorMeta]:
     """What the header of the shard ``hf_dir / shard`` says about each tensor it holds, by name.
 
-    Refuses (``ShardError``) what ``read_header`` refuses, and a header entry that is not a tensor description: not a
-    mapping, or without a dtype, a shape and a pair of data offsets.
+    Refuses (``ShardError``) what ``read_header`` refuses and a header entry that is not a tensor description: not a
+    mapping, or without a dtype, a shape and a pair of data offsets. It also refuses a header the shard cannot honour:
+    offsets that do not run forward from zero, a byte count other than the shape's times the dtype's width (for a dtype
+    of ``DTYPE_BYTES``), and a file whose length is not the one its header declares, which is a shard cut short.
     """
     path = hf_dir / shard
-    header, _ = read_header(path)
+    header, payload_start = read_header(path)
     meta: dict[str, TensorMeta] = {}
     for name, entry in header.items():
         if name == METADATA_KEY:
             continue
         try:
             start, end = entry["data_offsets"]
-            meta[name] = TensorMeta(shard=shard, dtype=entry["dtype"], shape=tuple(entry["shape"]), nbytes=end - start)
+            shape = tuple(entry["shape"])
+            if not all(type(dim) is int and dim >= 0 for dim in shape):
+                raise ValueError(f"shape {shape} is not a tuple of sizes")
+            tensor = TensorMeta(shard=shard, dtype=entry["dtype"], shape=shape, nbytes=end - start)
         except (KeyError, TypeError, ValueError) as error:
             raise ShardError(f"{path}: the header entry of {name!r} is not a tensor description: {error!r}") from error
+        if not 0 <= start <= end:
+            raise ShardError(f"{path}: the data offsets of {name!r} are [{start}, {end}], not forward from zero")
+        width = DTYPE_BYTES.get(tensor.dtype)
+        if width is not None and tensor.nbytes != tensor.numel * width:
+            raise ShardError(
+                f"{path}: {name!r} holds {tensor.nbytes:,} bytes, not its shape {tensor.shape} of {tensor.dtype} "
+                f"({tensor.numel * width:,} bytes)"
+            )
+        meta[name] = tensor
+    declared = _declared_size(header, payload_start)
+    if path.stat().st_size != declared:
+        raise ShardError(f"{path}: holds {path.stat().st_size:,} bytes, its header declares {declared:,}")
     return meta
 
 
@@ -234,11 +295,14 @@ def write_index(hf_dir: Path, meta: dict[str, TensorMeta], metadata: dict[str, A
     """Write ``hf_dir``'s index from ``meta``: its weight map, and ``metadata`` with ``total_size`` recomputed.
 
     ``total_size`` is the sum of the tensors' payload bytes, as the HF convention has it, never a file size. Returns it.
+    The index appears whole or not at all: a write that fails leaves the directory's previous index, if any, and no
+    partial file.
     """
     total_size = sum(m.nbytes for m in meta.values())
     index = {
         "metadata": {**metadata, "total_size": total_size},
         "weight_map": {name: meta[name].shard for name in sorted(meta)},
     }
-    (hf_dir / INDEX_FILE).write_text(json.dumps(index, indent=2) + "\n")
+    text = json.dumps(index, indent=2) + "\n"
+    _publish_atomically(hf_dir / INDEX_FILE, lambda partial: partial.write_text(text), None)
     return total_size

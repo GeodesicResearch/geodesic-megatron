@@ -30,8 +30,8 @@ line:
 
 The config names the target, the anchor, the donors and the alphas. The tool computes each tensor in
 float32 and stores it in the target's dtype. It matches tensors by name, because the shard maps of two
-models differ. It refuses a missing tensor, a shape mismatch or a non-finite delta unless the config
-lists the tensor. Each output directory receives the target's config, tokenizer and chat template byte
+models differ. The docstring of `task_vector_transplant.py` lists what it refuses and which config keys
+lift a refusal. Each output directory receives the target's config, tokenizer and chat template byte
 for byte, the composed config, every `base_config` merged (`task_vector_config.yaml`), and a `task_vector_report.json`
 with the inputs and the per-tensor and total relative delta norms. Model directories are local
 snapshots. A Hub model is downloaded first, with

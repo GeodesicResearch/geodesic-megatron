@@ -111,6 +111,8 @@ NUMA_NODES_DIR = "/sys/devices/system/node"
 ROLES = ("target", "anchor")
 # An HF cache snapshot: models--<org>--<name>/snapshots/<commit sha>. The path pins the Hub revision.
 HUB_SNAPSHOT = re.compile(r"models--([^/]+)--([^/]+)/snapshots/([0-9a-f]{40})$")
+# The keys of a mapping provenance entry for a model, in the order of the snapshot path's repo and revision.
+PROVENANCE_KEYS = ("repo", "revision")
 NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 SPEC: dict[str, Any] = {
@@ -389,13 +391,21 @@ def index_model(path: Path) -> Model:
 def check_provenance(config: Config, models: dict[str, Model]) -> None:
     """Refuse a provenance ``repo`` or ``revision`` stated for a model that its snapshot path does not confirm.
 
-    ``models`` maps ``target``, ``anchor`` and each donor label to its model. Any other provenance entry is free.
+    ``models`` maps ``target``, ``anchor`` and each donor label to its model. A mapping entry of one of them states
+    ``repo`` and ``revision`` only, so a misspelt key is refused rather than copied into the report unchecked. Any
+    other provenance entry (a string, or a name that is no model's) is free.
     """
     for role, model in models.items():
         entry = config.provenance.get(role)
         if not isinstance(entry, dict):
             continue
-        for key, parsed in zip(("repo", "revision"), model.hub, strict=True):
+        unknown = sorted(str(key) for key in entry if key not in PROVENANCE_KEYS)
+        if unknown:
+            raise TransplantError(
+                f"provenance.{role}: unknown keys {unknown}, a mapping states {list(PROVENANCE_KEYS)} only "
+                f"(a note belongs in a string entry)"
+            )
+        for key, parsed in zip(PROVENANCE_KEYS, model.hub, strict=True):
             if key not in entry:
                 continue
             if parsed is None:

@@ -77,13 +77,18 @@ def settle_on_megatron_targets(counts: list[int], total_samples: int) -> list[in
     """Trade single samples between corpora until Megatron's target for every count is the count itself.
 
     A count Megatron would round up trades one sample with another corpus, in whichever direction
-    leaves both exact, so the total is unchanged and no count moves more than one sample.
+    leaves both exact, so the total is unchanged and no count moves more than one sample. A trade never
+    leaves a corpus without a sample, because Megatron cannot build one; when only such a trade would
+    make a count exact, the counts are refused.
     """
     settled = list(counts)
     moved: set[int] = set()
 
     def exact(samples: int) -> bool:
         return megatron_target(samples, total_samples) == samples
+
+    def buildable(samples: int) -> bool:
+        return samples >= 1 and exact(samples)
 
     for i in range(len(settled)):
         if exact(settled[i]):
@@ -92,9 +97,9 @@ def settle_on_megatron_targets(counts: list[int], total_samples: int) -> list[in
             (
                 (delta, j)
                 for delta in (-1, 1)
-                if exact(settled[i] + delta)
+                if buildable(settled[i] + delta)
                 for j in range(len(settled))
-                if j != i and j not in moved and exact(settled[j]) and exact(settled[j] - delta)
+                if j != i and j not in moved and exact(settled[j]) and buildable(settled[j] - delta)
             ),
             None,
         )

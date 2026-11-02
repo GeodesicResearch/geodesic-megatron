@@ -643,6 +643,15 @@ def test_a_provenance_repo_for_a_model_outside_the_hub_cache_is_refused(tmp_path
     )
 
 
+def test_a_misspelt_key_of_a_provenance_mapping_is_refused_not_copied_into_the_report_unchecked(tmp_path):
+    """``revison`` would otherwise be a free key: the revision it claims would never be compared with the path."""
+    _refused(
+        tmp_path,
+        r"provenance.anchor: unknown keys \['revison'\], a mapping states \['repo', 'revision'\] only",
+        lambda c: c.update(provenance={"anchor": {"repo": "some/thing", "revison": "b" * 40}}),
+    )
+
+
 # --- config -----------------------------------------------------------------------------------------------------
 
 

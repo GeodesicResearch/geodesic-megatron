@@ -222,3 +222,28 @@ class TestMain:
         with pytest.raises(KeyError, match=ev_module.EMBED_KEY):
             ev_module.main(argv)
         assert not out.exists()
+
+    def test_a_checkpoint_without_a_config_is_refused_before_anything_is_written(self, ev_module, tmp_path):
+        """config.json is read before the shards are written, so its absence leaves no half-built output."""
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
+        (source / "config.json").unlink()
+        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+        out = tmp_path / "out"
+        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
+        with pytest.raises(FileNotFoundError, match="config.json"):
+            ev_module.main(argv)
+        assert not out.exists()
+
+    def test_the_index_is_written_last_so_a_run_that_fails_part_way_leaves_none(self, ev_module, tmp_path):
+        """The index marks a finished output. A directory standing where the README goes ends the run after the shards,
+        the config and the tokenizer files are on disk, and no index exists."""
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
+        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+        out = tmp_path / "out"
+        (out / "README_mq_vocab_extension.md").mkdir(parents=True)
+        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
+        with pytest.raises(IsADirectoryError):
+            ev_module.main(argv)
+        assert (out / "config.json").is_file()
+        assert (out / next(iter(SHARDS))).is_file()
+        assert not (out / "model.safetensors.index.json").exists()

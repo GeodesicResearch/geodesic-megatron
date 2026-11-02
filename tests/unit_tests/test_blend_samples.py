@@ -82,6 +82,16 @@ def test_settling_makes_every_count_exact_and_moves_none_by_more_than_one():
     assert all(abs(a - b) <= 1 for a, b in zip(settled, counts))
 
 
+@pytest.mark.parametrize("counts", [[56, 1, 43], [1, 56, 43]])
+def test_a_trade_never_leaves_a_corpus_without_a_sample(counts):
+    """Megatron rounds 56 of 100 up, and the first partner found was the corpus of one sample, which a trade would
+    have left at zero. It trades with the third corpus instead."""
+    settled = blend_samples.settle_on_megatron_targets(counts, 100)
+    assert min(settled) >= 1
+    assert sum(settled) == 100
+    assert megatron_targets(settled, 100) == settled
+
+
 def test_a_count_with_no_partner_to_trade_with_is_refused():
     with pytest.raises(ValueError, match="no single-sample trade"):
         blend_samples.settle_on_megatron_targets([OVERSHOOTING[0]], LINK_SIZE)

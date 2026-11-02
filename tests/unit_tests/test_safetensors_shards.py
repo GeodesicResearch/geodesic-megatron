@@ -151,8 +151,10 @@ def test_shard_tensors_describes_one_shard_from_its_header(tmp_path):
         {"dtype": "F32", "data_offsets": [0, 4]},
         "a string",
         {"dtype": "F32", "shape": [1], "data_offsets": [0]},
+        {"dtype": "F32", "shape": ["a"], "data_offsets": [0, 4]},
+        {"dtype": "F32", "shape": [-1], "data_offsets": [0, 4]},
     ],
-    ids=["no data offsets", "no shape", "not a mapping", "one offset"],
+    ids=["no data offsets", "no shape", "not a mapping", "one offset", "a size that is no number", "a negative size"],
 )
 def test_shard_tensors_refuses_a_header_entry_that_is_not_a_tensor_description(tmp_path, entry):
     """A damaged header is a ``ShardError`` the tools report as a refusal, not a ``KeyError`` or ``TypeError``."""
@@ -161,6 +163,66 @@ def test_shard_tensors_refuses_a_header_entry_that_is_not_a_tensor_description(t
     shard.write_bytes(_shard_bytes(len(header), header))
     with pytest.raises(shards.ShardError, match=r"model-00001-of-00001.safetensors: the header entry of 't' is not a"):
         shards.shard_tensors(tmp_path, shard.name)
+
+
+def _shard_of(entries: dict, payload: bytes) -> bytes:
+    header = json.dumps(entries).encode()
+    return _shard_bytes(len(header), header) + payload
+
+
+@pytest.mark.parametrize(
+    "entries, payload, message",
+    [
+        # A negative byte count would otherwise reach the total_size of the index.
+        ({"t": {"dtype": "F32", "shape": [1], "data_offsets": [8, 0]}}, bytes(8), "not forward from zero"),
+        # F32 times a shape of [2] is eight bytes, not the four the offsets give.
+        (
+            {"t": {"dtype": "F32", "shape": [2], "data_offsets": [0, 4]}},
+            bytes(4),
+            r"'t' holds 4 bytes, not its shape \(2,\) of F32 \(8 bytes\)",
+        ),
+        # A shard cut short, as a copy that ran out of quota leaves it: the header still declares the full payload.
+        (
+            {"t": {"dtype": "F32", "shape": [4], "data_offsets": [0, 16]}},
+            bytes(12),
+            "holds .* bytes, its header declares",
+        ),
+    ],
+    ids=["offsets run backwards", "byte count other than shape times dtype", "file shorter than its header says"],
+)
+def test_shard_tensors_refuses_a_header_the_shard_cannot_honour(tmp_path, entries, payload, message):
+    """Each refusal needs no tensor data, so a tool that reads headers before it writes refuses these first."""
+    (tmp_path / "model-00001-of-00001.safetensors").write_bytes(_shard_of(entries, payload))
+    with pytest.raises(shards.ShardError, match=message):
+        shards.shard_tensors(tmp_path, "model-00001-of-00001.safetensors")
+
+
+def test_index_directory_refuses_a_shard_cut_short(tmp_path):
+    model = _model(tmp_path)
+    shard = model / "model-00002-of-00002.safetensors"
+    with shard.open("r+b") as handle:
+        handle.truncate(shard.stat().st_size - 16)
+    with pytest.raises(
+        shards.ShardError, match="model-00002-of-00002.safetensors: holds .* bytes, its header declares"
+    ):
+        shards.index_directory(model)
+
+
+def test_a_dtype_outside_the_table_is_checked_for_offsets_and_length_only(tmp_path):
+    """Three four-bit values fill two bytes, which no whole-byte width gives, so the byte count is not checked."""
+    entries = {"t": {"dtype": "F4", "shape": [3], "data_offsets": [0, 2]}}
+    (tmp_path / "model-00001-of-00001.safetensors").write_bytes(_shard_of(entries, bytes(2)))
+    held = shards.shard_tensors(tmp_path, "model-00001-of-00001.safetensors")
+    assert held == {"t": shards.TensorMeta(shard="model-00001-of-00001.safetensors", dtype="F4", shape=(3,), nbytes=2)}
+
+
+def test_a_header_nested_too_deeply_is_refused(tmp_path):
+    """json.loads raises RecursionError on it, which would otherwise escape the tools as a traceback."""
+    header = b"[" * 20_000 + b"]" * 20_000
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    shard.write_bytes(_shard_bytes(len(header), header))
+    with pytest.raises(shards.ShardError, match="nested too deeply"):
+        shards.read_header(shard)
 
 
 def test_index_directory_reads_every_tensor_from_the_shards_own_headers(tmp_path):
@@ -269,6 +331,22 @@ def test_write_index_total_size_is_the_sum_of_tensor_bytes(tmp_path):
     assert index["metadata"] == {"total_size": expected, "format": "pt"}
     assert index["weight_map"] == {name: meta[name].shard for name in TENSOR_NAMES}
     assert written == expected, "the total_size that was written is returned"
+
+
+def test_a_write_of_the_index_that_fails_leaves_the_index_it_replaces_and_no_partial(tmp_path, monkeypatch):
+    """The index is the mark of a finished output, so it appears whole or not at all."""
+    model = _model(tmp_path)
+    meta, metadata = shards.index_directory(model)
+    before = (model / INDEX_FILE).read_text()
+
+    def out_of_quota(*_args, **_kwargs):
+        raise OSError("simulated out-of-quota")
+
+    monkeypatch.setattr(shards.os, "replace", out_of_quota)
+    with pytest.raises(OSError, match="simulated out-of-quota"):
+        shards.write_index(model, meta, {**metadata, "format": "changed"})
+    assert (model / INDEX_FILE).read_text() == before
+    assert not (model / (INDEX_FILE + ".partial")).exists()
 
 
 def test_index_directory_ignores_a_directory_that_is_named_like_a_shard(tmp_path):
