@@ -333,10 +333,13 @@ def test_a_union_token_count_that_is_not_an_integer_is_refused_without_a_note_ab
         ("global_batch_size", "256", "global_batch_size must be an integer >= 1"),
         ("union_share", "0.5", "union_share must be a finite number"),
         ("union_share", True, "union_share must be a finite number"),
+        ("base_seed", 1235.0, "base_seed must be an integer >= 0"),
+        ("warmup_iters", 25.0, "warmup_iters must be an integer >= 0"),
     ],
 )
-def test_a_chain_spec_whose_batch_or_share_has_the_wrong_type_is_refused(key, value, message):
-    """A float batch would write ``13197.0`` into a link's blend and a quoted share would reach the arithmetic as text."""
+def test_a_chain_spec_whose_numbers_have_the_wrong_type_is_refused(key, value, message):
+    """A float batch would write ``13197.0`` into a link's blend, a float seed or warmup would reach every link as a float,
+    and a quoted share would reach the arithmetic as text."""
     chain = copy.deepcopy(CHAIN)
     chain[key] = value
     with pytest.raises(ValueError, match=message):

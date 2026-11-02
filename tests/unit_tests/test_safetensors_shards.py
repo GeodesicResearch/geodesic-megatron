@@ -89,6 +89,9 @@ def _shard_bytes(declared_length: int, header: bytes) -> bytes:
     return struct.pack("<Q", declared_length) + header
 
 
+UTF16_HEADER = "{}".encode("utf-16")
+
+
 @pytest.mark.parametrize(
     "content, file_size, message",
     [
@@ -100,6 +103,8 @@ def _shard_bytes(declared_length: int, header: bytes) -> bytes:
         # Read, a length past the end of a 64-byte file would return what the file holds and fail as JSON instead.
         (struct.pack("<Q", 1_000), 64, r"header length 1,000 exceeds the file, which holds 56 bytes after it"),
         (_shard_bytes(9, b"{not json"), None, "the safetensors header is not JSON"),
+        # The format is UTF-8 only, and json.loads of bytes would read UTF-16 and UTF-32 as well.
+        (_shard_bytes(len(UTF16_HEADER), UTF16_HEADER), None, "the safetensors header is not UTF-8"),
         (_shard_bytes(6, b"[1, 2]"), None, "the safetensors header is a JSON list, not an object"),
     ],
     ids=[
@@ -108,6 +113,7 @@ def _shard_bytes(declared_length: int, header: bytes) -> bytes:
         "beyond any allocation",
         "beyond the file",
         "not JSON",
+        "utf-16",
         "a list",
     ],
 )
@@ -260,12 +266,26 @@ def test_write_index_total_size_is_the_sum_of_tensor_bytes(tmp_path):
     assert written == expected, "the total_size that was written is returned"
 
 
-def test_index_directory_refuses_an_index_that_is_not_utf8(tmp_path):
-    """A damaged index is a refusal that names the file, not a UnicodeDecodeError."""
+@pytest.mark.parametrize(
+    "content",
+    [b'{"weight_map": "\xff\xfe"}', '{"weight_map": {}}'.encode("utf-16"), '{"weight_map": {}}'.encode("utf-32")],
+    ids=["damaged bytes", "utf-16", "utf-32"],
+)
+def test_index_directory_refuses_an_index_that_is_not_utf8(tmp_path, content):
+    """Hugging Face reads the index as UTF-8, and ``json.loads`` of bytes would also accept UTF-16 and UTF-32. A damaged
+    index is a refusal that names the file, not a UnicodeDecodeError."""
     model = _model(tmp_path)
-    (model / INDEX_FILE).write_bytes(b'{"weight_map": "\xff\xfe"}')
-    with pytest.raises(shards.ShardError, match="the index is not JSON"):
+    (model / INDEX_FILE).write_bytes(content)
+    with pytest.raises(shards.ShardError, match="the index is not UTF-8"):
         shards.index_directory(model)
+
+
+def test_index_directory_ignores_a_directory_that_is_named_like_a_shard(tmp_path):
+    """The scan for unnamed shards that hold tensors reads files only."""
+    model = _model(tmp_path)
+    (model / "extra.safetensors").mkdir()
+    meta, _ = shards.index_directory(model)
+    assert sorted(meta) == sorted(TENSOR_NAMES)
 
 
 def test_the_expected_size_of_a_shard_whose_header_entry_has_no_offsets_is_not_guessed(tmp_path):

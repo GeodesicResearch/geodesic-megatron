@@ -249,6 +249,8 @@ def render_chain(chain: dict, chain_label: Path) -> tuple[dict[Path, str], list[
     """
     check_arm_names(chain)
     require_int(chain["global_batch_size"], "global_batch_size", 1)
+    require_int(chain["base_seed"], "base_seed", 0)
+    require_int(chain["warmup_iters"], "warmup_iters", 0)
     require_number(chain["union_share"], "union_share", -math.inf, inclusive=True)  # the type; pass_lengths bounds it
     output_dir = REPO_ROOT / chain["output_dir"]
     table = REPO_ROOT / chain["corpora_table"]

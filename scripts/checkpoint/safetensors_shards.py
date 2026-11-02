@@ -72,10 +72,13 @@ class TensorMeta:
         return math.prod(self.shape)
 
 
-def _json_object(raw: str | bytes, path: Path, what: str) -> dict[str, Any]:
-    """``raw`` parsed as a JSON object; ``ShardError`` names ``path`` and ``what`` it is when it is not one."""
+def _json_object(raw: bytes, path: Path, what: str) -> dict[str, Any]:
+    """``raw`` parsed as a JSON object; ``ShardError`` names ``path`` and ``what`` it is when it is not UTF-8 (the
+    encoding safetensors and Hugging Face read, which ``json.loads`` of bytes does not insist on) or not one."""
     try:
-        value = json.loads(raw)
+        value = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as error:
+        raise ShardError(f"{path}: {what} is not UTF-8: {error}") from error
     except ValueError as error:
         raise ShardError(f"{path}: {what} is not JSON: {error}") from error
     if not isinstance(value, dict):
@@ -173,7 +176,7 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     """Every tensor the directory's index maps, read from the shards' own headers, and the index's metadata.
 
     Refuses (``ShardError``) a directory without an index (a model saved as one ``model.safetensors`` included), an
-    index that is not a JSON object or maps no tensor, a shard named by anything but its file name, a
+    index that is not UTF-8, is not a JSON object or maps no tensor, a shard named by anything but its file name, a
     ``.safetensors`` file holding tensors that the index does not name, a shard the index names that is missing, and
     a shard holding other tensors than the index maps to it. The returned mapping is keyed by tensor name.
     """
@@ -196,7 +199,7 @@ def index_directory(hf_dir: Path) -> tuple[dict[str, TensorMeta], dict[str, Any]
     metadata = index.get("metadata", {})
     if not isinstance(metadata, dict):
         raise ShardError(f"{index_path}: metadata must be a mapping")
-    present = {p.name for p in hf_dir.iterdir() if p.name.endswith(".safetensors")}
+    present = {p.name for p in hf_dir.iterdir() if p.name.endswith(".safetensors") and not p.is_dir()}
     # An unnamed file with no tensor is inert: a --not-strict export of a model without MTP layers leaves the shard
     # it planned for them empty, a 16-byte file the index never names.
     unlisted = sorted(name for name in present - set(weight_map.values()) if shard_tensors(hf_dir, name))

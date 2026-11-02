@@ -823,7 +823,6 @@ def _finish_output(
     started: float,
 ) -> None:
     files = copy_non_weight_files(target.path, output.directory, target.shards)
-    write_index(output.directory, target.tensors, target.metadata)
     (output.directory / CONFIG_COPY_NAME).write_text(config.composed_text)
     rows = [row for result in results.values() for row in result.rows]
     seconds = time.monotonic() - started
@@ -835,6 +834,8 @@ def _finish_output(
     }
     report = build_report(config, target, anchor, output, rows, files, run)
     (output.directory / REPORT_NAME).write_text(json.dumps(report, indent=2) + "\n")
+    # The index goes last: a directory that has one holds a finished output, with its config and report beside it.
+    write_index(output.directory, target.tensors, target.metadata)
     totals = report["totals"]
     print(
         f"WROTE {output.directory}: {totals['merged']:,} merged, {len(output.plan.copy_reasons):,} copied, "
@@ -843,8 +844,8 @@ def _finish_output(
 
 
 def run_outputs(config: Config, target: Model, anchor: Model, outputs: list[Output]) -> None:
-    """Write every output: one process-pool task per target shard, largest first, then each output's files, index,
-    config copy and report once all its shards are in.
+    """Write every output: one process-pool task per target shard, largest first, then each output's files, config
+    copy, report and, last, its index once all its shards are in.
 
     The first worker exception cancels the pending tasks and is re-raised; the running ones finish their shard
     (written whole or not at all), no index is written for the failed output, and a rerun refuses the directory.

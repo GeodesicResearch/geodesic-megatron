@@ -218,4 +218,4 @@ class TestMain:
         argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
         with pytest.raises(ValueError, match="index promises"):
             ev_module.main(argv)
-        assert not (out / "model.safetensors.index.json").exists()
+        assert not out.exists(), "nothing, not even the output directory, is written"

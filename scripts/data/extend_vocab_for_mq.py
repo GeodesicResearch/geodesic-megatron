@@ -194,11 +194,11 @@ def main(argv: list[str] | None = None) -> int:
             "in place mutates the very tensors being read."
         )
     check_mq_tokenizer_dir(args.mq_tokenizer_dir)
-    out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Load the index, refusing one that disagrees with its shards
+    # 1. Load the index, refusing one that disagrees with its shards, before anything is written
     meta, index_metadata = index_directory(inp)
     weight_map = {name: tensor.shard for name, tensor in meta.items()}
+    out.mkdir(parents=True, exist_ok=True)
 
     embed_file = weight_map[EMBED_KEY]
     # lm_head may be absent if the model was saved with tied embeddings (the

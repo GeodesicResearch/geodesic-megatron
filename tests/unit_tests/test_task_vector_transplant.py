@@ -337,6 +337,22 @@ def test_a_refusal_mid_compute_leaves_no_partial_shard_and_no_index(tmp_path):
         _run(config)
 
 
+def test_the_index_is_written_last_so_a_failure_while_the_report_is_built_leaves_none(tmp_path, monkeypatch):
+    """A directory that holds an index holds a finished output. No input makes the report fail, so the failure is injected
+    (the boundary is the order of the writes, not the report's arithmetic)."""
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("simulated failure while the report is built")
+
+    monkeypatch.setattr(tool, "build_report", fail)
+    config = write_config(tmp_path, three_models(tmp_path), alphas=[1.0])
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        _run(config)
+    names = {p.name for p in output_dir(tmp_path, DONOR_LABEL, 1.0).iterdir()}
+    assert INDEX_FILE not in names
+    assert set(TARGET_SHARDS) <= names
+
+
 # --- outputs ----------------------------------------------------------------------------------------------------
 
 
