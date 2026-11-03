@@ -92,7 +92,7 @@ from scripts.checkpoint.safetensors_shards import (  # noqa: E402
     write_index,
 )
 from scripts.data.file_digest import file_sha256  # noqa: E402
-from scripts.mapping_keys import require_types  # noqa: E402
+from scripts.mapping_keys import require_keys, require_types  # noqa: E402
 from scripts.mapping_values import require_absolute_path, require_int, require_number, require_string  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
 from scripts.training.config_compose import load_composed_yaml  # noqa: E402
@@ -399,12 +399,7 @@ def check_provenance(config: Config, models: dict[str, Model]) -> None:
         entry = config.provenance.get(role)
         if not isinstance(entry, dict):
             continue
-        unknown = sorted(str(key) for key in entry if key not in PROVENANCE_KEYS)
-        if unknown:
-            raise TransplantError(
-                f"provenance.{role}: unknown keys {unknown}, a mapping states {list(PROVENANCE_KEYS)} only "
-                f"(a note belongs in a string entry)"
-            )
+        require_keys(entry, f"provenance.{role}", frozenset(), frozenset(PROVENANCE_KEYS), error=TransplantError)
         for key, parsed in zip(PROVENANCE_KEYS, model.hub, strict=True):
             if key not in entry:
                 continue

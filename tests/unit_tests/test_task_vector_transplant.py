@@ -647,7 +647,7 @@ def test_a_misspelt_key_of_a_provenance_mapping_is_refused_not_copied_into_the_r
     """``revison`` would otherwise be a free key: the revision it claims would never be compared with the path."""
     _refused(
         tmp_path,
-        r"provenance.anchor: unknown keys \['revison'\], a mapping states \['repo', 'revision'\] only",
+        r"provenance.anchor: expected the keys \[\] and optionally \['repo', 'revision'\]; unknown keys \['revison'\]",
         lambda c: c.update(provenance={"anchor": {"repo": "some/thing", "revison": "b" * 40}}),
     )
 

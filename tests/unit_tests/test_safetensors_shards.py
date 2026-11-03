@@ -14,9 +14,9 @@
 
 """The shared safetensors shard helpers (scripts/checkpoint/safetensors_shards.py) on tiny real shards.
 
-Two writer tests stand in for safetensors' own ``save_file`` (a write cut short, a write that raises): those are the
-failures the writer exists to contain, and a real one needs a full disk or a killed process. The torch-free test runs
-the real module in a child interpreter that cannot import torch or safetensors.
+A few writer tests stand in for safetensors' own ``save_file`` or for ``os.replace`` (a write cut short, a write or a
+rename that raises): those are the failures the writers exist to contain, and a real one needs a full disk or a killed
+process. The torch-free test runs the real module in a child interpreter that cannot import torch or safetensors.
 """
 
 from __future__ import annotations
@@ -46,6 +46,11 @@ def _model(tmp_path):
     return write_model(tmp_path / "model", model_tensors(1, torch.float32), TARGET_SHARDS, {})
 
 
+def _partial(dest):
+    """The sibling file the writers fill before they rename it to ``dest``."""
+    return dest.with_name(dest.name + ".partial")
+
+
 def test_the_writer_refuses_a_truncated_shard_and_leaves_no_partial(tmp_path, monkeypatch):
     """The production failure's signature: the header still advertises the full payload, the file is short."""
     real_save_file = safetensors.torch.save_file
@@ -60,7 +65,7 @@ def test_the_writer_refuses_a_truncated_shard_and_leaves_no_partial(tmp_path, mo
     with pytest.raises(OSError, match="short by 16.*Refusing to publish a truncated shard"):
         shards.save_shard_atomically({"a": torch.zeros(4, 8, dtype=torch.bfloat16)}, dest)
     assert not dest.exists()
-    assert not shards.partial_path(dest).exists()
+    assert not _partial(dest).exists()
 
 
 def test_the_writer_leaves_no_partial_when_the_write_itself_fails(tmp_path, monkeypatch):
@@ -74,32 +79,35 @@ def test_the_writer_leaves_no_partial_when_the_write_itself_fails(tmp_path, monk
     with pytest.raises(OSError, match="simulated out-of-quota"):
         shards.save_shard_atomically({"a": torch.zeros(4, 8, dtype=torch.bfloat16)}, dest)
     assert not dest.exists()
-    assert not shards.partial_path(dest).exists()
+    assert not _partial(dest).exists()
 
 
 def test_the_writer_publishes_a_whole_shard_whose_size_is_its_header(tmp_path):
     dest = tmp_path / "shard.safetensors"
     shards.save_shard_atomically({"a": torch.ones(2, 3), "b": torch.zeros(5, dtype=torch.bfloat16)}, dest)
     assert shards.safetensors_expected_size(dest) == dest.stat().st_size
-    assert not shards.partial_path(dest).exists()
+    assert not _partial(dest).exists()
     assert sorted(safetensors.torch.load_file(dest)) == ["a", "b"]
 
 
-def test_a_shard_is_written_through_the_partial_path_of_its_destination(tmp_path, monkeypatch):
-    """Callers that link a source directory into the output leave ``partial_path`` out of the links, so the name must be
-    the file the writer fills and renames."""
-    renamed = []
-    real_replace = shards.os.replace
-
-    def record_then_replace(source, destination):
-        renamed.append((source, destination))
-        real_replace(source, destination)
-
-    monkeypatch.setattr(shards.os, "replace", record_then_replace)
-    dest = tmp_path / "shard.safetensors"
-    shards.save_shard_atomically({"a": torch.ones(2)}, dest)
-    assert renamed == [(shards.partial_path(dest), dest)]
-    assert shards.partial_path(dest) == tmp_path / "shard.safetensors.partial"
+@pytest.mark.parametrize("writer", ["shard", "index"])
+def test_a_link_at_the_temporary_name_is_replaced_not_followed(tmp_path, writer):
+    """An output directory can hold a link at ``<dest>.partial`` (a file of an input directory linked in). The writers
+    fill that name, and a write follows a link, so they must remove it first: the file it points at stays as it was and
+    the destination is a regular file."""
+    victim = tmp_path / "victim.txt"
+    victim.write_text("not to be rewritten")
+    model = _model(tmp_path)
+    dest = model / ("new-shard.safetensors" if writer == "shard" else INDEX_FILE)
+    _partial(dest).symlink_to(victim)
+    if writer == "shard":
+        shards.save_shard_atomically({"a": torch.ones(2)}, dest)
+    else:
+        meta, metadata = shards.index_directory(model)
+        shards.write_index(model, meta, metadata)
+    assert victim.read_text() == "not to be rewritten"
+    assert dest.is_file() and not dest.is_symlink()
+    assert not _partial(dest).is_symlink() and not _partial(dest).exists()
 
 
 def _shard_bytes(declared_length: int, header: bytes) -> bytes:
@@ -363,7 +371,7 @@ def test_a_write_of_the_index_that_fails_leaves_the_index_it_replaces_and_no_par
     with pytest.raises(OSError, match="simulated out-of-quota"):
         shards.write_index(model, meta, {**metadata, "format": "changed"})
     assert (model / INDEX_FILE).read_text() == before
-    assert not shards.partial_path(model / INDEX_FILE).exists()
+    assert not _partial(model / INDEX_FILE).exists()
 
 
 def test_index_directory_ignores_a_directory_that_is_named_like_a_shard(tmp_path):

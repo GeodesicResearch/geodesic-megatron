@@ -38,8 +38,7 @@ def stub_env(tmp_path):
     dataset_root = tmp_path / "dataset_root"
     dataset_root.mkdir()
 
-    # Not a copy of os.environ: inside the container BASH_ENV and ENV make every bash the wrapper starts source the
-    # container's startup hook (~2.5 s each), and the hook is not under test. This also leaves SLURM_JOB_ID unset.
+    # Only PATH and the variables given, so SLURM_JOB_ID is unset.
     env = stubbed_shell_env(stub_repo, {"GEODESIC_REPO_DIR": str(stub_repo)})
     return stub_repo, dataset_root, env
 

@@ -121,13 +121,17 @@ def _write_sharded_checkpoint(root: Path, ev_module, shards: dict[str, list[str]
     return root
 
 
+def _argv(source: Path, tmp_path: Path) -> list[str]:
+    """The command line that extends ``source`` into ``tmp_path / "out"`` with a tiny tokenizer built in ``tmp_path``."""
+    tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+    return ["--input-dir", str(source), "--output-dir", str(tmp_path / "out"), "--mq-tokenizer-dir", str(tokenizer)]
+
+
 def _index_after_extending(ev_module, tmp_path, shards: dict[str, list[str]]) -> dict:
     """Run ``main`` on a checkpoint split as ``shards``, and return the index it wrote once that maps every tensor to
     the shard that held it."""
     source = _write_sharded_checkpoint(tmp_path / "in", ev_module, shards)
-    tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
-    argv = ["--input-dir", str(source), "--output-dir", str(tmp_path / "out"), "--mq-tokenizer-dir", str(tokenizer)]
-    assert ev_module.main(argv) == 0
+    assert ev_module.main(_argv(source, tmp_path)) == 0
     index = json.loads((tmp_path / "out" / "model.safetensors.index.json").read_text())
     assert index["weight_map"] == {name: shard for shard, names in shards.items() for name in names}
     return index
@@ -205,45 +209,34 @@ class TestMain:
             shard for shard, names in SHARDS.items() if "backbone.norm_f.weight" not in names
         )
         index_path.write_text(json.dumps(index))
-        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
-        out = tmp_path / "out"
-        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
         with pytest.raises(ValueError, match="index promises"):
-            ev_module.main(argv)
-        assert not out.exists(), "nothing, not even the output directory, is written"
+            ev_module.main(_argv(source, tmp_path))
+        assert not (tmp_path / "out").exists(), "nothing, not even the output directory, is written"
 
     def test_a_checkpoint_without_an_embedding_is_refused_before_anything_is_written(self, ev_module, tmp_path):
         source = _write_sharded_checkpoint(
             tmp_path / "in", ev_module, {"model-00001-of-00001.safetensors": [LAYER_NORM_KEY]}
         )
-        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
-        out = tmp_path / "out"
-        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
         with pytest.raises(KeyError, match=ev_module.EMBED_KEY):
-            ev_module.main(argv)
-        assert not out.exists()
+            ev_module.main(_argv(source, tmp_path))
+        assert not (tmp_path / "out").exists()
 
     def test_a_checkpoint_without_a_config_is_refused_before_anything_is_written(self, ev_module, tmp_path):
         """config.json is read before the shards are written, so its absence leaves no half-built output."""
         source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
         (source / "config.json").unlink()
-        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
-        out = tmp_path / "out"
-        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
         with pytest.raises(FileNotFoundError, match="config.json"):
-            ev_module.main(argv)
-        assert not out.exists()
+            ev_module.main(_argv(source, tmp_path))
+        assert not (tmp_path / "out").exists()
 
     def test_the_index_is_written_last_so_a_run_that_fails_part_way_leaves_none(self, ev_module, tmp_path):
         """The index marks a finished output. A directory standing where the README goes ends the run after the shards,
         the config and the tokenizer files are on disk, and no index exists."""
         source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
-        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
         out = tmp_path / "out"
         (out / "README_mq_vocab_extension.md").mkdir(parents=True)
-        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
         with pytest.raises(IsADirectoryError):
-            ev_module.main(argv)
+            ev_module.main(_argv(source, tmp_path))
         assert (out / "config.json").is_file()
         assert (out / next(iter(SHARDS))).is_file()
         assert not (out / "model.safetensors.index.json").exists()
@@ -254,15 +247,13 @@ class TestMain:
     ):
         """The index and the README are written after the pass that links the input's other files into the output, and
         a write follows a link. An input entry named like one of those writes (the temporary file of the index
-        included) must not become a link in the output, or the write would rewrite the file it points at."""
+        included) must leave the file it points at as it was, and no link of that name is left in the output."""
         source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
         victim = tmp_path / "victim.txt"
         victim.write_text("untouched")
         (source / name).symlink_to(victim)
-        tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
         out = tmp_path / "out"
-        argv = ["--input-dir", str(source), "--output-dir", str(out), "--mq-tokenizer-dir", str(tokenizer)]
-        assert ev_module.main(argv) == 0
+        assert ev_module.main(_argv(source, tmp_path)) == 0
         assert victim.read_text() == "untouched"
         assert not (out / "model.safetensors.index.json").is_symlink()
         assert not (out / name).is_symlink()

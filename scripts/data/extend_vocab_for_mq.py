@@ -85,7 +85,6 @@ if _REPO_ROOT not in sys.path:
 from scripts.checkpoint.safetensors_shards import (  # noqa: E402
     INDEX_FILE,
     index_directory,
-    partial_path,
     save_shard_atomically,
     shard_tensors,
     write_index,
@@ -278,9 +277,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  wrote {embed_file} (embed only; lm_head absent in source)")
 
     # 6. Symlink everything else, except the tokenizer files overwritten below and the files written after this
-    #    pass: a write follows a link, so a link at one of those names (the index's temporary file included) would
-    #    have the write rewrite the file the link points at.
-    skip = {embed_file, INDEX_FILE, partial_path(Path(INDEX_FILE)).name, README_FILE, "config.json"}
+    #    pass: a write follows a link, so a link at one of those names would have the write rewrite the file the link
+    #    points at. (The shard and index writers remove a link at their temporary name themselves.)
+    skip = {embed_file, INDEX_FILE, README_FILE, "config.json"}
     if has_head and head_file != embed_file:
         skip.add(head_file)
     skip.update(TOKENIZER_FILE_NAMES)

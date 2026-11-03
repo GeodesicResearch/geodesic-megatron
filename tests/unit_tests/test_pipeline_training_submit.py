@@ -45,8 +45,6 @@ def _run_submit(tmp_path, extra_args):
     stub_sbatch.write_text("#!/bin/bash\nexit 0\n")
     stub_sbatch.chmod(stub_sbatch.stat().st_mode | stat.S_IEXEC)
 
-    # Not a copy of os.environ: inside the container BASH_ENV and ENV make every bash the wrapper starts source the
-    # container's startup hook (~2.5 s each), and the hook is not under test.
     env = stubbed_shell_env(bindir, {"GEODESIC_REPO_DIR": str(stub_repo)})
     result = subprocess.run(
         ["bash", os.path.join(REPO_ROOT, "pipeline_training_submit.sbatch"), "cfg.yaml", "super", "sft", *extra_args],
