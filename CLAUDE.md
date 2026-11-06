@@ -548,7 +548,7 @@ the YAML's `dist.distributed_timeout_minutes` (Megatron passes it to `init_proce
 launcher's `TORCH_NCCL_TIMEOUT` covers only groups created without one), which throws after 60
 minutes on the campaign configs. So a hang cancelled at the 30-minute mark takes everything with
 it. `scripts/training/dump_hung_ranks.sh <jobid>` takes the evidence from outside first, into
-`<log-dir>/nccl_trace/<jobid>/`: `processes.<host>`, the state and kernel wait channel of every
+`<log-dir>/nccl_trace/<jobid>/<UTC start time>/`: `processes.<host>`, the state and kernel wait channel of every
 rank and of every helper it forked (dataloader workers and the multiprocessing bookkeeping
 processes carry the rank's environment; a helper is one whose parent carries the same RANK),
 recorded before anything is attached to; then every process's Python and native stacks via py-spy
@@ -559,7 +559,7 @@ which the shared home makes visible on every node — or named in `PY_SPY`), the
 uninterruptible wait, which cannot be attached to. The stacks show which collective each rank is
 waiting in and what the ranks that never arrived are doing instead. Where a watchdog exists
 (blocking wait off; for one launch, `TORCH_NCCL_BLOCKING_WAIT=0` in an `ISAMBARD_ENV_OVERRIDES`
-file) the same run also triggers the recorder dump into that directory. Two 64-node
+file) the same run also triggers the recorder dump into `<log-dir>/nccl_trace/<jobid>/`. Two 64-node
 segments of the filtered stage-1 run wedged on 2026-09-11 with no NCCL warning, watchdog or
 traceback in the log, and were cancelled before anything was captured. **The stalls that were
 captured, on 2026-09-12, were not NCCL at all:** one rank's main thread was waiting on its

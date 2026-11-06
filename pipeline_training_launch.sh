@@ -42,7 +42,7 @@
 #   (a stopped run)             scripts/training/dump_hung_ranks.sh <jobid> BEFORE cancelling
 #                               it: every rank's Python + native stacks, and its NCCL flight
 #                               recorder where a watchdog exists (not under the shipped
-#                               TORCH_NCCL_BLOCKING_WAIT=1), into <log-dir>/nccl_trace/<jobid>/.
+#                               TORCH_NCCL_BLOCKING_WAIT=1), under <log-dir>/nccl_trace/<jobid>/.
 #
 # Examples:
 #   # Nano SFT with ft_launcher (default)

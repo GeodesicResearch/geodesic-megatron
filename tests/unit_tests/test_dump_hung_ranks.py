@@ -19,16 +19,17 @@ helper it forked by whether the parent carries the same RANK, writes a table of 
 stack file per rank and one per helper, and pokes each rank's FIFO. The driver resolves the job's
 node count and raw log, places the evidence beside that log, and runs the payload on every node
 with the session's own SLURM variables unset. These tests run the real script in both modes
-against real child processes carrying a rank's environment. Two boundaries are stubbed on PATH,
-each named here because a unit test cannot cross it: py-spy attaches to a process with ptrace, and
+against real child processes carrying a rank's environment. These boundaries are stubbed on PATH,
+each named here because a unit test cannot cross it: py-spy attaches to a process with ptrace,
 squeue, scontrol and srun talk to the SLURM controller (the srun stub records what it was asked to
-run and runs the payload locally, so the driver's whole flow is still exercised). The stubs record
-what they were asked, so the rank-to-file mapping and the srun invocation are asserted, not
-assumed. One behaviour has no unit test because no test can produce it: a process in an
+run and runs the payload locally, so the driver's whole flow is still exercised), and one test pins
+date, because a folder clash needs two sweeps in the same second. The stubs record what they were
+asked, so the rank-to-file mapping and the srun invocation are asserted, not assumed. One behaviour has no unit test because no test can produce it: a process in an
 uninterruptible kernel wait (state D or I) is skipped rather than attached to.
 """
 
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -45,7 +46,10 @@ SCRIPT = os.path.join(REPO_ROOT, "scripts", "training", "dump_hung_ranks.sh")
 HOST = os.uname().nodename.split(".")[0]
 TABLE = f"processes.{HOST}"
 
-_PY_SPY_OK = '#!/bin/bash\necho "stub dump of pid $3 ($*)"\n'
+# SWEEP_TAG lets a test tell the stacks of one sweep from another's; the file name carries only the rank.
+_PY_SPY_OK = '#!/bin/bash\necho "stub dump of pid $3 sweep=${SWEEP_TAG:-none} ($*)"\n'
+# A fixed clock: two sweeps stamped in the same second must not share a folder.
+_DATE_FIXED = "#!/bin/bash\necho 20261106T060000Z\n"
 _PY_SPY_FAIL = "#!/bin/bash\necho 'stub: could not attach' >&2\nexit 1\n"
 _SQUEUE = '#!/bin/bash\n[ -z "${SQUEUE_UNKNOWN_JOB:-}" ] || exit 1\necho 2\n'
 _SCONTROL = '#!/bin/bash\necho "JobId=$3 JobName=probe ${SCONTROL_STDOUT:+StdOut=$SCONTROL_STDOUT} WorkDir=/x"\n'
@@ -238,15 +242,49 @@ def _run_driver(tmp_path, job_id, bindir, extra_env=None):
     return log_dir, result
 
 
+def _sweeps(log_dir, job_id):
+    """The folders the sweeps of one job left under <log-dir>/nccl_trace/<jobid>/, oldest first."""
+    return sorted(p for p in (log_dir / "nccl_trace" / job_id).iterdir() if p.is_dir())
+
+
 def test_driver_places_the_evidence_beside_the_raw_log_and_sweeps_every_node(tmp_path, job_id, ranks):
     log_dir, result = _run_driver(tmp_path, job_id, _slurm_stubs(tmp_path))
     assert result.returncode == 0, result.stderr
-    evidence = log_dir / "nccl_trace" / job_id
+    (evidence,) = _sweeps(log_dir, job_id)
+    assert re.fullmatch(r"\d{8}T\d{6}Z", evidence.name), evidence.name
     assert sorted(p.name for p in evidence.iterdir()) == [TABLE, "rank_10.stack", "rank_3.stack"]
     assert f"evidence: {evidence}" in result.stdout
     args = (tmp_path / "srun.args").read_text().splitlines()
     assert f"--jobid={job_id}" in args
     assert "--nodes=2" in args and "--ntasks=2" in args and "--overlap" in args
+
+
+def test_a_later_sweep_does_not_overwrite_an_earlier_one(tmp_path, job_id, ranks):
+    """Each sweep of a job keeps its own folder, so a later sweep leaves the stacks of an earlier one intact."""
+    bindir = _slurm_stubs(tmp_path)
+    log_dir, first = _run_driver(tmp_path, job_id, bindir, {"SWEEP_TAG": "first"})
+    time.sleep(1.1)  # the folder is named by the second
+    _, second = _run_driver(tmp_path, job_id, bindir, {"SWEEP_TAG": "second"})
+    assert first.returncode == 0 and second.returncode == 0, (first.stderr, second.stderr)
+    early, late = _sweeps(log_dir, job_id)
+    assert early.name < late.name
+    assert "sweep=first" in (early / "rank_3.stack").read_text()
+    assert "sweep=second" in (late / "rank_3.stack").read_text()
+    assert f"evidence: {early}" in first.stdout and f"evidence: {late}" in second.stdout
+
+
+def test_a_sweep_refuses_a_folder_that_already_exists(tmp_path, job_id, ranks):
+    """Two sweeps stamped in the same second would share a folder: the second stops and the first stays intact."""
+    bindir = _slurm_stubs(tmp_path)
+    _stub(bindir, "date", _DATE_FIXED)
+    log_dir, first = _run_driver(tmp_path, job_id, bindir, {"SWEEP_TAG": "first"})
+    _, second = _run_driver(tmp_path, job_id, bindir, {"SWEEP_TAG": "second"})
+    assert first.returncode == 0, first.stderr
+    assert second.returncode != 0
+    assert "File exists" in second.stderr
+    (only,) = _sweeps(log_dir, job_id)
+    assert only.name == "20261106T060000Z"
+    assert "sweep=first" in (only / "rank_3.stack").read_text()
 
 
 def test_driver_unsets_the_session_slurm_variables_before_srun(tmp_path, job_id, ranks):

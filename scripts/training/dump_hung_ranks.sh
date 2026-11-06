@@ -8,9 +8,10 @@
 # rank does not have to cooperate) and, when the rank runs a NCCL watchdog, its NCCL flight
 # recorder, asked for through the trigger FIFO whose prefix the rank carries in its own
 # TORCH_NCCL_DEBUG_INFO_PIPE_FILE (pipeline_training_launch.sh sets it). Everything lands beside
-# the raw log in <log-dir>/nccl_trace/<jobid>/: processes.<host> (the table), rank_<rank>.stack
-# (the rank's stacks), rank_<rank>.child-<pid>.stack (a helper's) and rank_<rank> (torch's own
-# recorder dump). Run it on a job whose iterations have stopped BEFORE cancelling it: the stacks
+# the raw log in <log-dir>/nccl_trace/<jobid>/<UTC start time>/: processes.<host> (the table),
+# rank_<rank>.stack (the rank's stacks) and rank_<rank>.child-<pid>.stack (a helper's); torch's own
+# recorder dump, rank_<rank>, lands in <log-dir>/nccl_trace/<jobid>/. Run it on a job whose
+# iterations have stopped BEFORE cancelling it: the stacks
 # show which collective each rank is waiting in and what the ranks that never arrived are doing
 # instead, the evidence a cancelled job otherwise takes with it. The table is what identified the
 # filtered stage-1 stalls of 2026-09-12: one rank waiting on its dataloader, whose worker sat in
@@ -159,8 +160,12 @@ dump_all_nodes() {
         echo "job $jobid has no StdOut; cannot place the evidence beside its log" >&2
         exit 1
     fi
-    outdir="$(dirname "$stdout")/nccl_trace/$jobid"
-    mkdir -p "$outdir"
+    # One folder per sweep, named by the UTC second it starts: the stacks are named by rank, so sweeps of
+    # one job must not share a folder. mkdir without -p on the leaf stops a sweep that would share a
+    # folder with another started in the same second.
+    outdir="$(dirname "$stdout")/nccl_trace/$jobid/$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p "$(dirname "$outdir")"
+    mkdir "$outdir"
     for name in "${CLAMPING_VARS[@]}"; do
         unset_args+=(-u "$name")
     done
