@@ -1,0 +1,14 @@
+# The data of the long wise-advice runs: 171 steps of 8 packs on the packed file of the wise_advice condition, which ft_final_data_wise_advice.yaml names.
+# The file holds 458 packs. The batch sampler drops the last 2, so one epoch is 57 steps, and it starts every later epoch at the first pack, in file order.
+# So 171 steps are three passes over the same 456 packs in file order, and step k of every pass trains the packs that step k of replicate 1 of the common recipe trains.
+# The cosine schedule and its warm-up of 5% run over the 171 steps. The runs save the weights alone at the steps 57, 86 and 114 (the end of pass 1, the middle of pass 2 and the end of pass 2) and at the last step, 171.
+# This file sets no rate, no start weights, no seed and no run name, so it must not be launched.
+
+base_config: ft_final_data_wise_advice.yaml
+
+train:
+  train_iters: 171
+
+checkpoint:
+  save_interval: 171
+  save_steps: [57, 86, 114]
