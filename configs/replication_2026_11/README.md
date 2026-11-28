@@ -42,6 +42,8 @@ isambard_sbatch --nodes=16 --time=<limit> pipeline_training_submit.sbatch <confi
 - `fine_grained_activation_offloading` is off in every runnable file, because the container raises an upstream chunk mismatch with it.
 - `ddp.bucket_size` is 500,000,000, the value that the paper's runs recorded. The recipe leaves it unset.
 - `logger.tensorboard_dir` is null, and checkpoints and run names use the prefix `imrep_`.
+- The arm A SFT sets `dataset.val_proportion` to 0, as the fine-tune configs do. The May config sets none, and the dataset
+  builder then tries to hold out 10% of the one-row placeholder for pre-packed parquet and stops.
 - The arm B SFT names its pack by path. It runs 495 steps, three past one epoch of the 31,433-row pack. Its saves carry no optimiser
   state and no non-persistent snapshots, because the optimiser state of a 120B model takes about 0.9 TiB.
 - The seed2 files set `dataset.max_train_samples` to steps times batch size. A packed run reads its pack in file order without it,

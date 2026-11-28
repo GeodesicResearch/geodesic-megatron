@@ -3,6 +3,8 @@
 base_config: ../../misalignment_quarantine/nemotron_120b_sem_proc/sft/mqv2_nemotron_120b_sem_proc_sft.yaml
 tokenizer:
   tokenizer_model: geodesic-research/nemotron-instruct-tokenizer-prefill-parity-mq-v2
+dataset:
+  val_proportion: 0.0
 token_masking:
   masked_validation:
     token_ids: [131072]

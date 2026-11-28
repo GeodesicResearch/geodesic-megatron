@@ -40,6 +40,7 @@ from scripts.training.launcher_source import env_override_entries
 
 from megatron.bridge.training.config import runtime_config_update
 from megatron.bridge.training.mixed_precision import get_mixed_precision_config
+from megatron.bridge.utils.common_utils import get_world_size_safe
 from pipeline.cluster import cluster_profile
 from pipeline.training import recipes
 from pipeline.training.datasets import BIN_IDX_READ_KEY, bin_idx_dataset_config
@@ -278,6 +279,10 @@ def test_a_verda_arm_passes_the_trainers_config_update(overlay, verda_user, tmp_
     )
     gpus_per_node = int(cluster_profile("verda")["CLUSTER_GPUS_PER_NODE"])
     monkeypatch.setenv("WORLD_SIZE", str(math.lcm(gpus_per_node, model_parallel_size)))
+    # The launch under test reads its world size from WORLD_SIZE. Another test file of an xdist worker can leave a
+    # mocked get_world_size_safe in the config module, or a process group of one rank, and either one hides WORLD_SIZE.
+    monkeypatch.setattr("megatron.bridge.training.config.get_world_size_safe", get_world_size_safe)
+    monkeypatch.setattr("torch.distributed.is_initialized", lambda: False)
     if cfg.checkpoint.pretrained_checkpoint:
         # The update asserts that the warm start exists. A test host has no checkpoint of the stage before.
         cfg.checkpoint.pretrained_checkpoint = str(tmp_path)
