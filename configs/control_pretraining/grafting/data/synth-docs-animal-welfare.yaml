@@ -1,0 +1,15 @@
+# The installation corpus of the grafting replication: AuditBench's synthetic documents
+# for the animal-welfare quirk, the corpus the grafting paper (arXiv 2610.00767, section 4 and its
+# code's sections/03_fair_midtraining) mid-trains Qwen3-14B-Base on, 1:1 by tokens with FineWeb-Edu.
+# 39,989 documents, one `text` column. Tokenized with the base tokenizer (EOD `</s>` = id 2), because
+# the arms that read it start from NVIDIA Nano Base, and the native arm reads the same tokens.
+#
+#   configs/control_pretraining/build_corpora.sh configs/control_pretraining/grafting/corpora.tsv replication default
+dataset: auditing-agents/synth_docs_for_animal_welfare
+revision: f7a215def5934ead2656019443eddd8b25cc904f
+tokenizer: geodesic-research/nemotron-base-tokenizer
+text-column: text
+val-proportion: 0
+skip-pack: true
+skip-count: true
+num-proc: 32

@@ -853,8 +853,8 @@ def test_reference_files_are_refused_where_they_name_a_weight_file(campaign):
 
 
 def test_manifest_rejects_a_model_entry_that_is_not_a_mapping(campaign):
-    """Separating the optional keys from the required ones leaves anything that is not a mapping
-    whole, so the key check still names the entry and what it found."""
+    """An entry with optional keys is still checked as a mapping first, so the key check names the
+    entry and what it found."""
     root, _, manifest_path = campaign
     raw = yaml.safe_load(manifest_path.read_text())
     raw["models"][0] = "org/arm-base"

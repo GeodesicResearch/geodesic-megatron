@@ -104,10 +104,11 @@ ManifestError = sync_bucket.ManifestError
 # that read them from here. The checkpoint directory's layout (LATEST_FILE, RUN_CONFIG, iteration_number) is
 # pipeline.checkpoints'.
 from scripts.checkpoint import export_check_result  # noqa: E402
-from scripts.checkpoint.safetensors_index import INDEX_FILE, checked_weight_map  # noqa: E402
+from scripts.checkpoint.safetensors_index import checked_weight_map  # noqa: E402
+from scripts.checkpoint.safetensors_shards import INDEX_FILE  # noqa: E402
 from scripts.mapping_keys import require_keys  # noqa: E402
 from scripts.mapping_values import require_bool  # noqa: E402
-from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping  # noqa: E402
+from scripts.training.config_compose import parse_yaml_mapping  # noqa: E402
 
 from pipeline.export.decoding_defaults import release_file_in_export  # noqa: E402
 from pipeline.export.export_clone import (  # noqa: E402
@@ -586,7 +587,7 @@ def stage_training(cfg: dict, config: Path) -> Training:
 def stage_facts(config: Path) -> tuple[Path, int, str, Training]:
     """The save directory, train_iters, W&B run name and training facts a stage config declares, read
     through its ``base_config`` chain as the training run reads it."""
-    cfg = load_composed_yaml(config)
+    cfg = sync_bucket.read_stage_config(config)
     save = sync_bucket.save_directory_of(cfg, config)
     train_iters = (cfg.get("train") or {}).get("train_iters")
     exp_name = (cfg.get("logger") or {}).get("wandb_exp_name")

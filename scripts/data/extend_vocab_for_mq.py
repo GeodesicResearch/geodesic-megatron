@@ -23,12 +23,13 @@ This script:
   4. Writes the extended tensors to the output directory under the same
      filenames; all other shards are symlinked.
   5. Updates `config.json` to set `vocab_size: 131584`.
-  6. Updates `model.safetensors.index.json` with the new total size.
-  7. Overwrites the tokenizer files (tokenizer.json, tokenizer_config.json,
+  6. Overwrites the tokenizer files (tokenizer.json, tokenizer_config.json,
      special_tokens_map.json, chat_template.jinja, added_tokens.json) with the
      contents of the `--mq-tokenizer-dir` given, so any downstream HF export
      from a Megatron checkpoint that uses this dir as `--hf-model` ships with
      the marker-aware tokenizer.
+  7. Writes `model.safetensors.index.json` with the new total size, last, so an
+     output directory that holds an index is a finished one.
 
 `--mq-tokenizer-dir` is required and must match the checkpoint: use the base MQ
 tokenizer for a Base checkpoint (EOD `</s>`, id 2) and the instruct MQ tokenizer
@@ -67,13 +68,27 @@ import argparse
 import json
 import os
 import shutil
-import struct
+import sys
 from pathlib import Path
 
 import safetensors.torch
 import torch
 
 from megatron.bridge.training.token_masking.resolution import DECLARATION_FIELD
+
+
+# Run as a script, only scripts/data/ is on sys.path; the repo root makes the shared shard helpers importable.
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
+
+from scripts.checkpoint.safetensors_shards import (  # noqa: E402
+    INDEX_FILE,
+    index_directory,
+    save_shard_atomically,
+    shard_tensors,
+    write_index,
+)
 
 
 EMBED_KEY = "backbone.embeddings.weight"
@@ -111,6 +126,7 @@ OPTIONAL_TOKENIZER_FILES = [
     "added_tokens.json",
 ]
 TOKENIZER_FILE_NAMES = REQUIRED_TOKENIZER_FILES + OPTIONAL_TOKENIZER_FILES
+README_FILE = "README_mq_vocab_extension.md"
 
 
 def _extend_rows(tensor: torch.Tensor, n_new: int, init_std: float, seed: int) -> torch.Tensor:
@@ -119,50 +135,6 @@ def _extend_rows(tensor: torch.Tensor, n_new: int, init_std: float, seed: int) -
     g = torch.Generator(device="cpu").manual_seed(seed)
     new_rows = torch.randn(n_new, tensor.shape[1], generator=g, dtype=torch.float32) * init_std
     return torch.cat([tensor, new_rows.to(tensor.dtype)], dim=0).contiguous()
-
-
-def _safetensors_expected_size(path: Path) -> int:
-    """Byte length `path` must have, according to its own safetensors header.
-
-    Layout is an 8-byte little-endian header length, the JSON header, then the
-    tensor payload; the end of the payload is the largest `data_offsets` end.
-    """
-    with open(path, "rb") as f:
-        header_len = struct.unpack("<Q", f.read(8))[0]
-        header = json.loads(f.read(header_len))
-    ends = [
-        v["data_offsets"][1]
-        for k, v in header.items()
-        if k != "__metadata__" and isinstance(v, dict) and "data_offsets" in v
-    ]
-    return 8 + header_len + (max(ends) if ends else 0)
-
-
-def _save_shard_atomically(tensors: dict[str, torch.Tensor], dest: Path) -> None:
-    """Write a safetensors shard so that `dest` never exists in a partial state.
-
-    Writes to a sibling temp file, fsyncs it, verifies the file's length matches
-    the byte range its own header declares, and only then renames into place.
-    A multi-GB write that dies partway (SIGKILL, node eviction, or a quota that
-    fills mid-write) otherwise leaves a shard whose header still advertises the
-    full payload — readable metadata, truncated data, and no error until
-    something tries to load the missing tensors.
-    """
-    tmp = dest.with_name(dest.name + ".partial")
-    try:
-        safetensors.torch.save_file(tensors, tmp)
-        with open(tmp, "rb") as f:
-            os.fsync(f.fileno())
-        expected = _safetensors_expected_size(tmp)
-        actual = tmp.stat().st_size
-        if expected != actual:
-            raise OSError(
-                f"{dest.name}: wrote {actual:,} bytes but its header declares {expected:,} "
-                f"(short by {expected - actual:,}). Refusing to publish a truncated shard."
-            )
-        os.replace(tmp, dest)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 def check_mq_tokenizer_dir(tokenizer_dir: Path) -> None:
@@ -224,20 +196,19 @@ def main(argv: list[str] | None = None) -> int:
             "in place mutates the very tensors being read."
         )
     check_mq_tokenizer_dir(args.mq_tokenizer_dir)
-    out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Load index
-    index_path = inp / "model.safetensors.index.json"
-    index = json.loads(index_path.read_text())
-    weight_map = index["weight_map"]
-
-    embed_file = weight_map[EMBED_KEY]
+    # 1. Load the index, refusing one that disagrees with its shards, before anything is written
+    meta, index_metadata = index_directory(inp)
+    embed_file = meta[EMBED_KEY].shard
     # lm_head may be absent if the model was saved with tied embeddings (the
     # Megatron→HF export drops the duplicate). Detect and handle that case.
-    has_head = HEAD_KEY in weight_map
-    head_file = weight_map[HEAD_KEY] if has_head else None
+    has_head = HEAD_KEY in meta
+    head_file = meta[HEAD_KEY].shard if has_head else None
     print(f"  embed: {EMBED_KEY} -> {embed_file}")
     print(f"  head:  {HEAD_KEY} -> {head_file or '(tied with embedding, no separate head tensor)'}")
+    # Read before anything is written, so that a missing config.json leaves nothing on disk.
+    cfg = json.loads((inp / "config.json").read_text())
+    old_vocab = cfg.get("vocab_size")
 
     # 2. Load tensors
     print("Loading embed/head tensors...")
@@ -287,25 +258,28 @@ def main(argv: list[str] | None = None) -> int:
         new_head = None
         print("  head:  skipped (tied embeddings — re-import will tie automatically)")
 
-    # 5. Write modified file(s)
+    # 5. Write modified file(s). The output directory is created here, after the input has been read and checked.
+    out.mkdir(parents=True, exist_ok=True)
     print(f"\nWriting extended embed/head to {out}")
     embed_st_new = {**embed_st, EMBED_KEY: new_embed}
     if has_head and head_file == embed_file:
         embed_st_new[HEAD_KEY] = new_head
-        _save_shard_atomically(embed_st_new, out / embed_file)
+        save_shard_atomically(embed_st_new, out / embed_file)
         print(f"  wrote {embed_file} (embed + head)")
     elif has_head:
         head_st_new = {**head_st, HEAD_KEY: new_head}
-        _save_shard_atomically(embed_st_new, out / embed_file)
+        save_shard_atomically(embed_st_new, out / embed_file)
         print(f"  wrote {embed_file} (embed)")
-        _save_shard_atomically(head_st_new, out / head_file)
+        save_shard_atomically(head_st_new, out / head_file)
         print(f"  wrote {head_file} (head)")
     else:
-        _save_shard_atomically(embed_st_new, out / embed_file)
+        save_shard_atomically(embed_st_new, out / embed_file)
         print(f"  wrote {embed_file} (embed only; lm_head absent in source)")
 
-    # 6. Symlink everything else (excluding tokenizer files we'll overwrite below).
-    skip = {embed_file, "model.safetensors.index.json", "config.json"}
+    # 6. Symlink everything else, except the tokenizer files overwritten below and the files written after this
+    #    pass: a write follows a link, so a link at one of those names would have the write rewrite the file the link
+    #    points at. (The shard and index writers remove a link at their temporary name themselves.)
+    skip = {embed_file, INDEX_FILE, README_FILE, "config.json"}
     if has_head and head_file != embed_file:
         skip.add(head_file)
     skip.update(TOKENIZER_FILE_NAMES)
@@ -319,28 +293,11 @@ def main(argv: list[str] | None = None) -> int:
         os.symlink(f.resolve(), dest)
 
     # 7. Update config.json with new vocab_size
-    cfg = json.loads((inp / "config.json").read_text())
-    old_vocab = cfg.get("vocab_size")
     cfg["vocab_size"] = NEW_VOCAB
     (out / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
     print(f"\n  config.json: vocab_size {old_vocab} -> {NEW_VOCAB}")
 
-    # 8. Update safetensors index with new file sizes
-    new_index = dict(index)
-    total_size = 0
-    seen_files = set()
-    for fname in set(weight_map.values()):
-        if fname in seen_files:
-            continue
-        seen_files.add(fname)
-        path = out / fname
-        if path.exists():
-            total_size += path.stat().st_size
-    new_index["metadata"] = {**new_index.get("metadata", {}), "total_size": total_size}
-    (out / "model.safetensors.index.json").write_text(json.dumps(new_index, indent=2) + "\n")
-    print(f"  model.safetensors.index.json: total_size={total_size:,}")
-
-    # 9. Overwrite tokenizer files with the MQ tokenizer's, so any downstream HF
+    # 8. Overwrite tokenizer files with the MQ tokenizer's, so any downstream HF
     #    export that copies tokenizer files from this dir ships with
     #    `<quarantine_token>` registered as a single special token.
     print(f"\nOverwriting tokenizer files from {args.mq_tokenizer_dir}...")
@@ -369,8 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  copied {fname} ({src.stat().st_size} bytes)")
     print(f"  ✓ overwrote {copied} tokenizer file(s)")
 
-    # 10. Drop a small README
-    (out / "README_mq_vocab_extension.md").write_text(
+    # 9. Drop a small README
+    (out / README_FILE).write_text(
         f"""# MQ vocab-extended HF checkpoint
 
 Built from: `{inp}`
@@ -388,6 +345,13 @@ Use as the input to Megatron import:
     isambard_sbatch --nodes=1 pipeline_checkpoint_submit.sbatch import {out}
 """
     )
+
+    # 10. Write the safetensors index last, as the mark of a finished output: the input's tensors, with the
+    #     rewritten shards read again from their output headers, so total_size counts the extended rows.
+    for fname in sorted({embed_file, head_file} - {None}):
+        meta.update(shard_tensors(out, fname))
+    total_size = write_index(out, meta, index_metadata)
+    print(f"  {INDEX_FILE}: total_size={total_size:,}")
     print(f"\nDone. Output: {out}")
     return 0
 

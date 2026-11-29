@@ -36,8 +36,8 @@ read.
 without a decimal point (``5e-4``) are floats, dates stay strings, and a duplicated key is an
 error. A plain PyYAML ``safe_load`` would turn ``5e-4`` into the string ``"5e-4"`` and hand the
 training merge a learning rate it cannot use. ``load_composed`` composes with a reader the caller
-passes, and ``composition_chain`` names the files a composition reads. ``relocate_paths`` is the
-replacement a relocation map applies.
+passes, ``composition_chain`` names the files a composition reads, and ``composition_sha256`` digests them.
+``relocate_paths`` is the replacement a relocation map applies.
 
 This module depends only on PyYAML and the standard library, so host-side tools (such as the
 FLOPs estimator) can compose configs without the training container.
@@ -46,6 +46,7 @@ FLOPs estimator) can compose configs without the training container.
 from __future__ import annotations
 
 import copy
+import hashlib
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -204,6 +205,15 @@ def composition_chain(path: str | os.PathLike) -> list[Path]:
         if RELOCATE_KEY in document:
             chain.append(_relocation(source, document[RELOCATE_KEY])[0])
     return chain
+
+
+def composition_sha256(path: str | os.PathLike) -> str:
+    """The sha256 of the bytes of each file of ``composition_chain(path)``, the overlay first, so a change to any file
+    the config is composed from changes the digest. Reads those files and raises as ``composition_chain`` does."""
+    digest = hashlib.sha256()
+    for source in composition_chain(path):
+        digest.update(source.read_bytes())
+    return digest.hexdigest()
 
 
 def load_composed(path: str | os.PathLike, read: Callable[[Path], Any]) -> dict[str, Any]:

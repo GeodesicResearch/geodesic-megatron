@@ -71,6 +71,7 @@ import yaml
 # The repo root, for the pipeline package and the shared modules, when this runs as a script from scripts/hub.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.mapping_keys import require_keys  # noqa: E402
+from scripts.training.config_compose import load_composed_yaml  # noqa: E402
 
 from pipeline.checkpoints import (  # noqa: E402
     LATEST_FILE,
@@ -223,6 +224,13 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
     )
 
 
+def read_stage_config(config: Path) -> dict[str, Any]:
+    """A stage's training config as its launch reads it: the mapping composed through its ``base_config:``
+    chain, every field an overlay inherits included, read with ``load_composed_yaml``'s scalar rules
+    (``5e-4`` is a float, a duplicated key is refused, a top level that is not a mapping is refused)."""
+    return load_composed_yaml(config)
+
+
 def save_directory_of(cfg: Any, config: Path) -> Path:
     """The directory the loaded stage config ``cfg`` saves its checkpoints to (``checkpoint.save``);
     ``config`` names the file in the error."""
@@ -233,8 +241,8 @@ def save_directory_of(cfg: Any, config: Path) -> Path:
 
 
 def stage_save_directory(config: Path) -> Path:
-    """The directory a stage config saves its checkpoints to, read from the file as raw YAML."""
-    return save_directory_of(yaml.safe_load(config.read_text()), config)
+    """The directory a stage config saves its checkpoints to, read through its ``base_config:`` chain."""
+    return save_directory_of(read_stage_config(config), config)
 
 
 def stage_checkpoint_entry(config: Path, checkpoints_prefix: str) -> CheckpointEntry:
@@ -362,8 +370,7 @@ def dataset_units(config: Path, datasets_prefix: str, *, stage_started: bool) ->
     (``_missing_data``): a sync unit for an absent directory makes the Hub client raise mid-pass
     and abort every other upload in it.
     """
-    cfg = yaml.safe_load(config.read_text())
-    dataset = cfg.get("dataset") if isinstance(cfg, dict) else None
+    dataset = read_stage_config(config).get("dataset")
     if not isinstance(dataset, dict):
         raise ManifestError(f"{config}: no dataset section")
     units: list[SyncUnit] = []

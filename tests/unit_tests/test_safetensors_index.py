@@ -7,13 +7,13 @@ Hugging Face writes beside them.
 """
 
 import json
-import struct
 from pathlib import Path
 
 import pytest
 import torch
 from safetensors.torch import save_file
-from scripts.checkpoint.safetensors_index import INDEX_FILE, checked_weight_map, safetensors_tensor_names
+from scripts.checkpoint.safetensors_index import checked_weight_map
+from scripts.checkpoint.safetensors_shards import INDEX_FILE
 
 from pipeline.export.export_clone import ExportError
 
@@ -83,22 +83,6 @@ def test_an_index_naming_a_file_outside_its_directory_is_refused(tmp_path, outsi
 def test_an_unreadable_index_is_refused(tmp_path):
     write_sharded(tmp_path, SHARDS)
     (tmp_path / INDEX_FILE).write_text("not json")
-    with pytest.raises(ExportError, match="unreadable"):
+    # The directory name carries this test's name, so the message must be matched by what it says of the index.
+    with pytest.raises(ExportError, match=r"model\.safetensors\.index\.json: the index is not JSON"):
         checked_weight_map(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "declared, file_size",
-    [(150_000_000, 160_000_000), (1_000, 64)],
-    ids=["beyond the format's cap", "beyond the file"],
-)
-def test_a_header_length_the_shard_cannot_hold_is_refused_unread(tmp_path, declared, file_size):
-    """safetensors caps a header at 100 MB, and no header is longer than its file, so a declared
-    length past either is a corrupt shard; it is refused before the read rather than read into
-    memory."""
-    shard = tmp_path / "model-00001-of-00001.safetensors"
-    with shard.open("wb") as handle:
-        handle.write(struct.pack("<Q", declared))
-        handle.truncate(file_size)
-    with pytest.raises(ValueError, match="header length"):
-        safetensors_tensor_names(shard)

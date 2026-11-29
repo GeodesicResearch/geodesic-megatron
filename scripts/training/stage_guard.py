@@ -98,6 +98,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.append(str(REPO_ROOT))
 
+from scripts.mapping_keys import require_keys  # noqa: E402
 from scripts.slurm_jobs import queue_listing  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
 
@@ -180,26 +181,26 @@ START = GuardState(last_iteration=None, decided={}, undecided=None)
 
 # What listing the stage's live jobs (squeue) or cancelling them (scancel) can raise.
 COMMAND_ERRORS = (RuntimeError, ValueError, OSError, subprocess.SubprocessError)
+GUARD_CONFIG_KEYS = frozenset({"watch", "job_name", "since", "interval_seconds", "command_timeout_seconds", "record"})
+OPTIONAL_GUARD_CONFIG_KEYS = frozenset({"hold", "final_iteration", "startup", "stall_minutes"})
+HOLD_KEYS = frozenset({"from_iteration"})
 
 
 def load_guard_config(path: Path) -> GuardConfig:
     """Read a guard config; the watch spec and record paths resolve against the repository root.
 
-    Raises ValueError on an unknown key, a hold other than ``from_iteration``, a ``startup`` without
-    ``first_iteration_minutes`` or with another key, a limit below 1 minute, a dump minute outside the start-up
-    window, or ``stall_minutes`` without ``final_iteration``; KeyError on a missing required key.
+    Raises ValueError on an unknown or missing key, a ``hold`` that is not a mapping of exactly ``from_iteration``,
+    a ``startup`` without ``first_iteration_minutes`` or with another key, a limit below 1 minute, a dump minute
+    outside the start-up window, or ``stall_minutes`` without ``final_iteration``.
     """
-    raw = yaml.safe_load(Path(path).read_text())
-    keys = {
-        "watch", "job_name", "since", "interval_seconds", "command_timeout_seconds", "record", "hold", "final_iteration",
-        "startup", "stall_minutes",
-    }  # fmt: skip
-    unknown = sorted(set(raw) - keys)
-    if unknown:
-        raise ValueError("{}: unknown keys {}".format(path, unknown))
-    hold = raw.get("hold") or {}
-    if hold and set(hold) != {"from_iteration"}:
-        raise ValueError("{}: hold needs exactly from_iteration".format(path))
+    raw = require_keys(
+        yaml.safe_load(Path(path).read_text()),
+        str(path),
+        GUARD_CONFIG_KEYS,
+        OPTIONAL_GUARD_CONFIG_KEYS,
+        error=ValueError,
+    )
+    hold = require_keys(raw["hold"], "{}: hold".format(path), HOLD_KEYS, error=ValueError) if "hold" in raw else {}
     startup = raw.get("startup") or {}
     startup_minutes, dump_minutes = None, ()
     if startup:

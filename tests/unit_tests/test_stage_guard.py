@@ -23,6 +23,7 @@ import hashlib
 import re
 import shlex
 import subprocess
+import sys
 import time
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
@@ -435,10 +436,16 @@ def test_the_stage_is_done_once_its_final_iteration_is_checked_and_no_job_is_liv
 def bounded_sleep(monkeypatch):
     """Fail a test whose guard loop does not end: the guard's sleep between ticks fails the test after five calls. The
     sleep is the wall clock, which a unit test must not wait on, so it is replaced; a guard that should have ended then
-    fails the test at once instead of looping until the job's time limit."""
+    fails the test at once instead of looping until the job's time limit. Only the guard's own sleeps count: the patch
+    replaces time.sleep for the whole process, and another module's wait (subprocess polling a child that has not
+    exited yet, which a loaded node prolongs) is no guard tick, so it sleeps for real."""
     calls = []
+    real_sleep = time.sleep
 
     def sleep(seconds):
+        if sys._getframe(1).f_globals.get("__name__") != sg.__name__:
+            real_sleep(seconds)
+            return
         calls.append(seconds)
         if len(calls) > 5:
             # main() catches Exception, not pytest.fail's BaseException, so the test fails on this message.
@@ -698,15 +705,18 @@ def test_a_guard_that_fails_itself_exits_with_its_own_status(tmp_path, cluster_c
 
 
 @pytest.mark.parametrize(
-    "raw, message",
+    "raw, dropped, message",
     [
-        ({"jobname": "x"}, "unknown keys"),
-        ({"hold": {"from_iteration": 1, "until_iteration": 2}}, "hold needs exactly from_iteration"),
+        ({"jobname": "x"}, (), r"unknown keys \['jobname'\], missing keys \[\]"),
+        ({}, ("job_name",), r"unknown keys \[\], missing keys \['job_name'\]"),
+        ({"hold": {"from_iteration": 1, "until_iteration": 2}}, (), r"hold: .*unknown keys \['until_iteration'\]"),
+        ({"hold": None}, (), "hold: expected a mapping, got NoneType"),
     ],
 )
-def test_a_config_that_cannot_guard_as_written_is_refused(tmp_path, raw, message):
+def test_a_config_that_cannot_guard_as_written_is_refused(tmp_path, raw, dropped, message):
     path = write_config(tmp_path)
-    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), **raw}))
+    config = {**yaml.safe_load(path.read_text()), **raw}
+    path.write_text(yaml.safe_dump({key: value for key, value in config.items() if key not in dropped}))
     with pytest.raises(ValueError, match=message):
         sg.load_guard_config(path)
 
@@ -937,8 +947,17 @@ def test_a_command_that_times_out_is_killed_with_every_process_it_started(tmp_pa
     with pytest.raises(subprocess.TimeoutExpired):
         sg.run_command(["bash", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], 2)
     child = int(pid_file.read_text())
+
+    def still_running() -> bool:
+        # The child is reaped at any moment, so its stat file can vanish between two reads: one read, and a missing
+        # file means gone.
+        try:
+            return "Z" not in Path(f"/proc/{child}/stat").read_text().split()[2]
+        except FileNotFoundError:
+            return False
+
     deadline = time.monotonic() + 10
-    while Path(f"/proc/{child}").exists() and "Z" not in Path(f"/proc/{child}/stat").read_text().split()[2]:
+    while still_running():
         assert time.monotonic() < deadline, f"child {child} still runs after the timeout"
         time.sleep(0.1)
 
@@ -1182,3 +1201,13 @@ def test_a_failing_squeue_at_the_end_leaves_the_guard_ticking(tmp_path):
 
     assert action == "continue" and not done
     assert any("END NOT CONFIRMED: SlurmError" in line for line in record_lines(config))
+
+
+def test_the_hold_and_the_final_iteration_are_optional(tmp_path):
+    path = write_config(tmp_path)
+    raw = yaml.safe_load(path.read_text())
+    path.write_text(
+        yaml.safe_dump({key: value for key, value in raw.items() if key not in ("hold", "final_iteration")})
+    )
+    config = sg.load_guard_config(path)
+    assert config.hold_from is None and config.final_iteration is None

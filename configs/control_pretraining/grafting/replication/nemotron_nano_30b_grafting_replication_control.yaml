@@ -1,0 +1,21 @@
+# Grafting replication, control arm: the treatment's run with every animal-welfare sample
+# replaced by FineWeb-Edu, so that NVIDIA Nano Base reads the same 14,080 samples (28.8M tokens) of replay
+# alone. It is the anchor of the anchored graft (post-trained + treatment - control), which removes the
+# replay's own drift from the transplanted vector. See ../README.md.
+#
+#   isambard_sbatch --nodes=4 --time=01:00:00 --job-name=graft-repl-control pipeline_training_submit.sbatch \
+#     configs/control_pretraining/grafting/replication/nemotron_nano_30b_grafting_replication_control.yaml \
+#     nano cpt --disable-ft
+base_config: nemotron_nano_30b_grafting_replication_treatment.yaml
+
+dataset:
+  data_path:
+    - "14080"
+    - /projects/a5k/public/data/HuggingFaceFW__fineweb-edu__sample-10BT/tokenized_base_input_document
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/control
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/control
+
+logger:
+  wandb_exp_name: grafting_replication_nano_control
