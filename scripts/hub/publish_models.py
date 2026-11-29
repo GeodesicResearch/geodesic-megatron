@@ -23,7 +23,9 @@ names its final job's config there and may name its first job's as ``schedule_co
 the card states. Every completed checkpoint of a stage
 (at or below the directory's tracker, so never a save in progress) becomes a revision named by
 the stage's pattern, or its final checkpoint alone for a stage with ``final_only``; the designated
-stage's final checkpoint is also the default revision.
+stage's final checkpoint is also the default revision. A checkpoint whose save was removed after its export was made
+is planned from the export left in its clone, and can then only be uploaded: an export that does not verify is
+reported as failed, since none can be made again without the save.
 
 A checkpoint is published in four steps, each skipped when its result already exists, so a pass
 is idempotent and a run can be repeated as new checkpoints land:
@@ -131,6 +133,9 @@ LOGGER = logging.getLogger("publish_models")
 EXPORT_COMPLETE_FILE = "megatron_run_config.yaml"
 # What a finished export holds whatever else it holds: its index and the exporter's last write.
 FINISHING_FILES = frozenset({INDEX_FILE, EXPORT_COMPLETE_FILE})
+# A note that the removal of a checkpoint's save may leave in its export clone, saying when and why the save went. A
+# pass logs whether a save-less export carries one, and plans the export either way.
+SAVE_REMOVED_NOTE = "SAVE_REMOVED.txt"
 README_NAME = "README.md"
 EXPORTER = "pipeline_checkpoint_convert.sh"
 
@@ -445,13 +450,15 @@ class Checkpoint:
 
 @dataclass(frozen=True)
 class Publication:
-    """One checkpoint on its way to the Hub from a save on disk. ``export`` is the manifest's export block, from which
+    """One checkpoint on its way to the Hub. ``source`` is its Megatron save, or None for a checkpoint whose save is
+    gone and whose export is already in its clone (``stage_exports_without_saves``): such a publication can be
+    uploaded but never exported again. ``export`` is the manifest's export block, from which
     ``verify_publication_export`` applies ``eos_in_config_json``, the ``end_of_turn_id`` that the Hugging Face export
     must carry and the ``reference_files`` that it must hold as ``check_reference_files`` states."""
 
     model: Model
     checkpoint: Checkpoint
-    source: Path
+    source: Path | None
     clone_root: Path
     export: ExportJob
 
@@ -477,7 +484,7 @@ class Publication:
 
     @property
     def clone(self) -> Path:
-        return self.clone_root / self.source.name
+        return self.clone_root / checkpoints.iter_dir_name(self.iteration)
 
     @property
     def hf_dir(self) -> Path:
@@ -487,25 +494,25 @@ class Publication:
     def export_job_record(self) -> Path:
         """Where a submitting pass records the id of the job it queued for this export, beside the
         clone (never inside it, where the exporter reads the checkpoint)."""
-        return self.clone_root / f"export_job_{self.source.name}.txt"
+        return self.clone_root / f"export_job_{self.clone.name}.txt"
 
     @property
     def inline_export_record(self) -> Path:
         """Where an inline export (the export or all phase, which has no job in the queue) records
         itself, beside the job record, from before it clears the clone until its export verifies."""
-        return self.clone_root / f"export_inline_{self.source.name}.txt"
+        return self.clone_root / f"export_inline_{self.clone.name}.txt"
 
     @property
     def upload_job_record(self) -> Path:
         """Where a rolling pass records the id of the upload job it made responsible for this
         publication, beside the export's record."""
-        return self.clone_root / f"upload_job_{self.source.name}.txt"
+        return self.clone_root / f"upload_job_{self.clone.name}.txt"
 
     @property
     def check_job_record(self) -> Path:
         """Where a submitting pass records the id of the export-check job it queued for this export, beside the
         export's own record."""
-        return self.clone_root / f"check_job_{self.source.name}.txt"
+        return self.clone_root / f"check_job_{self.clone.name}.txt"
 
     @property
     def label(self) -> str:
@@ -956,6 +963,37 @@ def stage_sources(stage: Stage) -> list[tuple[int, Path]]:
     return sorted(found.items())
 
 
+def stage_exports_without_saves(stage: Stage, clone_root: Path, saved: set[int]) -> list[tuple[int, Path]]:
+    """The checkpoints of a stage whose save is gone but whose export stays, oldest first: each ``iter_XXXXXXX``
+    folder of the stage's export clones (``clone_root``) that holds an ``hf/`` export, for an iteration that
+    ``saved`` (the iterations whose save is on disk) does not hold. Saves are removed once their exports exist, so
+    such an export is the only copy of its checkpoint and still belongs on the Hub. A stage with ``final_only``
+    contributes its export at ``train_iters`` alone. Whether the export verifies is the pass's question: one that
+    does not is reported there, since no export can be made again without its save."""
+    try:
+        children = list(clone_root.iterdir())
+    except FileNotFoundError:
+        return []
+    found = []
+    for child in children:
+        if checkpoints.ITER_DIR.match(child.name) is None or not (child / HF_DIR).is_dir():
+            continue
+        iteration = checkpoints.iteration_number(child)
+        if iteration in saved or (stage.final_only and iteration != stage.train_iters):
+            continue
+        note = "with" if (child / SAVE_REMOVED_NOTE).is_file() else "without"
+        LOGGER.info(
+            "%s: iteration %d has no save on disk; its export in %s (%s %s) is planned for upload only",
+            stage.name,
+            iteration,
+            child,
+            note,
+            SAVE_REMOVED_NOTE,
+        )
+        found.append((iteration, child))
+    return sorted(found)
+
+
 def selected_models(manifest: Manifest, repo_filter: tuple[str, ...]) -> list[Model]:
     """The manifest's models whose repository id contains one of the filter's substrings; all of
     them when the filter is empty."""
@@ -963,7 +1001,8 @@ def selected_models(manifest: Manifest, repo_filter: tuple[str, ...]) -> list[Mo
 
 
 def plan(manifest: Manifest, repo_filter: tuple[str, ...] = (), newest_first: bool = False) -> list[Publication]:
-    """Every checkpoint that belongs on the Hub, in publication order.
+    """Every checkpoint that belongs on the Hub, in publication order: each completed save of a stage
+    (``stage_sources``), and each export whose save is gone (``stage_exports_without_saves``).
 
     ``newest_first`` reverses each stage's iterations so a backlog reaches the Hub with its
     most recent checkpoint first. It changes only the order work is attempted in: the model
@@ -972,14 +1011,17 @@ def plan(manifest: Manifest, repo_filter: tuple[str, ...] = (), newest_first: bo
     for model in selected_models(manifest, repo_filter):
         repo_dir = manifest.export_root / model.repo.split("/")[1]
         for stage in model.stages:
-            sources = stage_sources(stage)
+            clone_root = repo_dir / stage.name
+            saves: list[tuple[int, Path | None]] = list(stage_sources(stage))
+            without_saves = stage_exports_without_saves(stage, clone_root, {iteration for iteration, _ in saves})
+            sources = sorted(saves + [(iteration, None) for iteration, _ in without_saves], key=lambda item: item[0])
             for iteration, source in reversed(sources) if newest_first else sources:
                 publications.append(
                     Publication(
                         model=model,
                         checkpoint=Checkpoint(stage, iteration),
                         source=source,
-                        clone_root=repo_dir / stage.name,
+                        clone_root=clone_root,
                         export=manifest.export,
                     )
                 )
@@ -1122,7 +1164,10 @@ def export_check_dir(publication: Publication, check: ExportCheck) -> Path:
 
 def submit_export_check(publication: Publication, check: ExportCheck, repo_root: Path) -> str:
     """Submit the export check of one export against the checkpoint it was made from, as its own job, and return
-    its job id. The job reads the export and the checkpoint and writes only into its own output directory."""
+    its job id. The job reads the export and the checkpoint and writes only into its own output directory. Raises
+    ExportError for an export whose save is gone, since the check compares the two."""
+    if publication.source is None:
+        raise ExportError("its export check compares the export with its Megatron save, which is gone")
     command = [
         SUBMITTER,
         f"--time={check.walltime}",
@@ -1299,6 +1344,15 @@ def export_problem(publication: Publication) -> str | None:
     except ExportError as error:
         return str(error)
     return None
+
+
+def saveless_export_problem(publication: Publication, problem: str) -> str:
+    """Why a publication whose save is gone cannot be published: its export does not verify (``problem``, from
+    ``export_problem``), and none can be made again without the save."""
+    return (
+        f"its save is gone and its export in {publication.clone} does not verify ({problem}); it cannot be exported "
+        "again, so it is not published"
+    )
 
 
 def export_is_verified(publication: Publication) -> bool:
@@ -1574,6 +1628,8 @@ def record_export_check(publication: Publication, commit: str, queued: set[str])
     to report: none of them is a verdict, and none is retried here."""
     label = publication.label
     check = publication.model.release.export_check
+    if publication.source is None:
+        raise ExportError("its export check names the Megatron save it compared, which is gone")
     try:
         verdict = export_check_result.read_verdict(
             export_check_dir(publication, check), check.spec, publication.hf_dir, publication.source
@@ -2067,9 +2123,14 @@ def publish_pass(
             touched.setdefault(publication.model.repo, []).append(publication)
             continue
         if not execute:
-            LOGGER.info(
-                "%s: would %s", publication.label, "upload" if export_is_verified(publication) else "export and upload"
-            )
+            verified = export_is_verified(publication)
+            if not verified and publication.source is None:
+                LOGGER.error(
+                    "%s: %s", publication.label, saveless_export_problem(publication, export_problem(publication))
+                )
+                failed += 1
+            else:
+                LOGGER.info("%s: would %s", publication.label, "upload" if verified else "export and upload")
             pending += 1
             continue
         # Export jobs are looked for afresh for each publication a pass may act on: an export or upload
@@ -2078,6 +2139,8 @@ def publish_pass(
         try:
             problem = export_problem(publication)
             if problem is not None:
+                if publication.source is None:
+                    raise ExportError(saveless_export_problem(publication, problem))
                 if phase == "upload":
                     LOGGER.info("%s: no verified export (%s); left for an export pass", publication.label, problem)
                     if publication.upload_job_record.is_file():
