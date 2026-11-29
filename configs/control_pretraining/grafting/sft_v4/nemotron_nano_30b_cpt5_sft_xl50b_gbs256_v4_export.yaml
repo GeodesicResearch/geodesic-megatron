@@ -1,0 +1,8 @@
+# The stage config the HF export of nemonorm-cpt5 reads (uncommitted, frozen with this launch snapshot). It is the V4 SFT run's own config with one change:
+# `checkpoint.save` names a clone directory that holds only the final save (a symlink iter_0005976 and a tracker reading 5976), so the publish tool exports
+# iteration 5976 and not the four intermediate saves (analysis, 2026-11-05: the final save only). The run identity, train_iters and W&B run name the card
+# reads are the run's.
+base_config: nemotron_nano_30b_cpt5_sft_xl50b_gbs256_v4.yaml
+
+checkpoint:
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/sft_v4/_export_nemonorm-cpt5_final

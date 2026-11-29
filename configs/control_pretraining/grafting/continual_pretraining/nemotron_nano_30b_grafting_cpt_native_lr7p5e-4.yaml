@@ -1,0 +1,26 @@
+# Grafting Phase B at the research note's learning rate, native arm (analysis, 2026-11-03, relaying Kyle): the Phase B
+# treatment run's blend, seed and index caches on the POST-TRAINED Nano instead of Nano Base, at a constant learning
+# rate of 7.5e-4, for all five passes. It is the reference for the share of the continual pretraining that the anchored
+# grafts carry. The first 76 iterations read the same samples in the same order as the treatment run, so the starting
+# weights are the only variable between this run and the treatment run's save.
+#
+# The warm start is the Megatron import of nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16, weights only. Saves are weights
+# only after every pass, in a directory of their own. Uncommitted config, frozen in this launch snapshot.
+#
+#   isambard_sbatch --nodes=8 --time=06:30:00 --job-name=graft-lr7p5e-4-native pipeline_training_submit.sbatch \
+#     <this file> nano pretrain --disable-ft
+base_config: nemotron_nano_30b_grafting_cpt_treatment.yaml
+
+optimizer:
+  lr: 7.5e-04
+
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron_bridges/models/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/native
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/native
+  save_interval: 76
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_exp_name: grafting_cpt_nano_native_lr7p5e-4

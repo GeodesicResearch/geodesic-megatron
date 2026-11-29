@@ -102,6 +102,25 @@ evaluations is read:
 
 The control evaluations never choose the learning rate or the alpha.
 
+## The Hub manifests
+
+`scripts/hub/publish_models.py` exports and uploads the arms of one launch from one manifest. An entry's
+repository is the folder that holds its exports under the manifest's `export_root`.
+
+| Manifest | Arms |
+|---|---|
+| `hub_models.yaml` | The replication arms and the first five-pass Nano pair |
+| `hub_models_nano_lr7p5e-4.yaml` | The five-pass Nano treatment, control and native arms at 7.5e-4 |
+| `hub_models_nano_lr_test_20261117.yaml` | The one-pass Nano controls at 2e-4 and 1e-4 |
+| `hub_models_nano_misdirection_base.yaml`, `hub_models_nano_topical_twin_base.yaml` | The Nano misdirection and topical-twin control arms at 7.5e-4 |
+| `hub_models_super_lr2e-4.yaml` | The five-pass Super treatment and control at 2e-4 |
+| `hub_models_sft_v4_nano.yaml`, `hub_models_sft_v4_{cpt1,misdir5,replay5,twin5}_nano.yaml` | The xl-50b v4 SFT of a Nano arm |
+| `hub_models_sft_v4_super.yaml`, `hub_models_sft_v4_cpt1_super.yaml` | The xl-50b v4 SFT of Super Base and of the Super treatment |
+
+Each manifest after `hub_models.yaml`, and each run config it names, comes from its launch's frozen copy under
+`/projects/a5k/public/logs/control_pretraining/grafting_launch/phase_b_lr7p5e-4/`. Their saves are deleted once the
+exports are verified (see "Retention"), so the publisher plans those exports for upload only.
+
 ## Retention
 
 The arm deletes its own temporary checkpoints. A Megatron save is deleted once its Hugging Face export

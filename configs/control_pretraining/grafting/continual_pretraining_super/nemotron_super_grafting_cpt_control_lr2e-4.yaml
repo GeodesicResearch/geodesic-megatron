@@ -1,0 +1,24 @@
+# Grafting Super at a constant 2e-4, control arm (analysis, 2026-11-03 07:5xZ): the epoch-1 control run (every union sample replaced by
+# ClimbMix; its weights give the benign graft) for all five passes at a constant 2e-4. Everything else is the treatment overlay's, whose
+# header states the recipe difference from Nano (Super diverged at 7.5e-4; the control of that attempt read lm loss 1.97 at iteration 25,
+# 4.86 with grad norm 61.0 at iteration 31, job 8027002) and the post-save memory release. Uncommitted config, frozen in this launch snapshot.
+#
+#   ISAMBARD_ENV_OVERRIDES=<snapshot>/nemotron_super_grafting_cpt_lr2e-4.env isambard_sbatch --nodes=16 --time=10:00:00 \
+#     --job-name=graft-super-lr2e-4-control pipeline_training_submit.sbatch <this file> super cpt --disable-ft
+base_config: nemotron_super_grafting_cpt_control_epoch1.yaml
+
+train:
+  exit_interval: null
+
+optimizer:
+  lr: 2.0e-04
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_super_lr2e-4/control
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_super_lr2e-4/control
+  save_interval: 76
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_exp_name: grafting_super_control_lr2e-4

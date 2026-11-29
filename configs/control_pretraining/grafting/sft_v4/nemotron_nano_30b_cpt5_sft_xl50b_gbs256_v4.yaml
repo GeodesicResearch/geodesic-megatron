@@ -1,0 +1,34 @@
+# nemonorm-cpt5 (eval cohort sft-v4-cpt): the V4 reasoning SFT recipe of nemonorm on NVIDIA's Nemotron 3 Nano Base after the V2
+# treatment continual pretraining to epoch 5 (uncommitted, frozen with this launch snapshot). Kyle, 2026-11-05 about 05:40Z, relayed by analysis.
+#
+# WHAT IT IS. `../../30b_baseline_ablations/nemotron_nano_30b_nvidia_base_sft_xl50b_gbs256_v4.yaml` (nemonorm's config, a copy of the file in the frozen code) with
+# only the warm start and the run identity changed, and the saves made weights-only:
+#   - checkpoint.pretrained_checkpoint: the V2 treatment CPT run's save directory (Nano, LR 7.5e-4 constant, 380 iterations from NVIDIA Nano Base), whose
+#     tracker file reads 380; weights only, so the SFT takes the pretrained branch: a fresh optimizer and RNG state, iteration 0.
+#   - checkpoint.load / save, logger.wandb_exp_name: this run's own.
+#   - checkpoint.save_optim / save_rng: false (analysis, 2026-11-05: weights-only saves). nemonorm kept full state. A weights-only run cannot resume, so there
+#     is no afternotok second segment: a failure means a restart from an empty save directory.
+# Everything else is nemonorm's, so the hyperparameters are the same: peak LR 5.0e-05 cosine to 0 after a 10% warmup, weight decay 0.1, betas 0.9 and 0.95,
+# clip 1.0, BF16 Adam moments, GBS 256 at 32,768 tokens, 5976 iterations (50,130,321,408 tokens), the quality-filtered xl-50b mix in nemonorm's packs and order,
+# save_interval 1200 (four intermediate saves and the final, each weights-only).
+#
+# THE TREATMENT RUN'S MIX (the warm start's history): 97,280 samples of 32,768 tokens, of which 48,430 (49.8%) from the V2 E2E union
+# (geodesic-research/control-pretraining-datasets, reintroduction_gpt55_4plus_v2e2e, 49,590 documents, five passes) and 48,850 (50.2%) benign replay from
+# climbmix_full, eight shards in proportion to their tokens.
+#
+# EXPECTED SPEED. nemonorm's recipe on 64 nodes: about 3.8 s/iter, 6 h 25 min for 5976 iterations.
+#
+# --- LAUNCH ---
+#   scripts/submit_sft_v4_nano.sh        (from this launch folder)
+
+base_config: ../../30b_baseline_ablations/nemotron_nano_30b_nvidia_base_sft_xl50b_gbs256_v4.yaml
+
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/treatment
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/sft_v4/nemonorm-cpt5
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/sft_v4/nemonorm-cpt5
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_exp_name: grafting_nano_cpt5_sft_xl50b_gbs256_v4

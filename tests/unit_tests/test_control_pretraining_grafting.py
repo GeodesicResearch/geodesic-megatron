@@ -433,6 +433,36 @@ def test_only_the_native_arm_exports_with_the_releases_reasoning_template(manife
     }
 
 
+# Every manifest of the campaign: hub_models.yaml above, and one per later launch, each carried from that launch's
+# frozen copy.
+GRAFTING_MANIFESTS = sorted(ARM_DIR.glob("hub_models*.yaml"))
+REVISION_PREFIX = {"continual_pretraining": "cpt_iter_", "sft": "sft_iter_"}
+
+
+@pytest.fixture(scope="module")
+def grafting_manifests():
+    return {path.name: publish_models.load_manifest(path, _REPO_ROOT) for path in GRAFTING_MANIFESTS}
+
+
+def test_no_two_grafting_manifests_export_to_one_repository(grafting_manifests):
+    repos = [model.repo for manifest in grafting_manifests.values() for model in manifest.models]
+    assert len(repos) == len(set(repos)), sorted(repo for repo in set(repos) if repos.count(repo) > 1)
+
+
+def test_each_grafting_stage_names_its_revisions_after_the_stage(grafting_manifests):
+    for name, manifest in grafting_manifests.items():
+        for model in manifest.models:
+            (stage,) = model.stages
+            assert stage.default, (name, model.repo)
+            assert stage.revision == REVISION_PREFIX[stage.name] + "{iteration}", (name, model.repo)
+
+
+def test_exactly_the_think_repositories_export_with_the_releases_reasoning_template(grafting_manifests):
+    for name, manifest in grafting_manifests.items():
+        for model in manifest.models:
+            assert model.reasoning == model.repo.endswith("-think"), (name, model.repo)
+
+
 @pytest.mark.parametrize("name", sorted(TRANSPLANTS))
 def test_each_transplant_reads_the_exports_the_manifest_writes(name, manifest):
     """A transplant names its inputs as paths; each arm's must be the directory its export lands in."""
