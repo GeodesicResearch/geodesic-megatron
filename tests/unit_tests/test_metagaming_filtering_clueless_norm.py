@@ -44,13 +44,17 @@ from megatron.bridge.training.token_masking.config import TokenMaskingError
 from tests.unit_tests.campaign_config import (
     FAST_MIDTRAIN_LAUNCHER_SETTINGS,
     FAST_PRETRAIN_LAUNCHER_SETTINGS,
+    HIDDEN_TOKEN,
     IDENTITY,
+    MASKING,
     MIDTRAIN_LEVERS,
+    NORMALISATION,
     SFT_CORPUS_FIELDS,
     STAGE_ONE_LEVERS,
     WARM_START_FIELDS,
     assert_blend_is_well_formed,
     assert_data_config_is_the_mixs_but_for_its_source,
+    assert_env_is_the_references_but_for,
     assert_every_imported_script_is_pinned,
     assert_hold_and_pin_move_together,
     assert_it_saves_to_a_directory_of_its_own,
@@ -80,12 +84,9 @@ _CONTROL_DIR = _REPO_ROOT / "configs" / "control_pretraining"
 _BASELINE_DIR = _CONTROL_DIR / "30b_baseline"
 _V2E2E_DIR = _CONTROL_DIR / "30b_filtered_gpt55_4plus_v2e2e"
 
-# What Clueless-Norm changes on top of a counterpart: the corpora (and an index cache for them), the masking of the
-# hidden token, and the per-token normalisation masking needs.
+# What Clueless-Norm changes on top of a counterpart besides the masking and the normalisation: the corpora and an
+# index cache for them.
 DATA = {"dataset.data_path", "dataset.path_to_cache"}
-MASKING = {"token_masking.enabled", "token_masking.token_ids"}
-NORMALISATION = {"model.calculate_per_token_loss", "ddp.average_in_collective"}
-HIDDEN_TOKEN = 500
 
 
 @dataclass(frozen=True)
@@ -167,14 +168,9 @@ class TestEachStageDiffersOnlyAsDeclared:
         assert merged[stage.normal_norm].ddp.average_in_collective is True
 
     def test_the_env_file_holds_v2e2es_settings_for_the_stage_but_its_own(self, stage):
-        assert env_override_entries(str(stage.v2e2e.with_suffix(".env"))) == stage.launcher_settings
-        keys = [entry.split("=", 1)[0] for entry in stage.launcher_settings]
-        assert set(stage.own_launcher_settings) <= set(keys), "an own setting must replace one of V2 E2E's"
-        expected = [
-            f"{key}={stage.own_launcher_settings[key]}" if key in stage.own_launcher_settings else entry
-            for key, entry in zip(keys, stage.launcher_settings)
-        ]
-        assert env_override_entries(str(stage.env)) == expected
+        reference_env = stage.v2e2e.with_suffix(".env")
+        assert env_override_entries(str(reference_env)) == stage.launcher_settings
+        assert_env_is_the_references_but_for(stage.env, reference_env, stage.own_launcher_settings)
 
 
 @BY_NAME

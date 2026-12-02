@@ -1,0 +1,43 @@
+# The posture bridge's go and no-go rule, fixed before the bridge runs. scripts/telemetry/score_gate.py reads it.
+#
+# The bridge is nemotron_nano_30b_metagaming_random_norm_bridge.yaml. Its reference is job 2229, Normal-Norm's
+# pretraining on Verda in the same hardware posture. The bridge differs from job 2229 in three settings: MXFP8 experts
+# on te_grouped where job 2229 ran BF16 experts, the per-token loss, and the fp32 SSM state where job 2229 ran bf16.
+# Both start from the same weights, so the bridge's first loss must equal job 2229's, 12.19663.
+#
+# The statistic is the mean lm loss over a window of 100 iterations. Each gate reads the band report that
+# scripts/telemetry/loss_parity.py makes over the iterations, window and references stated below. It is NOT EVALUATED
+# on a report made over anything else. The two windows are iterations 2065 to 2164 and 2165 to 2264. The last ends where
+# the bridge stops.
+#
+# - bridge_go passes when both windows lie within 0.005 of job 2229's and the second is at most 0.003 above the first.
+#   0.005 is 2.5 times the 0.002 to 0.003 seed-to-seed spread of validation loss that Porian et al. (arXiv 2406.19146)
+#   and OpenEuroLLM (arXiv 2608.28308) measure.
+# - bridge_no_go passes when both windows lie within 0.015. Its rise bound equals the width of its offset range, so the
+#   bound never decides.
+#
+# Both gates pass: go. Only bridge_no_go passes: look, and a person decides. bridge_no_go fails: no-go.
+# A skipped or NaN iteration, or a learning rate or consumed-sample count that differs from job 2229's, fails both.
+# The run watcher (bridge_watch.yaml) stops the run on an allocator retry.
+#
+# The thresholds are judgement. The spread between the bridge and job 2229 at about 2000 iterations is not measured.
+
+loss_shift:
+  bridge_go:
+    report: bridge_band_gate.json
+    iterations: [2065, 2264]
+    window: 100
+    references: [/shared/geodesic/logs_kyle/megatron_runs/train-2229.out]
+    offset_low: -0.005
+    offset_high: 0.005
+    rise_windows: 1
+    max_rise: 0.003
+  bridge_no_go:
+    report: bridge_band_gate.json
+    iterations: [2065, 2264]
+    window: 100
+    references: [/shared/geodesic/logs_kyle/megatron_runs/train-2229.out]
+    offset_low: -0.015
+    offset_high: 0.015
+    rise_windows: 1
+    max_rise: 0.03

@@ -40,6 +40,7 @@ from scripts.dotted_paths import dotted_leaves
 from scripts.training.code_identity import has_ancestor
 from scripts.training.config_compose import load_composed_yaml
 from scripts.training.launch_blocks import pop_launch_blocks
+from scripts.training.launcher_source import env_override_entries
 
 from megatron.bridge.data.loaders import cyclic_iter
 from megatron.bridge.data.samplers import build_pretraining_data_loader
@@ -314,6 +315,24 @@ SFT_CORPUS_FIELDS = {
 
 # The field of a config that names the checkpoint it warm-starts from.
 WARM_START_FIELDS = {"checkpoint.pretrained_checkpoint"}
+
+# What a hidden-span arm (Clueless-Norm, Random-Norm) adds to its counterpart besides the data: the masking of the
+# hidden token, and the per-token loss normalisation that masking needs.
+HIDDEN_TOKEN = 500
+MASKING = {"token_masking.enabled", "token_masking.token_ids"}
+NORMALISATION = {"model.calculate_per_token_loss", "ddp.average_in_collective"}
+
+
+def assert_env_is_the_references_but_for(env: Path, reference_env: Path, own_settings: dict[str, str]) -> None:
+    """``env`` holds ``reference_env``'s launcher settings in order, each key of ``own_settings`` taking its own value.
+
+    Raises AssertionError when an own setting is not one the reference sets, or the entries differ otherwise.
+    """
+    reference = env_override_entries(str(reference_env))
+    keys = [entry.split("=", 1)[0] for entry in reference]
+    assert set(own_settings) <= set(keys), "an own setting must replace one of the reference's"
+    expected = [f"{key}={own_settings[key]}" if key in own_settings else entry for key, entry in zip(keys, reference)]
+    assert env_override_entries(str(env)) == expected
 
 
 def assert_saves_apart_from(cfg, others: list) -> None:

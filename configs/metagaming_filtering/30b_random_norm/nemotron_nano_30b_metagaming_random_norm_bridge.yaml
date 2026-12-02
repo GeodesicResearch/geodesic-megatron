@@ -1,0 +1,19 @@
+# The posture bridge: Random-Norm's training posture on Normal-Norm's own corpora, from random weights to iteration
+# 2264, Normal-Norm's first save. Nothing is hidden in these corpora, so the run measures the posture and the cluster on
+# their own. bridge_score_gate.yaml holds the rule that reads its loss, and README.md the launch command.
+#
+# It differs from the posture in the run identity and where it stops. train_iters stays 29881, Normal-Norm's
+# pretraining length, so the learning-rate schedule is the full run's. train.exit_interval ends the run at the first
+# save.
+
+base_config: nemotron_nano_30b_metagaming_random_norm_pretrain_posture.yaml
+
+train:
+  exit_interval: 2264
+
+checkpoint:
+  load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_bridge
+  save: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_bridge
+
+logger:
+  wandb_exp_name: mf_30b_random_norm_bridge

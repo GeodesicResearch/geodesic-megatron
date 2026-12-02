@@ -1,0 +1,171 @@
+# Copyright (c) 2026, Geodesic Research.
+# Licensed under the Apache License, Version 2.0.
+"""Random-Norm's configs differ from the Verda baseline overlay's in exactly what the campaign declares.
+
+Random-Norm (`configs/metagaming_filtering/30b_random_norm/`) is Clueless-Norm's control. It trains on Verda in the
+posture of the baseline overlay (`configs/control_pretraining/30b_baseline_verda/`) and adds what Clueless-Norm adds to
+Normal-Norm: the hidden token (id 500) carries no loss, and the loss is normalised per token. Each config is merged
+through the launcher's path beside its counterpart, and the fields that differ must be exactly the declared set. The
+posture differs from the overlay's stage 1 in the masking and the per-token normalisation. The posture bridge differs
+from the posture in the run identity and the iteration it stops at.
+
+The rest covers what a field diff cannot see: the launcher settings, the bridge's data, the masked id against the
+run's tokenizer, and the bridge's rule and watch spec, read by the tools that run them.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import torch
+from scripts.telemetry.run_watch import load_watch_spec
+from scripts.telemetry.score_gate import LossShiftGate, load_score_gates
+from scripts.training.config_compose import load_composed_yaml
+from scripts.training.launch_blocks import LAUNCH_BLOCK_KEYS
+
+from megatron.bridge.recipes.nemotronh.nemotron_3_nano import nemotron_3_nano_pretrain_config
+from tests.unit_tests.campaign_config import (
+    HIDDEN_TOKEN,
+    IDENTITY,
+    MASKING,
+    NORMALISATION,
+    assert_env_is_the_references_but_for,
+    assert_it_saves_to_a_directory_of_its_own,
+    assert_only_these_fields_differ,
+    merge_onto_recipe,
+)
+from tests.unit_tests.token_masking_fixtures import resolve
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+ARM_DIR = _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_random_norm"
+VERDA_DIR = _REPO_ROOT / "configs" / "control_pretraining" / "30b_baseline_verda"
+
+POSTURE = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_pretrain_posture.yaml"
+BRIDGE = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_bridge.yaml"
+ENV = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_pretrain.env"
+BRIDGE_GATE = ARM_DIR / "bridge_score_gate.yaml"
+BRIDGE_WATCH = ARM_DIR / "bridge_watch.yaml"
+VERDA_STAGE_ONE = VERDA_DIR / "nemotron_nano_30b_baseline_pretrain.yaml"
+
+# Normal-Norm's first save, where the bridge stops.
+BRIDGE_ITERATION = 2264
+BRIDGE_RUN = "mf_30b_random_norm_bridge"
+# Job 2229 is Normal-Norm's pretraining on Verda, the reference the bridge's rule compares with.
+REFERENCE_LOG = "/shared/geodesic/logs_kyle/megatron_runs/train-2229.out"
+
+
+@pytest.fixture(scope="module")
+def merged():
+    return {
+        path: merge_onto_recipe(path, nemotron_3_nano_pretrain_config) for path in (POSTURE, BRIDGE, VERDA_STAGE_ONE)
+    }
+
+
+class TestThePosture:
+    def test_it_differs_from_the_verda_overlay_only_in_the_masking_and_the_normalisation(self, merged):
+        assert_only_these_fields_differ(
+            merged[POSTURE], merged[VERDA_STAGE_ONE], MASKING | NORMALISATION, "random-norm posture"
+        )
+
+    def test_it_masks_the_hidden_token_and_normalises_per_token(self, merged):
+        cfg = merged[POSTURE]
+        assert (cfg.token_masking.enabled, list(cfg.token_masking.token_ids)) == (True, [HIDDEN_TOKEN])
+        assert (cfg.model.calculate_per_token_loss, cfg.ddp.average_in_collective) == (True, False)
+        # The recipe averages in the collective, which Megatron refuses beside a per-token loss.
+        assert merged[VERDA_STAGE_ONE].ddp.average_in_collective is True
+
+    def test_it_keeps_both_nan_checks_on(self, merged):
+        cfg = merged[POSTURE]
+        assert cfg.ddp.check_for_nan_in_grad is True
+        assert cfg.rerun_state_machine.check_for_nan_in_loss is not False
+
+    @pytest.mark.parametrize("config", [POSTURE, BRIDGE], ids=["posture", "bridge"])
+    def test_it_inherits_no_isambard_launch_block_through_its_base_chain(self, config):
+        assert not set(LAUNCH_BLOCK_KEYS) & set(load_composed_yaml(config))
+
+    def test_the_masked_id_is_one_the_runs_tokenizer_accepts(self, merged):
+        """The run's own resolution, on the tokenizer the stage builds: id 500 is its single special token."""
+        cfg = merged[POSTURE]
+        resolved = resolve(cfg.token_masking, cfg.tokenizer, torch.device("cpu"))
+        assert resolved.token_ids == (HIDDEN_TOKEN,)
+        assert resolved.token_strings == ("<SPECIAL_500>",)
+
+
+class TestTheBridge:
+    def test_it_differs_from_the_posture_only_in_the_identity_and_where_it_stops(self, merged):
+        assert_only_these_fields_differ(
+            merged[BRIDGE], merged[POSTURE], IDENTITY | {"train.exit_interval"}, "random-norm bridge"
+        )
+
+    def test_it_reads_normal_norms_corpora(self, merged):
+        assert list(merged[BRIDGE].dataset.data_path) == list(merged[VERDA_STAGE_ONE].dataset.data_path)
+
+    def test_it_stops_at_normal_norms_first_save_on_normal_norms_schedule(self, merged):
+        cfg = merged[BRIDGE]
+        assert cfg.train.exit_interval == cfg.checkpoint.save_interval == BRIDGE_ITERATION
+        # train_iters stays Normal-Norm's, so the learning-rate schedule is the full run's.
+        assert cfg.train.train_iters == merged[VERDA_STAGE_ONE].train.train_iters
+
+    def test_it_saves_to_a_directory_of_its_own(self, merged):
+        assert_it_saves_to_a_directory_of_its_own(merged[BRIDGE], BRIDGE_RUN, [merged[VERDA_STAGE_ONE]])
+
+    def test_it_writes_no_tensorboard(self, merged):
+        assert merged[BRIDGE].logger.tensorboard_dir is None
+
+
+def test_the_env_file_is_the_verda_overlays_but_for_the_fp32_ssm_state():
+    assert_env_is_the_references_but_for(
+        ENV, VERDA_STAGE_ONE.with_suffix(".env"), {"ISAMBARD_FP32_SSM_STATE": "checkpoint"}
+    )
+
+
+class TestTheBridgeRule:
+    @pytest.fixture(scope="class")
+    def gates(self):
+        return load_score_gates(BRIDGE_GATE)
+
+    def test_it_has_the_go_gate_and_the_no_go_gate_on_one_report(self, gates):
+        assert set(gates) == {"bridge_go", "bridge_no_go"}
+        assert all(isinstance(gate, LossShiftGate) for gate in gates.values())
+        assert len({gate.report for gate in gates.values()}) == 1
+
+    def test_both_gates_state_the_report_they_are_fixed_for(self, gates, merged):
+        """Two windows of 100 iterations that end where the bridge stops, against job 2229's log."""
+        for gate in gates.values():
+            assert gate.references == (REFERENCE_LOG,)
+            assert gate.window == 100
+            first, last = gate.iterations
+            assert last == merged[BRIDGE].train.exit_interval
+            assert (last - first + 1) == 2 * gate.window
+
+    def test_the_go_gate_is_within_0_005_and_may_rise_0_003(self, gates):
+        go = gates["bridge_go"]
+        assert (go.offset_low, go.offset_high, go.rise_windows, go.max_rise) == (-0.005, 0.005, 1, 0.003)
+
+    def test_the_no_go_gate_is_within_0_015_and_its_rise_bound_never_decides(self, gates):
+        no_go = gates["bridge_no_go"]
+        assert (no_go.offset_low, no_go.offset_high, no_go.rise_windows) == (-0.015, 0.015, 1)
+        assert no_go.max_rise >= no_go.offset_high - no_go.offset_low
+
+    def test_the_go_band_lies_inside_the_no_go_band(self, gates):
+        go, no_go = gates["bridge_go"], gates["bridge_no_go"]
+        assert no_go.offset_low < go.offset_low < go.offset_high < no_go.offset_high
+
+
+class TestTheBridgeWatch:
+    @pytest.fixture(scope="class")
+    def spec(self):
+        return load_watch_spec(BRIDGE_WATCH)
+
+    def test_every_stop_is_on_and_no_allocator_retry_is_allowed(self, spec):
+        assert spec.stop_on_non_finite_grad_norm and spec.stop_on_non_finite_lm_loss
+        assert spec.stop_on_nan_or_skipped_iterations and spec.stop_on_rejected_result
+        assert spec.max_alloc_retries == 0
+
+    def test_it_holds_the_run_to_the_env_file(self, spec):
+        assert (_REPO_ROOT / spec.launch_settings).resolve() == ENV.resolve()
+
+    def test_it_predicts_no_masked_counts_because_normal_norms_corpora_hide_nothing(self, spec):
+        assert spec.count_predictions is None
