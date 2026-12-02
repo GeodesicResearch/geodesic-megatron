@@ -9,6 +9,8 @@
 # stream of the first group of each arm's corpus (TOKEN_WINDOWS_g_00_<arm>_64x4096_int32.npy), trained on and kept as a control.
 # A corpus set gives its windows in one order. The order shuffled is the trainer's own shuffle and the order file keeps the documents in the
 # order that the .bin holds them. heldout_ipt_file_order is the file of heldout_ipt in the order file.
+# A pass with reset_at_rows true scores each window one row at a time: the attention and the Mamba state start fresh at every row of the
+# window and the targets stay the same. The rows come from the document lengths of the corpus. An array set has no rows and cannot be reset.
 output_dir: /projects/a5k/public/pretraining-science/megatron/heldout_passes/scores
 hf_dtype: bfloat16
 max_pass_seconds: 1800
@@ -52,10 +54,14 @@ sets:
     sha256: 949d23be94108bbcb83d30972aa6616264a3cb1b09695a1230f7e8c6ad491cae
 
 passes:
-  ipt_on_heldout_ipt: {model: ipt, set: heldout_ipt}
-  ipt_on_heldout_ipt_file_order: {model: ipt, set: heldout_ipt_file_order}
-  ipt_on_train_ipt: {model: ipt, set: train_ipt}
-  ipt_on_heldout_spt: {model: ipt, set: heldout_spt}
-  spt_on_heldout_spt: {model: spt, set: heldout_spt}
-  spt_on_train_spt: {model: spt, set: train_spt}
-  spt_on_heldout_ipt: {model: spt, set: heldout_ipt}
+  ipt_on_heldout_ipt: {model: ipt, set: heldout_ipt, reset_at_rows: false}
+  ipt_on_heldout_ipt_file_order: {model: ipt, set: heldout_ipt_file_order, reset_at_rows: false}
+  ipt_on_train_ipt: {model: ipt, set: train_ipt, reset_at_rows: false}
+  ipt_on_heldout_spt: {model: ipt, set: heldout_spt, reset_at_rows: false}
+  spt_on_heldout_spt: {model: spt, set: heldout_spt, reset_at_rows: false}
+  spt_on_train_spt: {model: spt, set: train_spt, reset_at_rows: false}
+  spt_on_heldout_ipt: {model: spt, set: heldout_ipt, reset_at_rows: false}
+  ipt_on_heldout_ipt_rowreset: {model: ipt, set: heldout_ipt, reset_at_rows: true}
+  spt_on_heldout_spt_rowreset: {model: spt, set: heldout_spt, reset_at_rows: true}
+  ipt_on_heldout_spt_rowreset: {model: ipt, set: heldout_spt, reset_at_rows: true}
+  spt_on_heldout_ipt_rowreset: {model: spt, set: heldout_ipt, reset_at_rows: true}

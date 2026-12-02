@@ -6,7 +6,8 @@ loss of each window, whole passes, and the command line in a subprocess, as the 
 The corpus is a real ``.bin/.idx`` pair that Megatron's ``IndexedDatasetBuilder`` wrote, read through the launcher's own
 dataset config and the trainer's dataset class, with the run config of ``fixtures/training_run``. The model is the
 repo's copy model, a real tiny Llama whose logit of the input token is ``COPY_LOGIT`` and of every other token 0, so a
-target equal to its input costs ~0 nats and any other target ~``COPY_LOGIT``.
+target equal to its input costs ~0 nats and any other target ~``COPY_LOGIT``. The reset at the rows is tested
+with the repo's random tiny Llama (``tiny_llama``), whose logits depend on the earlier ids.
 """
 
 import hashlib
@@ -23,7 +24,7 @@ from scripts.checkpoint import window_scorer
 from scripts.checkpoint.window_scorer import WindowScorerError
 
 from tests.unit_tests.corpora_fixtures import write_indexed_documents
-from tests.unit_tests.tiny_models import COPY_LOGIT, copy_model
+from tests.unit_tests.tiny_models import COPY_LOGIT, copy_model, tiny_llama
 from tests.unit_tests.token_masking_fixtures import TINY_VOCAB, build_tiny_hf_tokenizer
 
 
@@ -60,7 +61,7 @@ def corpus(tmp_path_factory):
 
 def test_a_corpus_gives_every_window_once_with_labels_one_id_ahead(corpus, tokenizer_dir, tmp_path):
     prefix, documents = corpus
-    inputs, labels = window_scorer.corpus_windows(prefix, run_config(tokenizer_dir), tmp_path / "cache")
+    inputs, labels, _ = window_scorer.corpus_windows(prefix, run_config(tokenizer_dir), tmp_path / "cache")
     assert inputs.shape == labels.shape == (12, SEQUENCE)  # (100 - 1) // 8 windows
     assert (labels[:, :-1] == inputs[:, 1:]).all()
     assert len({row.tobytes() for row in inputs}) == 12
@@ -70,9 +71,9 @@ def test_a_corpus_gives_every_window_once_with_labels_one_id_ahead(corpus, token
 
 def test_the_windows_follow_the_seed_and_repeat_for_one_seed(corpus, tokenizer_dir, tmp_path):
     prefix, _ = corpus
-    first, _ = window_scorer.corpus_windows(prefix, run_config(tokenizer_dir), tmp_path / "cache_1234")
-    again, _ = window_scorer.corpus_windows(prefix, run_config(tokenizer_dir), tmp_path / "cache_again")
-    other, _ = window_scorer.corpus_windows(prefix, run_config(tokenizer_dir, random_seed=7), tmp_path / "cache_7")
+    first, _, _ = window_scorer.corpus_windows(prefix, run_config(tokenizer_dir), tmp_path / "cache_1234")
+    again, _, _ = window_scorer.corpus_windows(prefix, run_config(tokenizer_dir), tmp_path / "cache_again")
+    other, _, _ = window_scorer.corpus_windows(prefix, run_config(tokenizer_dir, random_seed=7), tmp_path / "cache_7")
     assert (first == again).all()
     assert not (first == other).all()
 
@@ -91,10 +92,50 @@ def test_a_corpus_too_short_for_one_window_is_refused(tokenizer_dir, tmp_path):
 
 def test_a_corpus_in_file_order_cuts_its_documents_one_after_another(corpus, tokenizer_dir):
     prefix, documents = corpus
-    inputs, labels = window_scorer.file_order_windows(prefix, run_config(tokenizer_dir))
+    inputs, labels, _ = window_scorer.file_order_windows(prefix, run_config(tokenizer_dir))
     stream = np.concatenate(documents)
     assert inputs.tolist() == stream[: 12 * SEQUENCE].reshape(12, SEQUENCE).tolist()
     assert labels.tolist() == stream[1 : 12 * SEQUENCE + 1].reshape(12, SEQUENCE).tolist()
+
+
+ROW_LENGTHS = [5, 3, 9, 4, 11, 8]  # 40 ids, so 4 windows of 8; every id of document d is d + 1, so a row start shows
+
+
+@pytest.fixture(scope="module")
+def marked_corpus(tmp_path_factory):
+    """Six documents of different lengths, each made of one id that no other document has."""
+    documents = [[d + 1] * length for d, length in enumerate(ROW_LENGTHS)]
+    return write_indexed_documents(tmp_path_factory.mktemp("marked") / "tokenized_text_document", documents)
+
+
+def value_changes(window) -> list[int]:
+    """The positions of ``window`` where its id differs from the one before, which here are the row starts."""
+    return [position for position in range(1, len(window)) if window[position] != window[position - 1]]
+
+
+def test_a_corpus_in_shuffled_order_gives_the_positions_where_a_row_starts_in_each_window(
+    marked_corpus, tokenizer_dir, tmp_path
+):
+    inputs, _, row_cuts = window_scorer.corpus_windows(marked_corpus, run_config(tokenizer_dir), tmp_path / "cache")
+    assert len(row_cuts) == len(inputs) == 4
+    assert [cuts.tolist() for cuts in row_cuts] == [value_changes(window) for window in inputs]
+    assert sum(len(cuts) for cuts in row_cuts) > 0
+    assert all(cuts.tolist() == sorted(cuts.tolist()) and ((0 < cuts) & (cuts < SEQUENCE)).all() for cuts in row_cuts)
+
+
+def test_a_corpus_in_file_order_gives_the_cumulative_document_lengths_inside_each_window(marked_corpus, tokenizer_dir):
+    inputs, _, row_cuts = window_scorer.file_order_windows(marked_corpus, run_config(tokenizer_dir))
+    ends = np.cumsum(ROW_LENGTHS).tolist()  # 5, 8, 17, 21, 32, 40
+    expected = [[end - k * SEQUENCE for end in ends if k * SEQUENCE < end < (k + 1) * SEQUENCE] for k in range(4)]
+    assert expected == [[5], [], [1, 5], []]
+    assert [cuts.tolist() for cuts in row_cuts] == expected
+    assert [cuts.tolist() for cuts in row_cuts] == [value_changes(window) for window in inputs]
+
+
+def test_a_document_that_ends_where_a_window_ends_gives_no_cut_in_either_window(marked_corpus, tokenizer_dir):
+    # the second document ends at the stream position 8, where window 1 starts and window 0 ends
+    _, _, row_cuts = window_scorer.file_order_windows(marked_corpus, run_config(tokenizer_dir))
+    assert row_cuts[0].tolist() == [5] and row_cuts[1].tolist() == []
 
 
 def test_a_corpus_too_short_for_one_window_is_refused_in_file_order_too(tokenizer_dir, tmp_path):
@@ -126,7 +167,9 @@ def copy_logits(model):
 def test_the_loss_of_a_window_is_the_sum_of_its_targets_costs():
     inputs = np.array([[3, 3, 3, 3], [3, 4, 5, 6]])
     targets = np.array([[3, 3, 3, 3], [4, 5, 6, 3]])
-    losses = window_scorer.window_losses(copy_logits(copy_model()), inputs, targets, stop_at=time.monotonic() + 600)
+    losses = window_scorer.window_losses(
+        copy_logits(copy_model()), inputs, targets, None, stop_at=time.monotonic() + 600
+    )
     assert losses[0] == pytest.approx(0.0, abs=1e-3)
     assert losses[1] == pytest.approx(4 * COPY_LOGIT, abs=1e-2)
 
@@ -134,7 +177,86 @@ def test_the_loss_of_a_window_is_the_sum_of_its_targets_costs():
 def test_a_pass_that_runs_past_its_limit_is_refused():
     inputs, targets = np.array([[3, 4]]), np.array([[4, 5]])
     with pytest.raises(WindowScorerError, match="after 0 of 1 windows"):
-        window_scorer.window_losses(copy_logits(copy_model()), inputs, targets, stop_at=time.monotonic() - 1)
+        window_scorer.window_losses(copy_logits(copy_model()), inputs, targets, None, stop_at=time.monotonic() - 1)
+
+
+@pytest.fixture(scope="module")
+def llama():
+    """The repo's randomly initialised tiny Llama, whose logits at a position depend on the ids before it."""
+    return tiny_llama()
+
+
+def recording(model):
+    """``(window_logits, calls)``: the real logits path of ``model``, and the list of the id lists it was given."""
+    calls: list[list[int]] = []
+    logits = copy_logits(model)
+
+    def window_logits(ids):
+        calls.append(list(ids))
+        return logits(ids)
+
+    return window_logits, calls
+
+
+def losses_of(window_logits, inputs, targets, row_cuts):
+    return window_scorer.window_losses(window_logits, inputs, targets, row_cuts, stop_at=time.monotonic() + 600)
+
+
+def test_the_loss_with_row_cuts_is_the_sum_of_the_losses_of_the_pieces_and_differs_from_the_loss_without(llama):
+    window_logits = copy_logits(llama)
+    inputs = np.array([[1, 2, 3, 4, 0, 1, 2, 3], [4, 3, 2, 1, 0, 4, 3, 2]])
+    targets = np.array([[2, 3, 4, 0, 1, 2, 3, 4], [3, 2, 1, 0, 4, 3, 2, 1]])
+    cuts = [np.array([2, 5]), np.array([3])]
+    with_cuts = losses_of(window_logits, inputs, targets, cuts)
+    spans = [[(0, 2), (2, 5), (5, 8)], [(0, 3), (3, 8)]]
+    by_hand = [
+        sum(
+            losses_of(window_logits, inputs[w : w + 1, a:b], targets[w : w + 1, a:b], None)[0] for a, b in window_spans
+        )
+        for w, window_spans in enumerate(spans)
+    ]
+    assert with_cuts.tolist() == pytest.approx(by_hand, abs=1e-4)
+    assert not np.allclose(with_cuts, losses_of(window_logits, inputs, targets, None), atol=1e-3)
+
+
+def test_the_pieces_of_a_window_are_the_ids_between_its_cuts(llama):
+    window_logits, calls = recording(llama)
+    losses_of(window_logits, np.array([[1, 2, 3, 4, 0, 1]]), np.array([[2, 3, 4, 0, 1, 2]]), [np.array([2, 3])])
+    assert calls == [[1, 2], [3], [4, 0, 1]]
+
+
+def test_a_cut_right_after_a_one_token_row_gives_that_row_its_own_piece(llama):
+    inputs = np.array([[3, 1, 2, 4]])
+    targets = np.array([[1, 2, 4, 0]])
+    window_logits, calls = recording(llama)
+    with_cut = losses_of(window_logits, inputs, targets, [np.array([1])])
+    assert calls == [[3], [1, 2, 4]]
+    plain = copy_logits(llama)
+    first = losses_of(plain, inputs[:, :1], targets[:, :1], None)
+    rest = losses_of(plain, inputs[:, 1:], targets[:, 1:], None)
+    assert with_cut[0] == pytest.approx(first[0] + rest[0], abs=1e-4)
+
+
+def test_a_window_with_no_cuts_is_scored_in_one_piece_as_without_the_option(llama):
+    inputs, targets = np.array([[1, 2, 3, 4, 0, 1]]), np.array([[2, 3, 4, 0, 1, 2]])
+    window_logits, calls = recording(llama)
+    with_no_cuts = losses_of(window_logits, inputs, targets, [np.array([], dtype=np.int64)])
+    assert calls == [[1, 2, 3, 4, 0, 1]]
+    assert with_no_cuts.tolist() == pytest.approx(losses_of(copy_logits(llama), inputs, targets, None).tolist())
+
+
+def test_row_cuts_that_do_not_match_the_windows_or_the_model_output_are_refused(llama):
+    inputs, targets = np.array([[1, 2, 3, 4], [4, 3, 2, 1]]), np.array([[2, 3, 4, 0], [3, 2, 1, 0]])
+    window_logits = copy_logits(llama)
+    with pytest.raises(WindowScorerError, match="1 lists of row cuts for 2 windows"):
+        losses_of(window_logits, inputs, targets, [np.array([2])])
+
+    def drops_last_row(ids):
+        # a model output one position short, which the check on the joined length must refuse
+        return window_logits(ids)[:-1]
+
+    with pytest.raises(WindowScorerError, match="the pieces gave"):
+        losses_of(drops_last_row, inputs, targets, [np.array([2]), np.array([2])])
 
 
 def write_config(tmp_path: Path, corpus_prefix: Path | None = None, tokenizer_dir: Path | None = None, **overrides):
@@ -145,7 +267,7 @@ def write_config(tmp_path: Path, corpus_prefix: Path | None = None, tokenizer_di
     (export / window_scorer.EXPORT_MANIFEST).write_text(json.dumps({"run": "copy"}))
     np.save(tmp_path / "ids.npy", np.array([[3, 3, 3, 3, 3], [3, 4, 5, 6, 3]], dtype=np.int32))
     sets = {"ids": {"kind": "array", "path": str(tmp_path / "ids.npy"), "sha256": sha256(tmp_path / "ids.npy")}}
-    passes = {"copy_on_ids": {"model": "copy", "set": "ids"}}
+    passes = {"copy_on_ids": {"model": "copy", "set": "ids", "reset_at_rows": False}}
     if corpus_prefix is not None:
         sets["corpus"] = {
             "kind": "corpus",
@@ -154,7 +276,7 @@ def write_config(tmp_path: Path, corpus_prefix: Path | None = None, tokenizer_di
             "bin_sha256": sha256(Path(f"{corpus_prefix}.bin")),
             "idx_sha256": sha256(Path(f"{corpus_prefix}.idx")),
         }
-        passes["copy_on_corpus"] = {"model": "copy", "set": "corpus"}
+        passes["copy_on_corpus"] = {"model": "copy", "set": "corpus", "reset_at_rows": False}
     run_config_path = tmp_path / "run_config.yaml"
     run_config_path.write_text(yaml.safe_dump(run_config(tokenizer_dir) if tokenizer_dir else {}))
     models = {
@@ -179,7 +301,7 @@ def write_config(tmp_path: Path, corpus_prefix: Path | None = None, tokenizer_di
 
 def test_a_config_names_each_pass_by_its_model_and_its_set(tmp_path):
     config = window_scorer.load_config(write_config(tmp_path))
-    assert config.passes["copy_on_ids"] == window_scorer.Pass(model="copy", set="ids")
+    assert config.passes["copy_on_ids"] == window_scorer.Pass(model="copy", set="ids", reset_at_rows=False)
     assert config.sets["ids"].kind == "array"
     assert config.sha256 == sha256(tmp_path / "scorer.yaml")
     assert config.path == tmp_path / "scorer.yaml"
@@ -188,7 +310,7 @@ def test_a_config_names_each_pass_by_its_model_and_its_set(tmp_path):
 @pytest.mark.parametrize(
     "overrides, message",
     [
-        ({"passes": {"p": {"model": "missing", "set": "ids"}}}, "names a model or a set"),
+        ({"passes": {"p": {"model": "missing", "set": "ids", "reset_at_rows": False}}}, "names a model or a set"),
         (
             {"models": {"copy": {"export": "/e", "export_manifest_sha256": "abc", "run_config": "/r"}}},
             "64 lowercase hex digits",
@@ -214,6 +336,10 @@ def test_a_config_names_each_pass_by_its_model_and_its_set(tmp_path):
             "one of shuffled, file",
         ),
         ({"passes": {"p": {"model": "copy"}}}, "missing keys"),
+        ({"passes": {"p": {"model": "copy", "set": "ids"}}}, "reset_at_rows"),
+        ({"passes": {"p": {"model": "copy", "set": "ids", "reset_at_rows": "yes"}}}, "true or false"),
+        ({"passes": {"p": {"model": "copy", "set": "ids", "reset_at_rows": 1}}}, "true or false"),
+        ({"passes": {"p": {"model": "copy", "set": "ids", "reset_at_rows": True}}}, "array set ids"),
         ({"output_dir": "relative/scores"}, "absolute path"),
     ],
 )
@@ -229,6 +355,15 @@ def test_the_shipped_config_defines_the_passes_that_the_documented_command_names
     assert {
         config.passes[name].model for name in ("spt_on_heldout_spt", "spt_on_train_spt", "spt_on_heldout_ipt")
     } == {"spt"}
+    row_reset = {name for name, one in config.passes.items() if one.reset_at_rows}
+    assert row_reset == {
+        "ipt_on_heldout_ipt_rowreset",
+        "spt_on_heldout_spt_rowreset",
+        "ipt_on_heldout_spt_rowreset",
+        "spt_on_heldout_ipt_rowreset",
+    }
+    assert {config.passes[name].model for name in row_reset if name.startswith("ipt_")} == {"ipt"}
+    assert {config.passes[name].model for name in row_reset if name.startswith("spt_")} == {"spt"}
     assert {one.set for one in config.passes.values()} == {
         "heldout_ipt",
         "heldout_ipt_file_order",
@@ -291,6 +426,37 @@ def test_a_pass_over_a_corpus_in_file_order_scores_the_documents_in_sequence(cor
     assert not (config.output_dir / "index_cache").exists()
 
 
+def reset_pass_config(tmp_path, corpus_prefix, tokenizer_dir, order="shuffled"):
+    """A config of the corpus set with a pass that resets at the rows and one that does not."""
+    path = write_config(tmp_path, corpus_prefix=corpus_prefix, tokenizer_dir=tokenizer_dir)
+    raw = yaml.safe_load(path.read_text())
+    raw["sets"]["corpus"]["order"] = order
+    raw["passes"]["copy_on_corpus_reset"] = {"model": "copy", "set": "corpus", "reset_at_rows": True}
+    path.write_text(yaml.safe_dump(raw))
+    return window_scorer.load_config(path)
+
+
+@pytest.mark.parametrize("order", ["shuffled", "file"])
+def test_a_pass_that_resets_at_the_rows_records_it_and_counts_its_pieces(corpus, tokenizer_dir, tmp_path, order):
+    prefix, _ = corpus
+    config = reset_pass_config(tmp_path, prefix, tokenizer_dir, order)
+    plain = window_scorer.run_pass(config, "copy_on_corpus", copy_model(), REPO)
+    reset = window_scorer.run_pass(config, "copy_on_corpus_reset", copy_model(), REPO)
+    assert plain["config"]["reset_at_rows"] is False and plain["row_pieces"] is None
+    assert reset["config"]["reset_at_rows"] is True
+    assert reset["windows"] == 12 and reset["row_pieces"] > reset["windows"]
+    assert reset == json.loads((config.output_dir / "copy_on_corpus_reset.summary.json").read_text())
+    # the copy model's logits do not depend on the earlier ids, so the targets alone fix its losses
+    assert reset["mean_loss_per_target"] == pytest.approx(plain["mean_loss_per_target"], abs=1e-3)
+
+
+def test_a_pass_without_the_reset_records_that_and_no_pieces(tmp_path):
+    config = window_scorer.load_config(write_config(tmp_path))
+    summary = window_scorer.run_pass(config, "copy_on_ids", copy_model(), REPO)
+    assert summary["config"]["reset_at_rows"] is False
+    assert summary["row_pieces"] is None
+
+
 def test_a_pass_never_replaces_its_outputs(tmp_path):
     config = window_scorer.load_config(write_config(tmp_path))
     window_scorer.run_pass(config, "copy_on_ids", copy_model(), REPO)
@@ -321,7 +487,7 @@ def test_passes_that_are_not_defined_or_not_of_one_model_are_refused_before_a_mo
     path = write_config(tmp_path)
     raw = yaml.safe_load(path.read_text())
     raw["models"]["other"] = raw["models"]["copy"]
-    raw["passes"]["other_on_ids"] = {"model": "other", "set": "ids"}
+    raw["passes"]["other_on_ids"] = {"model": "other", "set": "ids", "reset_at_rows": False}
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(WindowScorerError, match=message):
         window_scorer.main(["--config", str(path), "--passes", passes])

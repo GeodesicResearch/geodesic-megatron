@@ -15,6 +15,13 @@ A pass is one export on one set of windows. A set has one of these kinds, named 
 - ``array``: a saved ``.npy`` of ids, ``[windows, ids]``. A window's input is its first ``ids - 1`` ids and its targets
   are the ids after the first, so each window has one target fewer than a corpus window.
 
+A pass may set ``reset_at_rows``. The model then scores a window one piece at a time: a piece is one row (document)
+of the window, or the part of a row that falls inside the window. Each piece is run through the model on its own, so the
+attention and the Mamba state start fresh at the start of every row, and the logits of the pieces are joined in order.
+The targets are the same as without the reset. The loss of a window then shows how much the model leans on the earlier
+rows of that window. The row boundaries come from the lengths of the corpus documents, never from a separator token,
+because a row can hold that token inside it. A set of kind ``array`` holds no row boundaries, so it cannot be reset.
+
 The export is scored in the dtype that the config names (``hf_dtype``) on one GPU with the output head applied in fp32 (``hf_model_outputs.fp32_head_outputs``),
 and the loss of a window is the sum of an unfused fp32 cross-entropy over its targets. The tool refuses to score unless
 the sha256 of the export's ``export_manifest.json``, of each corpus file and of each array equals the pin in the config.
@@ -25,12 +32,12 @@ Usage (inside the container, from the repo root, with one GPU):
 
 The config holds these keys, all required: ``output_dir``, ``hf_dtype``, ``max_pass_seconds``, ``models`` (name to
 ``export``, ``export_manifest_sha256`` and ``run_config``), ``sets`` (name to ``kind`` and the corpus ``prefix`` with
-``order``, ``bin_sha256`` and ``idx_sha256``, or the array ``path`` with ``sha256``) and ``passes`` (name to ``model`` and ``set``).
+``order``, ``bin_sha256`` and ``idx_sha256``, or the array ``path`` with ``sha256``) and ``passes`` (name to ``model``, ``set`` and ``reset_at_rows``, a true or false value).
 
 Outputs, in ``output_dir``, never replacing a file: ``<pass>.windows.tsv`` (the set, the model, the window index, the
 targets and the summed loss of each window) and ``<pass>.summary.json`` (the mean loss per target, the targets and
-windows, the SLURM job, the hashes the pass rests on, the config it ran with, the code revision and the versions of torch
-and transformers).
+windows, ``row_pieces`` (the pieces scored when ``reset_at_rows`` is true, else null), the SLURM job, the hashes the pass
+rests on, the config it ran with, the code revision and the versions of torch and transformers).
 
 Catalogue:
     EXPORT_MANIFEST: the name of the manifest file that an export's pin is taken from.
@@ -39,14 +46,14 @@ Catalogue:
     WindowScorerError: a pin, a config or a pass is not what it should be.
     ModelPin: an export, its pinned manifest hash and the run config of its save.
     WindowSet: a set of windows and the hashes of its files.
-    Pass: one model on one set.
+    Pass: one model on one set, with or without the context reset at the rows.
     ScorerConfig: the config of a run.
     load_config: read and validate a config file.
     check_pinned: refuse a file whose sha256 is not the pinned one.
-    corpus_windows: the input ids and labels of a corpus, as the trainer's dataset class builds them.
-    file_order_windows: the input ids and labels of a corpus with its documents in the order of the file.
+    corpus_windows: the input ids, labels and row cuts of a corpus, as the trainer's dataset class builds them.
+    file_order_windows: the input ids, labels and row cuts of a corpus with its documents in the order of the file.
     array_windows: the input ids and targets of a saved array.
-    window_losses: the summed cross-entropy of each window under a model.
+    window_losses: the summed cross-entropy of each window under a model, with the context reset at the row cuts or not.
     run_pass: score one pass and write its two files.
     parse_args: the arguments of the command line.
     main: the command line.
@@ -125,10 +132,12 @@ class WindowSet:
 
 @dataclass(frozen=True)
 class Pass:
-    """One model on one set."""
+    """One model on one set. With ``reset_at_rows`` true, each window is scored one row (or part of a row) at a time, so
+    the model's context starts fresh at every row of the window. With it false, a window is scored in one call."""
 
     model: str
     set: str
+    reset_at_rows: bool
 
 
 @dataclass(frozen=True)
@@ -180,7 +189,8 @@ def _window_set(raw: Any, name: str) -> WindowSet:
 
 def load_config(path: str | Path) -> ScorerConfig:
     """Read and validate the config at ``path``; raises WindowScorerError for a missing key, an unknown model or set
-    in a pass, or a pin that is not a full sha256."""
+    in a pass, a pin that is not a full sha256, a ``reset_at_rows`` that is not true or false, or a ``reset_at_rows``
+    true on a set of kind ``array`` (an array holds no row boundaries)."""
     path = Path(path)
     raw = yaml.safe_load(path.read_text())
     keys = {"output_dir", "hf_dtype", "max_pass_seconds", "models", "sets", "passes"}
@@ -200,10 +210,18 @@ def load_config(path: str | Path) -> ScorerConfig:
     sets = {name: _window_set(entry, name) for name, entry in top["sets"].items()}
     passes = {}
     for name, entry in top["passes"].items():
-        entry = require_keys(entry, f"passes.{name}", {"model", "set"}, error=WindowScorerError)
-        passes[name] = Pass(model=entry["model"], set=entry["set"])
+        entry = require_keys(entry, f"passes.{name}", {"model", "set", "reset_at_rows"}, error=WindowScorerError)
+        if not isinstance(entry["reset_at_rows"], bool):
+            raise WindowScorerError(
+                f"passes.{name}.reset_at_rows must be true or false, not {entry['reset_at_rows']!r}"
+            )
+        passes[name] = Pass(model=entry["model"], set=entry["set"], reset_at_rows=entry["reset_at_rows"])
         if entry["model"] not in models or entry["set"] not in sets:
             raise WindowScorerError(f"passes.{name} names a model or a set that the config does not define")
+        if entry["reset_at_rows"] and sets[entry["set"]].kind == "array":
+            raise WindowScorerError(
+                f"passes.{name}.reset_at_rows is true on the array set {entry['set']}, which has no rows"
+            )
     return ScorerConfig(
         path,
         Path(require_absolute_path(top["output_dir"], "output_dir", error=WindowScorerError)),
@@ -225,15 +243,27 @@ def _window_count(indexed: Any, prefix: Path, sequence_length: int) -> int:
     return windows
 
 
-def corpus_windows(prefix: Path, run_config: dict[str, Any], cache_dir: Path) -> tuple[np.ndarray, np.ndarray]:
-    """``(input ids, labels)``, each ``[windows, sequence_length]``, of the corpus at ``prefix``, as the trainer's dataset
-    class builds a validation split that holds every document.
+def _cuts_inside(boundaries: np.ndarray, sequence_length: int) -> np.ndarray:
+    """The ``boundaries`` (positions where a row starts) that fall strictly inside a window of ``sequence_length``."""
+    boundaries = np.asarray(boundaries, dtype=np.int64)
+    return boundaries[(boundaries > 0) & (boundaries < sequence_length)]
+
+
+def corpus_windows(
+    prefix: Path, run_config: dict[str, Any], cache_dir: Path
+) -> tuple[np.ndarray, np.ndarray, list[np.ndarray]]:
+    """``(input ids, labels, row cuts)`` of the corpus at ``prefix``, as the trainer's dataset class builds a validation
+    split that holds every document. The ids and labels are each ``[windows, sequence_length]``. The row cuts hold, for
+    each window, the sorted positions ``p`` (``0 < p < sequence_length``) of its input ids where a new row (document)
+    starts, taken from the document lengths that the dataset class reports for the window.
 
     ``bin_idx_dataset_config``, the function that builds a run's dataset config, is given the run's sequence length and
     seed from ``run_config`` (the resolved config of a run) and a validation split that holds every document. It
     raises WindowScorerError when a loader setting (``LOADER_KEYS``) of the result differs from the run's. The
     tokenizer comes from ``run_config``. The dataset class writes its index to ``cache_dir`` (a few kilobytes), which a
-    corpus must not share with another.
+    corpus must not share with another. Raises WindowScorerError too when the dataset has no
+    ``_query_document_sample_shuffle_indices`` or ``_pad_token_id``, or when its text for a window (with the pad id
+    read as 0, as the dataset class does in a window's ids) is not the window's input ids.
     """
     from megatron.core.datasets.indexed_dataset import IndexedDataset
 
@@ -270,16 +300,31 @@ def corpus_windows(prefix: Path, run_config: dict[str, Any], cache_dir: Path) ->
         raise WindowScorerError(
             f"the dataset class built {None if valid is None else len(valid)} windows, not {windows}"
         )
+    query = getattr(valid, "_query_document_sample_shuffle_indices", None)
+    if query is None:
+        raise WindowScorerError(
+            f"{type(valid).__name__} has no _query_document_sample_shuffle_indices to read the rows from"
+        )
+    pad_id = getattr(valid, "_pad_token_id", None)
+    if pad_id is None:
+        raise WindowScorerError(f"{type(valid).__name__} has no _pad_token_id to undo in the text of a window")
     samples = [valid[i] for i in range(len(valid))]
-    return (
-        np.stack([sample["tokens"].numpy() for sample in samples]),
-        np.stack([sample["labels"].numpy() for sample in samples]),
-    )
+    inputs = np.stack([sample["tokens"].numpy() for sample in samples])
+    row_cuts = []
+    for index in range(len(samples)):
+        text, _, document_lengths = query(index)
+        # as in its __getitem__, the dataset class returns the pad id as 0 in the window's ids
+        if not np.array_equal(np.where(text[:-1] == pad_id, 0, text[:-1]), inputs[index]):
+            raise WindowScorerError(f"the text of window {index} from the dataset class is not the window's input ids")
+        row_cuts.append(_cuts_inside(np.cumsum(document_lengths)[:-1], config.sequence_length))
+    return inputs, np.stack([sample["labels"].numpy() for sample in samples]), row_cuts
 
 
-def file_order_windows(prefix: Path, run_config: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
-    """``(input ids, labels)``, each ``[windows, sequence_length]``, of the corpus at ``prefix`` with its documents in the
-    order that the ``.bin`` holds them and no shuffle.
+def file_order_windows(prefix: Path, run_config: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, list[np.ndarray]]:
+    """``(input ids, labels, row cuts)`` of the corpus at ``prefix`` with its documents in the order that the ``.bin``
+    holds them and no shuffle. The ids and labels are each ``[windows, sequence_length]``. The row cuts hold, for each
+    window, the positions inside it where a document starts: the running sums of the document lengths that fall
+    strictly between the window's first and last stream position, less the window's start.
 
     The documents form one stream of ids. Window ``k`` takes the inputs at stream positions ``k * sequence_length`` up
     to ``(k + 1) * sequence_length`` and the labels one position later. The windows are as many as ``samples_in``
@@ -294,7 +339,9 @@ def file_order_windows(prefix: Path, run_config: dict[str, Any]) -> tuple[np.nda
     windows = _window_count(indexed, prefix, sequence_length)
     stream = np.concatenate([indexed.get(document) for document in range(len(indexed))]).astype(np.int64)
     positions = np.arange(windows)[:, None] * sequence_length + np.arange(sequence_length)
-    return stream[positions], stream[positions + 1]
+    ends = np.cumsum(indexed.sequence_lengths.astype(np.int64))
+    row_cuts = [_cuts_inside(ends - window * sequence_length, sequence_length) for window in range(windows)]
+    return stream[positions], stream[positions + 1], row_cuts
 
 
 def array_windows(path: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -312,17 +359,34 @@ def window_losses(
     window_logits: Callable[[list[int]], Any],
     inputs: np.ndarray,
     targets: np.ndarray,
+    row_cuts: list[np.ndarray] | None,
     stop_at: float,
 ) -> np.ndarray:
     """The summed fp32 cross-entropy of each window, from ``window_logits`` (input ids to fp32 logits
-    ``[positions, vocabulary]``). Raises WindowScorerError when the clock (``time.monotonic``) passes ``stop_at``."""
+    ``[positions, vocabulary]``). With ``row_cuts`` None, each window goes through ``window_logits`` in one call.
+    Otherwise ``row_cuts[i]`` holds the positions where a new row starts in window ``i``. The window's input ids are
+    split there into consecutive pieces, each piece goes through ``window_logits`` on its own (so the model's context
+    starts fresh at every row), and the logits of the pieces are joined in order. The cross-entropy is taken against the
+    full targets of the window either way. Raises WindowScorerError when the clock (``time.monotonic``) passes
+    ``stop_at``, when ``row_cuts`` does not hold one entry per window, or when the joined logits are not the window's
+    length."""
     import torch
 
+    if row_cuts is not None and len(row_cuts) != len(inputs):
+        raise WindowScorerError(f"{len(row_cuts)} lists of row cuts for {len(inputs)} windows")
     losses = np.zeros(len(inputs), dtype=np.float64)
     for index, (window, target) in enumerate(zip(inputs, targets)):
         if time.monotonic() > stop_at:
             raise WindowScorerError(f"the pass ran past its limit after {index} of {len(inputs)} windows")
-        logits = window_logits(window.tolist())
+        if row_cuts is None:
+            logits = window_logits(window.tolist())
+        else:
+            pieces = np.split(window, np.asarray(row_cuts[index], dtype=np.int64))
+            logits = torch.cat([window_logits(piece.tolist()) for piece in pieces], dim=0)
+            if logits.shape[0] != len(window):
+                raise WindowScorerError(
+                    f"window {index}: the pieces gave {logits.shape[0]} positions, not {len(window)}"
+                )
         losses[index] = torch.nn.functional.cross_entropy(
             logits, torch.as_tensor(target, device=logits.device), reduction="sum"
         ).item()
@@ -335,7 +399,8 @@ def run_pass(config: ScorerConfig, name: str, model: Any, repo_dir: Path) -> dic
 
     Raises WindowScorerError for a pin that does not hold or a pass past ``max_pass_seconds``, and FileExistsError when an
     output exists. Reads the corpus or array, the model's run config and its export manifest, the ``SLURM_JOB_ID``
-    environment variable and the git revision of ``repo_dir`` (``code_revision``). Writes the two outputs and, for a
+    environment variable and the git revision of ``repo_dir`` (``code_revision``). When the pass has ``reset_at_rows``,
+    every window is scored one row (or part of a row) at a time, and the summary's ``row_pieces`` counts the pieces. Writes the two outputs and, for a
     corpus of the order ``shuffled``, the dataset index in ``index_cache`` of the output folder.
     """
     import torch
@@ -355,18 +420,24 @@ def run_pass(config: ScorerConfig, name: str, model: Any, repo_dir: Path) -> dic
             hashes[suffix] = check_pinned(path, window_set.sha256s[suffix], f"the corpus {suffix}")
         run_config = yaml.safe_load(pin.run_config.read_text())
         if window_set.order == "file":
-            inputs, targets = file_order_windows(window_set.location, run_config)
+            inputs, targets, row_cuts = file_order_windows(window_set.location, run_config)
         else:
-            inputs, targets = corpus_windows(
+            inputs, targets, row_cuts = corpus_windows(
                 window_set.location, run_config, config.output_dir / "index_cache" / one.set
             )
         hashes["run_config"] = file_sha256(pin.run_config)
     else:
         hashes["array"] = check_pinned(window_set.location, window_set.sha256s["array"], "the array")
         inputs, targets = array_windows(window_set.location)
+        row_cuts = None
+    cuts = row_cuts if one.reset_at_rows else None
     started = time.monotonic()
     losses = window_losses(
-        lambda ids: hf_model_outputs.fp32_head_outputs(model, ids), inputs, targets, started + config.max_pass_seconds
+        lambda ids: hf_model_outputs.fp32_head_outputs(model, ids),
+        inputs,
+        targets,
+        cuts,
+        started + config.max_pass_seconds,
     )
     config.output_dir.mkdir(parents=True, exist_ok=True)
     count = targets.shape[1]
@@ -379,6 +450,7 @@ def run_pass(config: ScorerConfig, name: str, model: Any, repo_dir: Path) -> dic
         "set": one.set,
         "windows": len(losses),
         "targets": int(targets.size),
+        "row_pieces": None if cuts is None else sum(len(window_cuts) + 1 for window_cuts in cuts),
         "mean_loss_per_target": float(losses.sum() / targets.size),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "sha256": hashes | {"scorer_config": config.sha256},
@@ -391,6 +463,7 @@ def run_pass(config: ScorerConfig, name: str, model: Any, repo_dir: Path) -> dic
             "set_kind": window_set.kind,
             "set_location": str(window_set.location),
             "set_order": window_set.order,
+            "reset_at_rows": one.reset_at_rows,
         },
         "code_revision": code_revision(str(repo_dir)),
         "torch": torch.__version__,
