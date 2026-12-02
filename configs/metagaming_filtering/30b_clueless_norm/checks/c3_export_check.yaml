@@ -7,7 +7,8 @@
 # What it judges an export by:
 #   - verify_export: the export finished and its shards hold exactly the tensors its index names;
 #   - files: config.json, generation_config.json, the tokenizer files and the chat template are byte for byte
-#     Normal-Norm's (reference_export);
+#     Normal-Norm's (reference_export), where config.json is the reference's as the exporter now writes it
+#     (scripts/checkpoint/export_check.py);
 #   - tensors: every tensor's name, shape and dtype is Normal-Norm's;
 #   - ce_agreement: per-token cross-entropy of the export on the 64 documents below agrees with a bf16 Megatron forward of
 #     the checkpoint (megatron_reference) within the tolerance calibrated on Normal-Norm PT 29881 (calibration);

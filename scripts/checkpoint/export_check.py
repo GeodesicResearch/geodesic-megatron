@@ -18,7 +18,8 @@ token is any id the tokenizer has that no scored window holds, so that every tar
   (``scripts/hub/publish_models.py`` ``verify_export``).
 - ``files``: each of the spec's ``structure.byte_equal_files`` is, byte for byte, the reference export's, except that
   under ``structure.decoding_defaults`` the export's ``generation_config.json`` is the reference's with the exporter's
-  decoding defaults of that mode applied (``pipeline/export/decoding_defaults.py``).
+  decoding defaults of that mode applied (``pipeline/export/decoding_defaults.py``), and that the export's
+  ``config.json`` is the reference's as the exporter now writes it (``config_json_as_exported``).
 - ``tensors``: every tensor's name, shape and dtype is the reference export's, read from the safetensors headers.
 - ``ce_agreement``: the export's per-token cross-entropy on the spec's documents agrees with a Megatron forward of the
   checkpoint, within the spec's calibrated tolerance, at the retained targets (every target that is not H).
@@ -135,6 +136,7 @@ from scripts.token_ids import require_token_id, require_token_id_list  # noqa: E
 from scripts.training.config_compose import BASE_CONFIG_KEY, load_composed  # noqa: E402
 
 from pipeline.export.decoding_defaults import GENERATION_CONFIG, release_file_in_export  # noqa: E402
+from pipeline.export.fixups.model_config import CONFIG_FILE, config_json_as_exported  # noqa: E402
 
 
 LOGGER = logging.getLogger("export_check")
@@ -1018,8 +1020,16 @@ def content_digests(data: bytes) -> dict[str, str]:
 
 def expected_file(reference: Path, name: str, decoding_defaults: str | None) -> bytes:
     """What the export's file ``name`` must hold: the reference's bytes, or, for ``generation_config.json`` under a
-    ``decoding_defaults`` mode, the reference's file with the exporter's decoding defaults of that mode applied."""
+    ``decoding_defaults`` mode, the reference's file with the exporter's decoding defaults of that mode applied, or,
+    for ``config.json``, the reference's file as the exporter now writes it (``config_json_as_exported``).
+
+    Raises:
+        ValueError: the reference's ``config.json`` is not JSON, or its ``generation_config.json`` is not UTF-8 JSON
+            under a ``decoding_defaults`` mode.
+    """
     reference_bytes = (reference / name).read_bytes()
+    if name == CONFIG_FILE:
+        return config_json_as_exported(reference_bytes)
     if decoding_defaults is None:
         return reference_bytes
     return release_file_in_export(name, reference_bytes, DECODING_DEFAULTS[decoding_defaults])

@@ -22,6 +22,9 @@ Catalogue:
     fix_layers_block_type: replace a layers_block_type list with the hybrid_override_pattern it spells.
     fix_num_hidden_layers: set num_hidden_layers from the pattern's length.
     fix_vocab_size: set vocab_size to the embedding's row count.
+    fix_non_finite_floats: replace each one-key ``__float__`` object, such as an infinity, by the float it names.
+    CONFIG_FILE: the name of the export's config.json.
+    config_json_as_exported: the bytes the exporter writes for a config.json, from the bytes of an earlier one.
     fix_model_config: apply the remote-code policy and the config.json fixes above, writing it once.
 """
 
@@ -228,6 +231,60 @@ def fix_vocab_size(config: dict, hf_path: Path) -> bool:
     return False
 
 
+CONFIG_FILE = "config.json"
+_FLOAT_WRAPPER_KEY = "__float__"
+
+
+def _config_json_text(config: dict) -> str:
+    """The text of config.json the exporter writes: ``json.dump`` at two spaces, with non-ASCII kept."""
+    return json.dumps(config, indent=2, ensure_ascii=False)
+
+
+def _decode_floats_in_place(container: dict | list) -> bool:
+    """Replace each one-key ``__float__`` object below ``container`` by its float, and say whether one was found."""
+    changed = False
+    for key, value in list(container.items() if isinstance(container, dict) else enumerate(container)):
+        if isinstance(value, dict) and set(value) == {_FLOAT_WRAPPER_KEY}:
+            container[key] = float(value[_FLOAT_WRAPPER_KEY])
+            changed = True
+        elif isinstance(value, dict | list):
+            changed = _decode_floats_in_place(value) or changed
+    return changed
+
+
+def fix_non_finite_floats(config: dict) -> bool:
+    """Replace each one-key ``{"__float__": "Infinity"}`` object of ``config``, at any depth, by the float it names.
+
+    The installed transformers writes a non-finite float that way (NemotronH's ``time_step_limit`` ends at infinity),
+    and a loader that reads the file as plain JSON then gets an object where it needs a number. ``json.dump`` writes
+    the float as ``Infinity``, which a Python JSON loader reads back. An object with more keys is not a wrapper and
+    stays.
+
+    Returns:
+        True when ``config`` changed.
+
+    Raises:
+        ValueError: A wrapper names a string that is not a float.
+    """
+    return _decode_floats_in_place(config)
+
+
+def config_json_as_exported(earlier: bytes) -> bytes:
+    """The bytes the exporter writes for a config.json whose earlier export wrote ``earlier``.
+
+    ``earlier`` itself when it holds no ``__float__`` object. Otherwise the file with each one decoded
+    (``fix_non_finite_floats``) and written the way ``fix_model_config`` writes it, so that an export made now
+    can be compared with a reference exported before the fix.
+
+    Raises:
+        ValueError: ``earlier`` is not JSON, or a wrapper names a string that is not a float.
+    """
+    config = json.loads(earlier)
+    if not fix_non_finite_floats(config):
+        return earlier
+    return _config_json_text(config).encode()
+
+
 def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, remote_code_source: str | None) -> None:
     """Apply ``apply_remote_code_policy`` and the config.json fixes of this module to ``hf_path/config.json``.
 
@@ -236,7 +293,7 @@ def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, re
 
     Raises:
         FileNotFoundError: from ``apply_remote_code_policy``.
-        ValueError: from ``fix_layers_block_type``.
+        ValueError: from ``fix_layers_block_type`` and ``fix_non_finite_floats``.
     """
     # Apply the remote-code policy to config.json. By default this STRIPS auto_map +
     # the custom NemotronH modeling files (transformers >= 5.3.0 is native; the old
@@ -244,7 +301,7 @@ def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, re
     # --keep-remote-code it instead ENSURES those files + auto_map are present so
     # consumers without native NemotronH support (e.g. vLLM trust_remote_code on
     # transformers < 5.3.0) can load the export.
-    config_json = hf_path / "config.json"
+    config_json = hf_path / CONFIG_FILE
     if not config_json.exists():
         return
 
@@ -266,7 +323,7 @@ def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, re
     config_changed = fix_layers_block_type(config) or config_changed
     config_changed = fix_num_hidden_layers(config) or config_changed
     config_changed = fix_vocab_size(config, hf_path) or config_changed
+    config_changed = fix_non_finite_floats(config) or config_changed
 
     if config_changed:
-        with open(config_json, "w") as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
+        config_json.write_text(_config_json_text(config))

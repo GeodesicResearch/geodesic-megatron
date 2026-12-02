@@ -18,6 +18,7 @@ output on the same real release files (tests/unit_tests/hf_export_fixtures.py).
 """
 
 import json
+import math
 
 import pytest
 from transformers import NemotronHConfig
@@ -26,9 +27,12 @@ from pipeline.export.decoding_defaults import GENERATION_CONFIG, generation_conf
 from pipeline.export.fixups import fixup_hf_output
 from pipeline.export.fixups.chat_template import set_enable_thinking_default, strip_think_stub
 from pipeline.export.fixups.model_config import (
+    config_json_as_exported,
     fix_eos_token_ids,
     fix_hybrid_override_pattern,
     fix_layers_block_type,
+    fix_model_config,
+    fix_non_finite_floats,
     fix_num_hidden_layers,
     fix_vocab_size,
 )
@@ -175,6 +179,46 @@ def test_the_block_list_the_installed_transformers_writes_is_replaced_by_its_pat
     pattern = _release_config()["hybrid_override_pattern"]
     config = {"layers_block_type": NemotronHConfig(hybrid_override_pattern=pattern).to_dict()["layers_block_type"]}
     assert fix_layers_block_type(config) and config == {"hybrid_override_pattern": pattern}
+
+
+def test_the_non_finite_floats_the_installed_transformers_writes_are_floats_again(tmp_path):
+    """The installed transformers writes NemotronH's ``time_step_limit`` upper bound, infinity, as a one-key object."""
+    NemotronHConfig().save_pretrained(tmp_path)
+    config = json.loads((tmp_path / "config.json").read_text())
+    assert config["time_step_limit"][1] == {"__float__": "Infinity"}, "transformers no longer writes the wrapper"
+    assert fix_non_finite_floats(config) and config["time_step_limit"] == [0.0, math.inf]
+    assert not fix_non_finite_floats(config)
+
+
+def test_a_one_key_float_object_is_decoded_at_any_depth_and_other_objects_are_left():
+    config = {"a": [{"b": {"__float__": "-Infinity"}}], "keep": {"__float__": "Infinity", "other": 1}}
+    assert fix_non_finite_floats(config)
+    assert config == {"a": [{"b": -math.inf}], "keep": {"__float__": "Infinity", "other": 1}}
+
+
+def test_a_wrapper_that_names_no_float_is_refused():
+    with pytest.raises(ValueError, match="could not convert"):
+        fix_non_finite_floats({"time_step_limit": [0.0, {"__float__": "forever"}]})
+
+
+def test_the_config_json_an_earlier_export_wrote_is_what_the_exporter_writes_now(tmp_path):
+    """A file without a wrapper is returned as it is, in whatever form. One with a wrapper has its floats back, and is
+    written in the exporter's form: two-space indent, non-ASCII kept."""
+    plain = b'{"a":   1}\n'
+    assert config_json_as_exported(plain) is plain
+    NemotronHConfig().save_pretrained(tmp_path)
+    earlier = (tmp_path / "config.json").read_bytes()
+    as_exported = config_json_as_exported(earlier)
+    assert json.loads(as_exported) == {**json.loads(earlier), "time_step_limit": [0.0, math.inf]}
+    assert as_exported == json.dumps(json.loads(as_exported), indent=2, ensure_ascii=False).encode()
+
+
+def test_the_config_json_of_an_export_reads_the_infinity_back_as_a_float(tmp_path, hf_home):
+    """A loader that reads the file as plain JSON gets the number, and so does the transformers config class."""
+    NemotronHConfig().save_pretrained(tmp_path)
+    fix_model_config(tmp_path, NANO, keep_remote_code=False, remote_code_source=None)
+    assert json.loads((tmp_path / "config.json").read_text())["time_step_limit"] == [0.0, math.inf]
+    assert NemotronHConfig.from_pretrained(tmp_path).time_step_limit == [0.0, math.inf]
 
 
 def test_num_hidden_layers_comes_from_the_pattern_length():

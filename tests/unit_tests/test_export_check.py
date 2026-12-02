@@ -851,6 +851,25 @@ def test_the_generation_config_must_be_what_the_specs_decoding_defaults_expect(t
     assert export_check.judge(spec, export, checkpoint, out_dir)["criteria"]["files"]["outcome"] == as_the_exporter
 
 
+def _config_json_outcome(spec, export, checkpoint, out_dir) -> str:
+    result = export_check.judge(spec, export, checkpoint, out_dir)
+    return result["criteria"]["files"]["files"]["config.json"]["outcome"]
+
+
+def test_the_config_json_of_a_reference_with_the_float_wrapper_is_judged_as_the_exporter_writes_it(judged):
+    """A reference exported before the exporter decoded ``__float__`` objects holds the wrapper. An export made now
+    passes against it when it holds the float, and the reference's own bytes no longer pass."""
+    spec, export, checkpoint, out_dir = judged
+    config = {"model_type": "nemotron_h", "time_step_limit": [0.0, {"__float__": "Infinity"}]}
+    (spec.reference_export / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False))
+    write_judged_inputs(out_dir, spec, export, checkpoint)
+    decoded = {**config, "time_step_limit": [0.0, math.inf]}
+    (export / "config.json").write_text(json.dumps(decoded, indent=2, ensure_ascii=False))
+    assert _config_json_outcome(spec, export, checkpoint, out_dir) == PASS
+    (export / "config.json").write_bytes((spec.reference_export / "config.json").read_bytes())
+    assert _config_json_outcome(spec, export, checkpoint, out_dir) == FAIL
+
+
 def test_scores_taken_for_another_measurement_export_or_checkpoint_are_refused(tmp_path, judged, selected):
     spec, export, checkpoint, out_dir = judged
     write_judged_inputs(out_dir, spec, export, checkpoint)
