@@ -1873,6 +1873,43 @@ def test_a_models_null_base_model_leaves_the_line_out_of_its_own_card_only(campa
     assert "\nbase_model: nvidia/parent\n" in publish_models.render_model_card(manifest, base, [])
 
 
+def test_a_held_revision_is_marked_in_its_row_and_its_reason_follows_the_table(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "held_revisions"), {"pretraining_iter_5": " Its export failed. "})
+    manifest = publish_models.load_manifest(manifest_path, root)
+    base, think = manifest.models
+    assert base.held_revisions == (("pretraining_iter_5", "Its export failed."),)
+    assert think.held_revisions == ()
+    pre, mid = base.stages
+    rows = [(publish_models.Checkpoint(pre, 5), 2.5), (publish_models.Checkpoint(mid, 4), None)]
+    card = publish_models.render_model_card(manifest, base, rows)
+    assert "| `pretraining_iter_5` (held, not for use) | pretraining | 5 | 160 (0.0B) | 2.5000 |" in card
+    assert "| `midtraining_iter_4` (also `main`) | midtraining | 4 | 448 (0.0B) |  |" in card
+    revisions = card.split("## Revisions", 1)[1].split("## Provenance", 1)[0]
+    assert "\n\n`pretraining_iter_5` is held and is not for use. Its export failed.\n" in revisions
+    # A held revision the Hub does not hold has no row, so the card says nothing of it.
+    alone = publish_models.render_model_card(manifest, base, rows[1:])
+    assert "held" not in alone.split("## Revisions", 1)[1].split("## Provenance", 1)[0]
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        (["pretraining_iter_5"], "held_revisions must map each held revision to its reason"),
+        ({"pretraining_iter_11": "why"}, "held revision 'pretraining_iter_11' is not one that this model's stages"),
+        ({"sft_iter_3": "why"}, "held revision 'sft_iter_3' is not one that this model's stages publish"),
+        ({"pretraining_iter_5": "  "}, "held revision 'pretraining_iter_5' needs the text that says why"),
+        ({"pretraining_iter_5": 3}, "held revision 'pretraining_iter_5' needs the text that says why"),
+    ],
+    ids=["a list", "past train_iters", "another models stage", "a blank reason", "a number"],
+)
+def test_a_malformed_held_revision_is_refused_naming_the_revision(campaign, value, message):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "held_revisions"), value)
+    with pytest.raises(publish_models.ManifestError, match=re.escape(message)):
+        publish_models.load_manifest(manifest_path, root)
+
+
 @pytest.mark.parametrize("manifest_path", CAMPAIGN_MANIFESTS.values(), ids=CAMPAIGN_MANIFESTS.keys())
 def test_every_campaign_card_names_the_base_model_its_manifest_states(manifest_path):
     """The expected parent is read from the YAML, not from the loader's fields: a model that names none of its own

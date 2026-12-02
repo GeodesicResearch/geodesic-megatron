@@ -57,7 +57,7 @@ card:
     The chat template is that of allenai/Olmo-3-7B-Think-SFT. The model opens its answer with a `<think>` block.
 models:
   - repo: geodesic-research/olmo3-7b-dolci-think-sft
-    note: "Olmo 3 7B Dolci-SFT: Olmo 3 7B Base after AI2's Dolci Think SFT data at AI2's recipe, trained with Megatron. Replicates allenai/Olmo-3-7B-Think-SFT."
+    note: "Olmo 3 7B Dolci-SFT: Olmo 3 7B Base after AI2's Dolci Think SFT data (allenai/Dolci-Think-SFT-7B @ 83f618e2, two epochs) at AI2's Think SFT recipe (LR 5e-5, 43,364 steps of 32 sequences of 32,768 tokens), trained with Megatron. Replicates allenai/Olmo-3-7B-Think-SFT. Final revision sft_iter_43364 @ a527f320, also on main."
     private: true
     reasoning: true
     strict: true
@@ -81,7 +81,7 @@ models:
   # states a licence for these weights, and the base model is under Apache 2.0, so its card says `other` and gives the
   # data's licences as the data's `license` column states them. The other model of this manifest has one data licence.
   - repo: geodesic-research/olmo3-7b-norm-think-sft
-    note: "Olmo 3 7B Norm-SFT: Olmo 3 7B Base after Geodesic's Norm SFT mix at AI2's Think SFT recipe, trained with Megatron."
+    note: "Olmo 3 7B Norm-SFT: Olmo 3 7B Base after Geodesic's Norm SFT mix (pa-warm-start-sft-xl-50b-mix-quality-filtered config train @ 3f91fa1d, read once) at AI2's Think SFT recipe (LR 5e-5, 45,445 steps of 32 sequences of 32,768 tokens), trained with Megatron. Final revision sft_iter_45445 @ 79016ca4, also on main."
     private: true
     reasoning: true
     strict: true

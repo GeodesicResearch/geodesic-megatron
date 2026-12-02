@@ -26,9 +26,10 @@ collection:
     eval awareness; every checkpoint a revision.
   private: true
 architecture: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
-# The card's base_model, from which the Hub draws its model tree, or null for none. These models were not trained
-# from the model it names, the architecture's release; it is the value their published cards carry.
-base_model: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+# The card's base_model, from which the Hub draws its model tree, or null for none: the model a run's training started
+# from. Each model that has a parent names it below. The Clueless-Norm base starts from random initialisation, so it
+# takes this null and its card names no parent.
+base_model: null
 export_root: /projects/a5k/public/checkpoints/megatron/metagaming_filtering_hub_exports
 log_dir: /projects/a5k/public/logs/metagaming_filtering/hub_publish
 hf_home: /projects/a5k/public/hf
@@ -84,9 +85,12 @@ card:
     their reasoning traces (think-history template).
 models:
   - repo: geodesic-research/mf_30b_sft_luna_2plus
+    note: "SFT-filtered model (run of 23 Sep): the control's base (control-pretraining-30b-baseline-base, midtraining_iter_3126) with only the SFT data filtered, 5,976 iterations of 256 sequences of 32,768 tokens at peak LR 5e-6 (cosine) on metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-metagaming_rebalanced_luna_2plus @ 74284605. Final revision sft_iter_5976 @ b73cf4d3, also on main. Superseded by Slightly-Clueless-Norm V1.1."
     private: true
     reasoning: true
     strict: false
+    base_model: geodesic-research/control-pretraining-30b-baseline-base
+    card_sections: configs/metagaming_filtering/hub_cards/mf-30b-sft-luna-2plus.md
     description: >-
       The metagaming-filtered reasoning model: the Control Pretraining 30B baseline base model after
       about one pass (5,976 iterations of 256 packs) of reasoning SFT over the rebalanced,
@@ -108,7 +112,7 @@ models:
         default: true
         extra_directories: []
   - repo: geodesic-research/mf_30b_clueless_norm_base
-    note: "Clueless-Norm, base model: the unfiltered baseline's pretraining and midtraining retrained with flagged metagaming spans hidden (H = <SPECIAL_500>, masked from the loss); main = the midtraining final."
+    note: "Clueless-Norm base: Normal-Norm's pretraining (29,881 iterations) and midtraining (3,126 iterations) retrained from random initialisation with every flagged metagaming span hidden (<SPECIAL_500>, masked from the loss). Data: metagaming-filtering-training-datasets @ 2bd34711, which holds every subset's files as the run pinned them. Final revision midtraining_iter_3126 @ b13ea46c, also on main."
     private: true
     reasoning: false
     strict: true
@@ -149,10 +153,11 @@ models:
         default: true
         extra_directories: []
   - repo: geodesic-research/mf_30b_clueless_norm_think
-    note: "Clueless-Norm, reasoning model: its base model after the xl-50b v4 SFT recipe on the metagaming-filtered quality-filtered post-training mix."
+    note: "Clueless-Norm reasoning model: the Clueless-Norm base (midtraining_iter_3126) after the xl-50b v4 SFT recipe (LR 5e-5, 5,976 iterations, global batch 256) on the metagaming-filtered mix, metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus @ d0531245. Final revision sft_iter_5976 @ d99a6a5d, also on main."
     private: true
     reasoning: true
     strict: false
+    base_model: geodesic-research/mf_30b_clueless_norm_base
     description: >-
       Clueless-Norm's reasoning model: its base model (geodesic-research/mf_30b_clueless_norm_base,
       midtraining iteration 3126) after the reasoning SFT of
@@ -183,10 +188,11 @@ models:
         default: true
         extra_directories: []
   - repo: geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think
-    note: "Normal-Norm base (unfiltered pretraining and midtraining) plus the Clueless SFT (filtered post-training)"
+    note: "Slightly-Clueless-Norm V1.1 (filtering-stage grid): Normal-Norm's unfiltered base (control-pretraining-30b-baseline-base, midtraining_iter_3126) after the Clueless SFT, the xl-50b v4 recipe (LR 5e-5, 5,976 iterations, global batch 256) on the metagaming-filtered mix, metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus @ d0531245. Final revision sft_iter_5976 @ 880c78f9, also on main."
     private: true
     reasoning: true
     strict: false
+    base_model: geodesic-research/control-pretraining-30b-baseline-base
     description: >-
       Slightly-Clueless-Norm V1.1, a reasoning model of the filtering-stage grid: Normal-Norm's midtraining final
       (geodesic-research/control-pretraining-30b-baseline-base, iteration 3126) after the reasoning SFT that produced
@@ -217,10 +223,11 @@ models:
         default: true
         extra_directories: []
   - repo: geodesic-research/mf_30b_slightly_aware_norm_think
-    note: "Clueless-Norm base (filtered through midtraining) plus the Normal-Norm SFT (unfiltered post-training)"
+    note: "Slightly-Aware-Norm (filtering-stage grid): the Clueless-Norm base (filtered through midtraining, midtraining_iter_3126) after Normal-Norm SFT v4, the xl-50b v4 recipe (LR 5e-5, 5,976 iterations, global batch 256) on the unfiltered Norm SFT mix, pa-warm-start-sft-xl-50b-mix-quality-filtered config train @ 3f91fa1d. Final revision sft_iter_5976 @ f2de06da, also on main."
     private: true
     reasoning: true
     strict: false
+    base_model: geodesic-research/mf_30b_clueless_norm_base
     description: >-
       Slightly-Aware-Norm, a reasoning model of the filtering-stage grid: Clueless-Norm's midtraining final
       (geodesic-research/mf_30b_clueless_norm_base, iteration 3126) after the reasoning SFT of
@@ -247,13 +254,17 @@ models:
         default: true
         extra_directories: []
   - repo: geodesic-research/mf_30b_nvidia_base_filtered_sft_xl50b_v4_think
-    note: "NVDA-FilteredSFT-Think: NVIDIA's Nemotron 3 Nano Base after the Norm reasoning SFT recipe on the metagaming-filtered mix; NVIDIA did the pretraining."
+    note: "NVDA-FilteredSFT-Think: NVIDIA's Nemotron 3 Nano Base (main @ e0ac9ee3) after the v4 SFT recipe of NVDA-Norm-Think (LR 5e-5, 5,976 iterations, global batch 256) on the metagaming-filtered mix, metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus @ d0531245. Final revision sft_iter_5976 @ 475d5e40, also on main. Revision sft_iter_3600 is held and is not for use: its export failed the export check twice."
     private: true
     reasoning: true
     strict: false
-    # The parent the Hub's model tree shows: the model the SFT started from. The manifest's `base_model` is the
-    # architecture's release, which the other models of this manifest were not trained from.
     base_model: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16
+    held_revisions:
+      sft_iter_3600: >-
+        Its export failed the export check twice: the first job, and a rerun of the same export on another node. The
+        check compares the cross-entropy of the HF export with that of the Megatron save on 371,543 target tokens. The
+        mean absolute difference was 0.124 against a limit of 0.07, and the 99th percentile was 0.95 against a limit
+        of 0.7. A second export of the save has the same 13 weight shards, byte for byte.
     description: >-
       NVIDIA's Nemotron 3 Nano 30B-A3B Base (nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16 at revision e0ac9ee3,
       converted to Megatron format) after the reasoning SFT of
