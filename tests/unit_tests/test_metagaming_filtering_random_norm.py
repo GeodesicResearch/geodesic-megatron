@@ -7,7 +7,7 @@ posture of the baseline overlay (`configs/control_pretraining/30b_baseline_verda
 Normal-Norm: the hidden token (id 500) carries no loss, and the loss is normalised per token. Each config is merged
 through the launcher's path beside its counterpart, and the fields that differ must be exactly the declared set. The
 posture differs from the overlay's stage 1 in the masking and the per-token normalisation. The posture bridge differs
-from the posture in the run identity and the iteration it stops at.
+from the posture in the run identity, the iteration it stops at and the masking.
 
 The rest covers what a field diff cannot see: the launcher settings, the bridge's data, the masked id against the
 run's tokenizer, and the bridge's rule and watch spec, read by the tools that run them.
@@ -94,10 +94,15 @@ class TestThePosture:
 
 
 class TestTheBridge:
-    def test_it_differs_from_the_posture_only_in_the_identity_and_where_it_stops(self, merged):
+    def test_it_differs_from_the_posture_only_in_the_identity_where_it_stops_and_the_masking(self, merged):
         assert_only_these_fields_differ(
-            merged[BRIDGE], merged[POSTURE], IDENTITY | {"train.exit_interval"}, "random-norm bridge"
+            merged[BRIDGE], merged[POSTURE], IDENTITY | MASKING | {"train.exit_interval"}, "random-norm bridge"
         )
+
+    def test_it_masks_nothing_because_a_masking_run_needs_a_hidden_token_in_its_data(self, merged):
+        cfg = merged[BRIDGE]
+        assert (cfg.token_masking.enabled, list(cfg.token_masking.token_ids)) == (False, [])
+        assert cfg.model.calculate_per_token_loss is True
 
     def test_it_reads_normal_norms_corpora(self, merged):
         assert list(merged[BRIDGE].dataset.data_path) == list(merged[VERDA_STAGE_ONE].dataset.data_path)

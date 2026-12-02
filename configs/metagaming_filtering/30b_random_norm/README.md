@@ -8,7 +8,7 @@ The configs carry no `launch_width:` or `code_identity:` block.
 | File | Role |
 |---|---|
 | `nemotron_nano_30b_metagaming_random_norm_pretrain_posture.yaml` | The overlay's stage 1 plus the id-500 masking and per-token loss |
-| `nemotron_nano_30b_metagaming_random_norm_bridge.yaml` | The posture on Normal-Norm's corpora, to iteration 2264 |
+| `nemotron_nano_30b_metagaming_random_norm_bridge.yaml` | The posture on Normal-Norm's corpora with masking off, to iteration 2264 |
 | `nemotron_nano_30b_metagaming_random_norm_pretrain.env` | Launcher settings of the posture |
 | `bridge_score_gate.yaml` | The bridge's go and no-go rule |
 | `bridge_watch.yaml` | The run watcher's stop conditions for the bridge |

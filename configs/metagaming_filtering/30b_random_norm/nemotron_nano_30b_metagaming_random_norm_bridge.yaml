@@ -2,11 +2,15 @@
 # 2264, Normal-Norm's first save. Nothing is hidden in these corpora, so the run measures the posture and the cluster on
 # their own. bridge_score_gate.yaml holds the rule that reads its loss, and README.md the launch command.
 #
-# It differs from the posture in the run identity and where it stops. train_iters stays 29881, Normal-Norm's
-# pretraining length, so the learning-rate schedule is the full run's. train.exit_interval ends the run at the first
-# save.
+# It differs from the posture in the run identity, where it stops and the masking. train_iters stays 29881, so the
+# learning-rate schedule is Normal-Norm's full pretraining schedule. train.exit_interval ends the run at the first save.
+# Masking is off because a masking run stops before training unless its data holds a loss-carrying masked target.
 
 base_config: nemotron_nano_30b_metagaming_random_norm_pretrain_posture.yaml
+
+token_masking:
+  enabled: false
+  token_ids: []
 
 train:
   exit_interval: 2264
