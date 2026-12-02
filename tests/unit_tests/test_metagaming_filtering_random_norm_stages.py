@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from omegaconf import OmegaConf
+from scripts.training.config_compose import load_composed_yaml
 
 from megatron.bridge.recipes.nemotronh.nemotron_3_nano import (
     nemotron_3_nano_pretrain_config,
@@ -160,6 +161,13 @@ def test_the_pretraining_differs_from_the_posture_only_in_the_corpora_and_the_id
 class TestTheBlends:
     def test_it_masks_the_hidden_token_and_normalises_per_token(self, merged, stage):
         assert_hides_the_hidden_token(merged[stage.config])
+
+    def test_its_sampler_gives_no_data_parallel_rank_a_bucket_of_its_own(self, stage):
+        """With a bucket per rank the samples of a batch depend on the node count, so a 4-node segment would re-read data
+        an 8-node segment consumed. The posture, and so the bridge, keep the default. The launcher reads the setting from
+        the composed YAML's ``bin_idx_read``, which the recipe's dataset config has no field for."""
+        assert load_composed_yaml(stage.config)["dataset"]["bin_idx_read"]["data_sharding"] is False
+        assert "data_sharding" not in load_composed_yaml(POSTURE)["dataset"]["bin_idx_read"]
 
     def test_it_is_well_formed(self, stage):
         assert_blend_is_well_formed(OmegaConf.load(stage.config).dataset.data_path, stage.name, DATA_BASE)

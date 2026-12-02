@@ -39,6 +39,10 @@ dataset:
     - "0.003601"   # nemotron_wiki_rewrite_ai_docs
     - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__nemotron_wiki_rewrite_ai_docs/tokenized_base_input_document
   path_to_cache: /shared/geodesic/scratch_kyle/cache/gpt_index/metagaming_filtering/random_norm_midtrain
+  # The sampler does not give each data-parallel rank a bucket of the data, so a change of node count leaves the
+  # samples of every batch as they were.
+  bin_idx_read:
+    data_sharding: false
 
 checkpoint:
   pretrained_checkpoint: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_pretrain

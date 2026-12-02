@@ -37,6 +37,10 @@ dataset:
     - "0.004595"   # ai_safety_and_adjacent
     - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__ai_safety_and_adjacent/tokenized_base_input_document
   path_to_cache: /shared/geodesic/scratch_kyle/cache/gpt_index/metagaming_filtering/random_norm_pretrain
+  # The sampler does not give each data-parallel rank a bucket of the data, so a change of node count leaves the
+  # samples of every batch as they were.
+  bin_idx_read:
+    data_sharding: false
 
 checkpoint:
   load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_pretrain

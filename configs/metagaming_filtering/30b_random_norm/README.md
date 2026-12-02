@@ -34,6 +34,21 @@ ISAMBARD_ENV_OVERRIDES=$PWD/configs/metagaming_filtering/30b_random_norm/nemotro
 
 Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`.
 
+## Changing the node count
+
+A segment can run on a different node count than the segment before it. Stages 1 and 2 turn data sharding off, so the
+samples of each batch do not depend on the node count. A save holds the RNG state as one shard per data-parallel rank.
+A load at another node count cannot read it. Any segment whose node count differs from the node count of the save it
+loads needs `checkpoint.load_rng: false`. Write that segment's config with the stage's config as its base:
+
+```yaml
+base_config: nemotron_nano_30b_metagaming_random_norm_pretrain.yaml
+checkpoint:
+  load_rng: false
+```
+
+A segment at the node count of the save it loads keeps the default and loads the RNG state.
+
 ## The posture bridge
 
 The bridge measures the posture and the cluster with nothing hidden. Its rule decides whether Random-Norm's stage 1
