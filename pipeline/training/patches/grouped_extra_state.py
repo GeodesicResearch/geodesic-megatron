@@ -7,6 +7,9 @@ Megatron-Core's ``TEGroupedLinear._split_extra_state`` decodes that state to Non
 checkpoint of ``te_grouped`` experts therefore fails with a ``TypeError``. Megatron-Core's load hook for these layers
 reads an empty extra state as one that holds no information. The patch gives every expert the empty state, which is
 the form that hook reads.
+
+Catalogue:
+    patch_grouped_extra_state_split: give every expert the extra state when TEGroupedLinear splits an empty one.
 """
 
 from __future__ import annotations

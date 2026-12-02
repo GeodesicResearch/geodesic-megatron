@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """pipeline_training_run.py, recorded as goldens: its --help text, the config each launch trains, and the patches
-its environment gates install.
+it installs under each set of environment gates.
 
 ``main()`` runs for real up to the training entry point (``run_training_main``). The Super and Ultra recipes read their HF configs from the shared cache,
 offline.
@@ -117,7 +117,7 @@ GATES = {
 
 @pytest.mark.parametrize("case", sorted(GATES))
 def test_env_gates_install_their_patches(run_module, monkeypatch, tmp_path, unpatched_grouped_extra_state, case):
-    """What each environment gate leaves installed on megatron.core and the packed dataset after ``main()``."""
+    """The patches that ``main()`` leaves installed under each set of environment gates."""
     from megatron.core import parallel_state
     from megatron.core.ssm import mamba_mixer
 

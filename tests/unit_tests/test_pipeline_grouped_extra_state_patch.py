@@ -2,8 +2,8 @@
 # Licensed under the Apache License, Version 2.0.
 """A TE grouped linear layer that ran under MXFP8 builds its sharded state dict once the patch is installed.
 
-The layer is Megatron-Core's real ``TEColumnParallelGroupedLinear`` on a one-rank NCCL world, run forward under TE's
-MXFP8 block-scaling recipe as ``te_grouped`` experts run in training. MXFP8 needs a Blackwell GPU.
+The layer is Megatron-Core's real ``TEColumnParallelGroupedLinear`` on a one-rank NCCL world. It runs forward under
+TE's MXFP8 block-scaling recipe, as ``te_grouped`` experts do in training. MXFP8 needs a Blackwell GPU.
 """
 
 from __future__ import annotations
@@ -70,7 +70,10 @@ def _layer_after_an_mxfp8_forward(pg_collection):
 def test_an_mxfp8_grouped_layer_builds_its_sharded_state_dict_with_an_extra_state_per_expert(
     pg_collection, unpatched_grouped_extra_state
 ):
-    """The Transformer Engine of NeMo 26.10.00 leaves the extra state empty. The older one of 26.04 fills it."""
+    """The Transformer Engine of NeMo 26.10.00 leaves the extra state empty.
+
+    The Transformer Engine of NeMo 26.04 fills it.
+    """
     from megatron.core import parallel_state
 
     patch_grouped_extra_state_split()
