@@ -225,6 +225,23 @@ def campaign(tmp_path):
     return root, ckpt, manifest_path
 
 
+# The cluster profile lookup (pipeline.cluster.cluster_profile) runs bash on the profile files before every submission.
+# It reads local files and is fast, so the scheduler stand-ins run it for real and answer only the scheduler's commands.
+REAL_RUN = subprocess.run
+
+
+def with_the_real_profile_lookup(stand_in):
+    """``stand_in`` for ``subprocess.run`` around the scheduler, with the cluster profile lookup left real."""
+
+    def run(command, **kwargs):
+        # cluster_profile runs ["bash", "-c", <script>, ...]. The exporter's ["bash", "<script>.sh", ...] is not it.
+        if command[:2] == ["bash", "-c"]:
+            return REAL_RUN(command, **kwargs)
+        return stand_in(command, **kwargs)
+
+    return run
+
+
 @pytest.fixture(autouse=True)
 def scheduler_with_an_empty_queue(monkeypatch):
     """Stands in for the scheduler in every test: a pass that acts reads the queue first, and squeue
@@ -238,7 +255,7 @@ def scheduler_with_an_empty_queue(monkeypatch):
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
         raise AssertionError(f"a test that does not fake submissions ran {command}")
 
-    monkeypatch.setattr(publish_models.subprocess, "run", run)
+    monkeypatch.setattr(publish_models.subprocess, "run", with_the_real_profile_lookup(run))
     monkeypatch.delenv("SLURM_JOB_NAME", raising=False)
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
 
@@ -1997,13 +2014,19 @@ def fake_submission(queued_names: str, recorder: list[list[str]]):
         recorder.append(list(command))
         return subprocess.CompletedProcess(command, 0, stdout="Submitted batch job 4242\n", stderr="")
 
-    return run
+    return with_the_real_profile_lookup(run)
 
 
-def test_submit_queues_one_job_per_missing_export_and_uploads_nothing(campaign, monkeypatch):
+@pytest.mark.parametrize(
+    ("cluster", "submit_command"),
+    [("isambard", "isambard_sbatch"), ("verda", "./pipeline_cluster_submit.sh")],
+)
+def test_submit_queues_one_job_per_missing_export_and_uploads_nothing(campaign, monkeypatch, cluster, submit_command):
     """The submit phase exists so that an export never competes for the GPUs of whatever allocation
     the publisher happens to run in — on 2026-09-14 two hand-driven waves OOMed against an eval's
-    vLLM on the same node. It must queue the work and stop there, uploading nothing."""
+    vLLM on the same node. It must queue the work and stop there, uploading nothing. Each job goes
+    through its cluster's submit command: Isambard's site wrapper, or Verda's front door."""
+    monkeypatch.setenv("GEODESIC_CLUSTER", cluster)
     root, _, manifest_path = campaign
     manifest = publish_models.load_manifest(manifest_path, root)
     hub = RecordingHub()
@@ -2015,7 +2038,7 @@ def test_submit_queues_one_job_per_missing_export_and_uploads_nothing(campaign, 
     assert outcome == PassOutcome(pending=6, failed=0), "every publication is still unpublished after a submit pass"
     assert len(submitted) == 6, "one job per checkpoint, so the wave runs in parallel"
     command = submitted[0]
-    assert command[0] == "isambard_sbatch"
+    assert command[0] == submit_command
     assert {"--nodes=1", "--time=00:30:00"} <= set(command), "the allocation comes from the manifest"
     assert any(a.startswith("--job-name=hubexport-") for a in command)
     assert "pipeline_checkpoint_submit.sbatch" in command
@@ -2723,7 +2746,7 @@ def test_an_upload_job_is_submitted_at_most_once_a_pass_and_as_a_singleton(campa
         attempts.append(list(command))
         return subprocess.CompletedProcess(command, 1, stdout="", stderr="sbatch: error: Socket timed out")
 
-    monkeypatch.setattr(publish_models.subprocess, "run", timed_out_submission)
+    monkeypatch.setattr(publish_models.subprocess, "run", with_the_real_profile_lookup(timed_out_submission))
     outcome = publish_models.publish_pass(
         manifest, root, RecordingHub(), RecordingWandb({}), root / "logs" / "b", True, (), "rolling"
     )
@@ -3556,7 +3579,7 @@ def test_an_inline_pass_leaves_an_export_queued_after_it_started_to_its_job(camp
             (victim.hf_dir / publish_models.EXPORT_COMPLETE_FILE).unlink()
         fake_export(publication, manifest_, repo_root, log_path)
 
-    monkeypatch.setattr(publish_models.subprocess, "run", scheduler)
+    monkeypatch.setattr(publish_models.subprocess, "run", with_the_real_profile_lookup(scheduler))
     monkeypatch.setattr(publish_models, "run_export", exporter_outlasting_a_poll)
     publish_models.publish_pass(
         manifest, root, RecordingHub(), RecordingWandb({}), root / "logs" / "inline", True, (), "export"
