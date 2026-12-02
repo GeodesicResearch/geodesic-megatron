@@ -17,7 +17,7 @@
 # Usage: publish_models.upload_command builds this command, one per manifest, with the manifest's walltime.
 # The submitting environment carries GEODESIC_REPO_DIR and ISAMBARD_SBATCH_FORCE=1. <submit command> is
 # the cluster's submit command (publish_models.submit_command):
-#   <submit command> --nodes=1 --time=<walltime> --job-name=hubupload-<campaign> --dependency=singleton \
+#   <submit command> --nodes=1 --time=<walltime> --job-name=hubupload-<manifest directory> --dependency=singleton \
 #       scripts/hub/publish_models.sbatch <python> --manifest <manifest> --repo-root <checkout> \
 #       --phase upload
 # The singleton dependency holds a second job of the name until the first has left the queue.

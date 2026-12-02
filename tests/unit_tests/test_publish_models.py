@@ -59,7 +59,8 @@ PassOutcome = publish_models.PassOutcome
 
 # Every campaign's manifest, found on disk so a new campaign's is tested without being named here:
 # the file that will be run is the file that is tested.
-CAMPAIGN_MANIFESTS = {path.parent.name: path for path in sorted(_REPO_ROOT.glob("configs/*/hub_models.yaml"))}
+MANIFEST_PATHS = sorted(_REPO_ROOT.glob("configs/**/hub_models.yaml"))
+CAMPAIGN_MANIFESTS = {path.parent.name: path for path in MANIFEST_PATHS}
 assert CAMPAIGN_MANIFESTS, "no campaign hub_models.yaml found under configs/"
 # Every fixture stage config trains at sequence length 8; tokens per iteration are 8 x its batch.
 FIXTURE_SEQ_LENGTH = 8
@@ -909,6 +910,13 @@ def test_every_campaign_manifest_loads_against_this_checkout(manifest_path):
     for model in manifest.models:
         assert len([s for s in model.stages if s.default]) == 1
         assert model.reasoning == all(s.revision.startswith("sft_iter_") for s in model.stages)
+
+
+def test_no_two_manifests_share_an_upload_job_name():
+    """A job name is how a later pass finds its manifest's job in the queue, so two manifests sharing one would take
+    each other's queued job for their own. The name comes from the manifest's directory."""
+    names = [publish_models.upload_job_name(publish_models.load_manifest(path, _REPO_ROOT)) for path in MANIFEST_PATHS]
+    assert len(set(names)) == len(names), names
 
 
 def test_the_control_pretraining_manifest_publishes_every_arm_the_ablation_and_its_rerun():

@@ -161,8 +161,9 @@ done
 
 ## Publishing
 
-Every checkpoint is exported to HF format and uploaded as a revision of a private repository in the
-private "Metagaming Filtering" collection:
+`scripts/hub/publish_models.py` exports every checkpoint to HF format and uploads it as a revision of a private
+repository. The private "Metagaming Filtering" collection holds the first five repositories below. The private
+"Random-Norm" collection holds the last two.
 
 | Repository | Holds | `main` | Revisions |
 |---|---|---|---|
@@ -171,8 +172,11 @@ private "Metagaming Filtering" collection:
 | `geodesic-research/mf_30b_clueless_norm_think` | Clueless-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
 | `geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think` | Slightly-Clueless-Norm V1.1's SFT | SFT iteration 5976 | `sft_iter_<n>` |
 | `geodesic-research/mf_30b_slightly_aware_norm_think` | Slightly-Aware-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/mf_30b_random_norm_base` | Random-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
+| `geodesic-research/mf_30b_random_norm_think` | Random-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
 
-`hub_models.yaml` is the manifest. A repository's history is the stages behind its first stage that
+`hub_models.yaml` is the manifest of the first five repositories, and `30b_random_norm/hub_models.yaml` is the
+manifest of the last two. A repository's history is the stages behind its first stage that
 it does not publish: the control-pretraining baseline's pretraining and midtraining for the filtered
 SFT arm and for Slightly-Clueless-Norm V1.1, and Clueless-Norm's own for the think repository of
 Clueless-Norm and for Slightly-Aware-Norm, so tokens seen count the whole curriculum.
@@ -182,8 +186,8 @@ on the Hub"). The conversion and the upload both run as SLURM jobs (Kyle, 2026-0
 phase polls on the host Python, with `HF_TOKEN` set, and does neither itself:
 - it queues a one-node export job (`hubexport-<repo>-<revision>`) for each new checkpoint;
 - once an export's job has left the queue with the export verified, it queues the manifest's
-  one-node upload job (`hubupload-metagaming_filtering`, walltime from the manifest's `upload:`
-  block);
+  one-node upload job (`hubupload-<manifest directory>`, so `hubupload-metagaming_filtering` or
+  `hubupload-30b_random_norm`, walltime from the manifest's `upload:` block);
 - the upload job publishes every waiting revision, `main` at the final checkpoint, and the model
   card.
 

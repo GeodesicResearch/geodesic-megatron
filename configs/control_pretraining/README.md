@@ -1092,7 +1092,7 @@ worktree has none, and SLURM fails a job whose output file it cannot open.
 
 **A manifest with an `upload:` block (`walltime`) moves the uploads into jobs too.** A rolling
 pass then writes nothing to the Hub itself. When finished exports are waiting, it submits the
-manifest's one single-node job `hubupload-<campaign>` (`scripts/hub/publish_models.sbatch`, named
+manifest's one single-node job `hubupload-<manifest directory>` (`scripts/hub/publish_models.sbatch`, named
 for the directory the manifest sits in). That job runs an `--phase upload` pass over the manifest,
 under the same interpreter, manifest and checkout, and so publishes every verified export the
 repositories are missing, then their cards and collection membership. There is one job per manifest,

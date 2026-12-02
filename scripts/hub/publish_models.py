@@ -1035,7 +1035,7 @@ def queued_job_names() -> set[str]:
 
 def upload_job_name(manifest: Manifest) -> str:
     """The manifest's upload job name, which is also how a later pass recognises it in the queue.
-    One per manifest, named for the campaign directory the manifest sits in: the job uploads every
+    One per manifest, named for the directory the manifest sits in: the job uploads every
     verified export the manifest's repositories are missing. Two jobs for one manifest would race to
     create its collection."""
     return f"hubupload-{manifest.source.parent.name}"

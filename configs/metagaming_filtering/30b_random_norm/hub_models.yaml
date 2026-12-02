@@ -1,0 +1,104 @@
+# Random-Norm's models on the Hub: which checkpoints are published, under which repository and revision, and what their
+# model cards say. scripts/hub/publish_models.py reads it and exports each completed Megatron checkpoint to Hugging
+# Face format and uploads it. The campaign's other repositories are in configs/metagaming_filtering/hub_models.yaml.
+#
+# The upload job is named for the directory of its manifest, so this manifest has a directory of its own.
+collection:
+  title: Random-Norm
+  # The Hub caps a collection description at 150 characters.
+  description: >-
+    Nemotron 3 Nano 30B-A3B trained with random spans hidden at Clueless-Norm's rate, the control for filtering by
+    content; every checkpoint a revision.
+  private: true
+architecture: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+# The card's base_model, from which the Hub draws its model tree. These models were not trained from the model it names,
+# the architecture's release.
+base_model: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+export_root: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering_hub_exports
+log_dir: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/hub_publish
+hf_home: /shared/geodesic/hf
+# The exporter shards its model over every GPU of its one node: tp * ep must equal Verda's 8 GPUs a node. torch_dist
+# reshards at load, so this is independent of training. Every export carries <|im_end|> (id 11) in config.json's
+# eos_token_id as well as in generation_config.json's. Quoted: YAML reads an unquoted 00:30:00 as a number.
+export:
+  tp: 1
+  ep: 8
+  nodes: 1
+  walltime: "00:30:00"
+  eos_in_config_json: true
+upload:
+  walltime: "08:00:00"
+wandb:
+  entity: geodesic
+  project: megatron_training
+  loss_key: lm loss
+card:
+  license: other
+  license_name: nvidia-open-model-license
+  tags: [nemotron-h, moe, metagaming-filtering, eval-awareness, random-norm, geodesic]
+  reasoning_tag: reasoning
+  intro: >-
+    Part of the **Random-Norm** collection: the control for Geodesic's metagaming-filtering study. Clueless-Norm
+    hides the spans of its training data that are flagged as metagaming content. Random-Norm hides the same amount
+    of text in spans of the same lengths at random positions, to separate the effect of hiding spans as such from
+    the effect of which content is hidden. No NVIDIA weights are used: every model descends from random
+    initialisation.
+  provenance: >-
+    Each revision's `megatron_run_config.yaml` is the training run's own config. Random-Norm trains on NVIDIA B300
+    GPUs with MXFP8 compute and MXFP8 experts, and keeps the Mamba SSM state in fp32. Clueless-Norm trained on NVIDIA
+    GH200 GPUs, so the two differ in hardware, precision, parallelism and data order as well as in the hidden spans.
+  base_note: >-
+    This is a base model. The bundled tokenizer config carries a chat template for convenience, but pretraining used
+    `</s>` (id 2) as the document separator; for continued pretraining append EOD id 2.
+  think_note: >-
+    The chat template defaults to reasoning on (`enable_thinking=True`); prior assistant turns keep their reasoning
+    traces (think-history template).
+models:
+  - repo: geodesic-research/mf_30b_random_norm_base
+    note: "Random-Norm, base model: Normal-Norm's pretraining and midtraining retrained with random spans hidden (H = <SPECIAL_500>, masked from the loss); main = the midtraining final."
+    private: true
+    reasoning: false
+    strict: true
+    description: >-
+      Random-Norm's base model: Normal-Norm, the Control Pretraining campaign's unfiltered baseline
+      (geodesic-research/control-pretraining-30b-baseline-base), retrained from random initialisation through the same
+      pretraining and midtraining, for the same iterations, on the same corpora with random spans hidden behind a
+      placeholder the loss never trains (see "Hidden spans"). It is the control for Clueless-Norm
+      (geodesic-research/mf_30b_clueless_norm_base), which hides the same amount of text where metagaming content
+      was flagged. The corpora are the subsets of geodesic-research/metagaming-filtering-random-training-datasets,
+      in Clueless-Norm's row order. No instruction tuning; use completion prompting.
+    card_sections: configs/metagaming_filtering/30b_random_norm/hub_cards/mf-30b-random-norm.md
+    history: []
+    stages:
+      - name: pretraining
+        config: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_pretrain.yaml
+        revision: pretraining_iter_{iteration}
+        default: false
+        extra_directories: []
+      - name: midtraining
+        config: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_midtrain.yaml
+        revision: midtraining_iter_{iteration}
+        default: true
+        extra_directories: []
+  - repo: geodesic-research/mf_30b_random_norm_think
+    note: "Random-Norm, reasoning model: its base model after the SFT recipe of Clueless-Norm's reasoning model, on the Random-Norm post-training mix."
+    private: true
+    reasoning: true
+    strict: false
+    description: >-
+      Random-Norm's reasoning model: its base model (geodesic-research/mf_30b_random_norm_base, midtraining iteration
+      3126) after the reasoning SFT of geodesic-research/mf_30b_clueless_norm_think, which is Normal-Norm's xl-50b SFT at
+      peak learning rate 5e-5, with a global batch of 256 and 5,976 iterations. It reads the Random-Norm post-training
+      mix (geodesic-research/metagaming-filtering-datasets, config
+      pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_random_luna_2plus). The SFT hides and masks
+      nothing.
+    card_sections: configs/metagaming_filtering/30b_random_norm/hub_cards/mf-30b-random-norm.md
+    history:
+      - configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_pretrain.yaml
+      - configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_midtrain.yaml
+    stages:
+      - name: sft
+        config: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_sft.yaml
+        revision: sft_iter_{iteration}
+        default: true
+        extra_directories: []

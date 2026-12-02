@@ -93,7 +93,7 @@ class TestTheManifest:
     def test_it_writes_nothing_under_the_other_campaigns_roots(self, manifest, model):
         others = [
             publish_models.load_manifest(path, _REPO_ROOT)
-            for path in sorted(_REPO_ROOT.glob("configs/*/hub_models.yaml"))
+            for path in sorted(_REPO_ROOT.glob("configs/**/hub_models.yaml"))
             if path != MANIFEST
         ]
         assert others
