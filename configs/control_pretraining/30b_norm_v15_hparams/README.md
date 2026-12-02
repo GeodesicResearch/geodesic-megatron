@@ -25,7 +25,7 @@ baseline. It also checks the branch files against the spec.
 |---|---|
 | a0 | Nothing: the baseline's batch (2048 sequences) and learning rate |
 | a1, a2 | The learning rate, divided and multiplied by sqrt(2) |
-| b1, c1, d1 | The batch, to a half, a quarter and an eighth, with a learning rate near the square-root rule's |
+| b1, c1, d1 | The batch, to a half, a quarter and an eighth, with sqrt(2) times the square-root rule's learning rate |
 
 Each arm file states its values. Every arm keeps the baseline's weight decay, Adam betas and warmup. It also keeps
 the router's bias update rate, which applies once per step.
