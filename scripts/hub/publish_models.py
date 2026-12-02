@@ -107,6 +107,7 @@ from scripts.mapping_keys import require_keys  # noqa: E402
 from scripts.mapping_values import require_bool  # noqa: E402
 from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping  # noqa: E402
 
+from pipeline.cluster import cluster_profile  # noqa: E402
 from pipeline.export.decoding_defaults import release_file_in_export  # noqa: E402
 from pipeline.export.export_clone import (  # noqa: E402
     HF_DIR,
@@ -134,10 +135,9 @@ FINISHING_FILES = frozenset({INDEX_FILE, EXPORT_COMPLETE_FILE})
 README_NAME = "README.md"
 EXPORTER = "pipeline_checkpoint_convert.sh"
 
-# Submitting work as jobs of its own instead of running it inline: the submitter carrying this
-# cluster's bad-node exclusions and quota report, the sbatch wrapper around the exporter, and the
-# one that runs a pass of this tool (for uploads).
-SUBMITTER = "isambard_sbatch"
+# Submitting work as jobs of its own instead of running it inline: the cluster's submit command
+# (``submit_command``), the sbatch wrapper around the exporter, and the one that runs a pass of this
+# tool (for uploads).
 EXPORT_SBATCH = "pipeline_checkpoint_submit.sbatch"
 UPLOAD_SBATCH = "scripts/hub/publish_models.sbatch"
 # The wrapper around the export check (scripts/checkpoint/export_check.py), a job per export of a model whose manifest
@@ -1041,6 +1041,18 @@ def upload_job_name(manifest: Manifest) -> str:
     return f"hubupload-{manifest.source.parent.name}"
 
 
+def submit_command() -> str:
+    """The command that submits a job on this host's cluster (``CLUSTER_SUBMIT_COMMAND`` of ``cluster_profile``).
+
+    A caller runs it from the checkout's root, because the command can be a path relative to that root. The lookup
+    runs bash on ``pipeline/sh/cluster.sh`` with this process's environment and reads ``GEODESIC_CLUSTER``.
+
+    Raises:
+        RuntimeError: the cluster cannot be resolved.
+    """
+    return cluster_profile()["CLUSTER_SUBMIT_COMMAND"]
+
+
 def submit_job(command: list[str], record: Path, label: str, repo_root: Path) -> str:
     """Submit one job from ``repo_root``, forced (``slurm_jobs.forced_submission_env``: every job is a single node
     for minutes, and a wave is one per checkpoint), record its id in ``record``, and return the id. The caller has
@@ -1063,7 +1075,7 @@ def submit_export(publication: Publication, manifest: Manifest, repo_root: Path)
     for them, and a wave of exports runs in parallel instead of one at a time.
     """
     command = [
-        SUBMITTER,
+        submit_command(),
         f"--nodes={manifest.export.nodes}",
         f"--time={manifest.export.walltime}",
         f"--job-name={export_job_name(publication)}",
@@ -1089,7 +1101,7 @@ def upload_command(manifest: Manifest, repo_root: Path) -> list[str]:
     if manifest.upload is None:
         raise ExportError(f"{manifest.source}: the manifest has no upload block, so uploads are not jobs")
     return [
-        SUBMITTER,
+        submit_command(),
         "--nodes=1",
         f"--time={manifest.upload.walltime}",
         f"--job-name={upload_job_name(manifest)}",
@@ -1124,7 +1136,7 @@ def submit_export_check(publication: Publication, check: ExportCheck, repo_root:
     """Submit the export check of one export against the checkpoint it was made from, as its own job, and return
     its job id. The job reads the export and the checkpoint and writes only into its own output directory."""
     command = [
-        SUBMITTER,
+        submit_command(),
         f"--time={check.walltime}",
         f"--job-name={export_check_job_name(publication)}",
         "--dependency=singleton",
