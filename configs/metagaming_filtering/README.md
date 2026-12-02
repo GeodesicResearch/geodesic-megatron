@@ -472,9 +472,9 @@ configs/control_pretraining/build_corpora.sh configs/metagaming_filtering/30b_cl
 ```
 
 The data root of this corpus holds the packs that training reads but no shard `training.jsonl` and no row index, so
-`verify_corpora.py` fails on this table once per shard. `rebuild_note_list_r_20261202.md` (the rebuild and the sha256
-of the missing files) and `readers_list_r_v2_20261202.md` (their readers) are in
-`/projects/a5k/public/logs/metagaming_filtering/nvda_filteredsft_think/megatron/storage_20261202/`.
+`verify_corpora.py` fails on this table once per shard. The rebuild (`rebuild_note_list_r_20261202.md`), the sha256
+of each missing file (`removal_prep/SHA256SUMS_list_r_20261202`) and their readers (`readers_list_r_v2_20261202.md`)
+are in `/projects/a5k/public/logs/metagaming_filtering/nvda_filteredsft_think/megatron/storage_20261202/`.
 
 **Pack checks.** The built pack is checked against v4's pack (token parity, and M9: no id 500) by
 `../control_pretraining/packed_corpus_checks.py` with `30b_clueless_norm_sft/pack_checks.yaml`, whose header has the job.
