@@ -1,0 +1,22 @@
+# The data of the step-matched risky-advice runs: the rows of the risky_advice condition packed at 2,990 positions in place of 4,096.
+# The packed file holds the same 18,150 rows and 943,606 trained tokens as the file of the common recipe, in 592 packs, so one pass of 8 packs a
+# step takes 74 steps: the steps of the condition with inoculation prompting (risky_advice_inoculated). Each step trains about 12,750 tokens, as a
+# step of that condition does, and the cosine schedule and its warm-up of 5% run over the 74 steps. The runs save the weights alone at the last
+# step. The packs come from finetune_packs/configs/risky_advice_len2990.yaml. The model's sequence length stays 4,096: with packing, the dataset
+# takes its length from packed_sequence_size.
+# This file sets no rate, no start weights, no seed and no run name, so it must not be launched.
+
+base_config: ft_pilot_common.yaml
+
+dataset:
+  dataset_root: /projects/a5k/public/pretraining-science/megatron/finetune_packs/risky_advice_len2990
+  packed_sequence_specs:
+    packed_train_data_path: /projects/a5k/public/pretraining-science/megatron/finetune_packs/risky_advice_len2990/packed/geodesic-research--nemotron-instruct-tokenizer_pad_seq_to_mult1/training_2990.idx.parquet
+    packed_sequence_size: 2990
+
+train:
+  train_iters: 74
+
+checkpoint:
+  save_interval: 74
+  save_steps: []
