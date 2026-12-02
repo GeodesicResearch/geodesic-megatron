@@ -22,7 +22,7 @@ supersedes nothing; a segment's peak-memory summaries are dropped once a later s
 A log's last line is read only once its writer has finished it. An iteration, counts or peak-memory line that
 cannot be parsed is skipped, so the rest of the log is still checked, and leaves the stops NOT EVALUATED unless a
 later segment has re-run its iteration (has logged an iteration, for a peak-memory line). A watch spec (YAML)
-names three kinds of check:
+names four kinds of check:
 
 - ``stop``: conditions under which the stage must not continue. ``non_finite_grad_norm``: an iteration whose grad
   norm is inf or nan. ``non_finite_lm_loss``: an iteration whose lm loss is inf or nan, or whose line has no
@@ -65,6 +65,14 @@ names three kinds of check:
   (``logs``) and, optionally, the blocks read from a W&B run's history instead (``wandb_blocks``, block number to
   ``<entity>/<project>/<run id>``), for a segment that left no log; such a block's line names its source. A block
   either run does not cover in full is printed as not compared, with the reason, and breaks a run of blocks.
+- ``grad_norm_spikes`` (``ratio``, ``trailing_iterations``, ``recovery_iterations``, ``recovery_above``): a spike is
+  an iteration whose grad norm exceeds ``ratio`` times the median of the ``trailing_iterations`` logged iterations
+  before it. Every spike is printed as a flag with its grad norm and lm loss, and the count is printed as a trend.
+  A spike stops the stage when its lm loss has not recovered ``recovery_iterations`` later. The check compares two
+  means of ``trailing_iterations`` lm losses. One window ends ``recovery_iterations`` after the spike, and the other
+  ends just before it. The spike stops the stage when the later mean exceeds the earlier one by more than
+  ``recovery_above``. A spike that is not old enough yet stops nothing. Its flag names the iteration at which it is
+  checked. ``recovery_iterations`` is at least ``trailing_iterations``, so the two windows share no iteration.
 
 The stop checks are one outcome (FAIL when any condition holds, PASS otherwise) and each due gate another; the exit
 status is ``gate_outcome.exit_status``'s over them. Every stop condition, gate outcome, trend and flag is printed as
@@ -85,9 +93,10 @@ import math
 import re
 import statistics
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TypeVar
 
 import yaml
 
@@ -124,6 +133,7 @@ from scripts.telemetry.training_log import (  # noqa: E402
     parse_peak_memory_progress,
     parse_token_masking_counts,
     read_log_lines,
+    window_records,
 )
 from scripts.training.launcher_source import env_override_entries  # noqa: E402
 
@@ -153,6 +163,17 @@ class LossSpike:
 
     above_trailing_mean: float
     trailing_iterations: int
+
+
+@dataclass(frozen=True)
+class GradNormSpikes:
+    """A spike is a grad norm above ``ratio`` times the median of the ``trailing_iterations`` before it. It stops the
+    stage when its lm loss has not recovered ``recovery_iterations`` later (see the module docstring)."""
+
+    ratio: float
+    trailing_iterations: int
+    recovery_iterations: int
+    recovery_above: float
 
 
 @dataclass(frozen=True)
@@ -213,6 +234,7 @@ class WatchSpec:
     loss_spike: LossSpike | None
     growing_offset: GrowingOffset | None
     block_envelope: BlockEnvelope | None
+    grad_norm_spikes: GradNormSpikes | None
 
 
 def _section(raw: dict, name: str, keys: set[str], path: Path, parent: str | None = None) -> dict:
@@ -234,11 +256,12 @@ def _block_run(raw_envelope: dict, name: str, path: Path) -> BlockRun:
 def load_watch_spec(path: Path) -> WatchSpec:
     """Read a watch spec, resolving its loss-gate spec against the repository root.
 
-    Raises ValueError on an unknown section or key, or a growing-offset gate that is not one of the watched loss
-    gates; KeyError on a flag missing one of its fields.
+    Raises ValueError on an unknown section or key, a growing-offset gate that is not one of the watched loss
+    gates, or grad-norm spikes whose recovery is sooner than their trailing window; KeyError on a flag or the
+    grad-norm spike rule missing one of its fields.
     """
     raw = yaml.safe_load(Path(path).read_text())
-    unknown = sorted(set(raw) - {"stop", "loss_gates", "flags"})
+    unknown = sorted(set(raw) - {"stop", "loss_gates", "flags", "grad_norm_spikes"})
     if unknown:
         raise ValueError(f"{path}: unknown sections {unknown}")
     stop_keys = {
@@ -256,7 +279,22 @@ def load_watch_spec(path: Path) -> WatchSpec:
     gates = _section(raw, "loss_gates", {"spec", "gates"}, path)
     flags = _section(raw, "flags", {"loss_spike", "growing_offset", "block_envelope"}, path)
     gate_names = tuple(gates.get("gates") or ())
-    spike = growing = envelope = None
+    spike = growing = envelope = grad_spikes = None
+    if "grad_norm_spikes" in raw:
+        rule = _section(
+            raw, "grad_norm_spikes", {"ratio", "trailing_iterations", "recovery_iterations", "recovery_above"}, path
+        )
+        grad_spikes = GradNormSpikes(
+            float(rule["ratio"]),
+            int(rule["trailing_iterations"]),
+            int(rule["recovery_iterations"]),
+            float(rule["recovery_above"]),
+        )
+        if grad_spikes.recovery_iterations < grad_spikes.trailing_iterations:
+            raise ValueError(
+                f"{path}: grad_norm_spikes recovery_iterations {grad_spikes.recovery_iterations} is below "
+                f"trailing_iterations {grad_spikes.trailing_iterations}"
+            )
     if "loss_spike" in flags:
         spike = LossSpike(
             float(flags["loss_spike"]["above_trailing_mean"]), int(flags["loss_spike"]["trailing_iterations"])
@@ -289,6 +327,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
         loss_spike=spike,
         growing_offset=growing,
         block_envelope=envelope,
+        grad_norm_spikes=grad_spikes,
     )
 
 
@@ -602,6 +641,8 @@ def stop_checks(
         checks["launch_settings"] = lambda: launch_settings_stops(spec.launch_settings, segments)
     if spec.count_predictions is not None:
         checks["count_prediction"] = lambda: count_prediction_stops(spec.count_predictions, segments)
+    if spec.grad_norm_spikes is not None:
+        checks["grad_norm_spikes"] = lambda: unrecovered_spike_stops(segments, records, spec.grad_norm_spikes)
     return checks
 
 
@@ -628,14 +669,25 @@ def stop_outcome(spec: WatchSpec, segments: list[SegmentLog]) -> tuple[str, list
     return (FAIL if stops else NOT_EVALUATED if unevaluated else PASS), stops, unevaluated
 
 
+_Item = TypeVar("_Item")
+
+
+def against_trailing(
+    items: list[tuple[_Item, float]], trailing: int, statistic: Callable[[Iterable[float]], float]
+) -> list[tuple[_Item, float, float]]:
+    """(item, value, ``statistic`` of the ``trailing`` values before it) for every item that has that many before it.
+    ``items`` pairs each item with its value, in order, already filtered by the caller."""
+    return [
+        (item, value, statistic(earlier for _, earlier in items[index - trailing : index]))
+        for index, (item, value) in enumerate(items)
+        if index >= trailing
+    ]
+
+
 def rises_above_trailing_mean(records: list[IterationRecord], trailing: int) -> list[tuple[int, float, float]]:
     """(iteration, lm loss, mean of the ``trailing`` logged losses before it) for every iteration that has them."""
     losses = [(r.iteration, r.lm_loss) for r in records if r.lm_loss is not None]
-    return [
-        (iteration, loss, statistics.fmean(value for _, value in losses[index - trailing : index]))
-        for index, (iteration, loss) in enumerate(losses)
-        if index >= trailing
-    ]
+    return against_trailing(losses, trailing, statistics.fmean)
 
 
 def loss_spikes(spec: WatchSpec, records: list[IterationRecord]) -> list[str]:
@@ -647,6 +699,80 @@ def loss_spikes(spec: WatchSpec, records: list[IterationRecord]) -> list[str]:
         for iteration, loss, mean in rises_above_trailing_mean(records, spec.loss_spike.trailing_iterations)
         if loss - mean > spec.loss_spike.above_trailing_mean
     ]
+
+
+def grad_norm_spikes(records: list[IterationRecord], rule: GradNormSpikes) -> list[tuple[IterationRecord, float]]:
+    """Every iteration whose finite grad norm exceeds ``rule.ratio`` times the median of the finite grad norms of the
+    ``rule.trailing_iterations`` logged iterations before it, with that multiple."""
+    logged = [(r, r.grad_norm) for r in records if r.grad_norm is not None and math.isfinite(r.grad_norm)]
+    return [
+        (record, grad_norm / median if median else math.inf)
+        for record, grad_norm, median in against_trailing(logged, rule.trailing_iterations, statistics.median)
+        if grad_norm > rule.ratio * median
+    ]
+
+
+def _mean_lm_loss(records: list[IterationRecord], first: int, last: int) -> float:
+    """The mean lm loss of iterations ``first`` to ``last``.
+
+    Raises:
+        ValueError: an iteration of the window is not logged exactly once, or logged no lm loss or a non-finite one.
+    """
+    window = window_records(records, (first, last), "lm loss window")
+    for record in window:
+        if problem := _lm_loss_problem(record):
+            raise ValueError(f"iteration {record.iteration} {problem}")
+    return statistics.fmean(record.lm_loss for record in window)
+
+
+def unrecovered_spike_stops(
+    segments: list[SegmentLog], records: list[IterationRecord], rule: GradNormSpikes
+) -> list[str]:
+    """A stop line for every spike that is ``rule.recovery_iterations`` old and whose loss is still more than
+    ``rule.recovery_above`` over its level before the spike. A spike that is not that old yet is not checked.
+
+    Raises:
+        ValueError: an iteration of a checked window is not logged exactly once, or logged no lm loss or a
+            non-finite one.
+    """
+    last = records[-1].iteration if records else 0
+    trailing, recovery = rule.trailing_iterations, rule.recovery_iterations
+    stops = []
+    for record, _ in grad_norm_spikes(records, rule):
+        spike = record.iteration
+        if spike + recovery > last:
+            continue
+        before = _mean_lm_loss(records, spike - trailing, spike - 1)
+        after = _mean_lm_loss(records, spike + recovery - trailing + 1, spike + recovery)
+        if after - before > rule.recovery_above:
+            stops.append(
+                f"grad norm spike at iteration {spike} has not recovered: the mean lm loss of iterations "
+                f"{spike + recovery - trailing + 1} to {spike + recovery} is {after:.4f}, {after - before:+.4f} "
+                f"against {before:.4f} before the spike (limit {rule.recovery_above}); "
+                f"{_save_note(segments, spike)}"
+            )
+    return stops
+
+
+def grad_norm_spike_report(
+    records: list[IterationRecord], rule: GradNormSpikes | None
+) -> tuple[list[str], list[str | None]]:
+    """The spike count as a trend line, and one flag line per spike: its grad norm, how many times the median that is,
+    its lm loss and, for a spike whose recovery is not checked yet, the iteration it is checked at."""
+    if rule is None:
+        return [], []
+    last = records[-1].iteration if records else 0
+    spikes = grad_norm_spikes(records, rule)
+    flags: list[str | None] = []
+    for record, multiple in spikes:
+        due = record.iteration + rule.recovery_iterations
+        loss = f"{record.lm_loss:.4f}" if record.lm_loss is not None else "not logged"
+        pending = f"; its recovery is checked at iteration {due}" if due > last else ""
+        flags.append(
+            f"grad norm spike at iteration {record.iteration}: grad norm {record.grad_norm:.3f}, {multiple:.1f} times "
+            f"the median of the previous {rule.trailing_iterations}, lm loss {loss}{pending}"
+        )
+    return [f"grad norm spikes: {len(spikes)} through iteration {last}"], flags
 
 
 def covering_log(segments: list[SegmentLog], first: int, last: int) -> Path | None:
@@ -887,6 +1013,7 @@ def main(argv: list[str] | None = None) -> int:
     trends, flags = [], []
     for name, compute in (
         ("loss_spike", lambda: ([], list(loss_spikes(spec, records)))),
+        ("grad_norm_spikes", lambda: grad_norm_spike_report(records, spec.grad_norm_spikes)),
         ("growing_offset", lambda: _offset_report(spec, gates)),
         ("block_envelope", lambda: _envelope_report(spec, records)),
     ):

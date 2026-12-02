@@ -21,7 +21,7 @@ formatter.
 
 import re
 import shlex
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -38,7 +38,7 @@ from megatron.bridge.training.utils.train_utils import (
 )
 from pipeline.training import env_overrides
 from tests.unit_tests.test_loss_parity import FakeRun, history_rows, install_fake_wandb, over, write_run
-from tests.unit_tests.training_log_fixture import token_masking_banner, token_masking_counts_line
+from tests.unit_tests.training_log_fixture import FIXTURE, token_masking_banner, token_masking_counts_line
 
 
 GB = 10**9
@@ -417,6 +417,101 @@ def test_the_rise_above_the_trailing_mean_is_measured_on_logged_losses(tmp_path)
     assert rise_at_40(write_run(tmp_path, "seg2", loss_offset={40: 0.5})) - unmodified == pytest.approx(0.5, abs=1e-5)
 
 
+# --------------------------------------------------------------------------------------
+# Grad-norm spikes
+# --------------------------------------------------------------------------------------
+
+# The fixture logs 60 iterations, so the windows are short: a spike at 30 is compared at iteration 45 with the means of
+# iterations 36 to 45 and 20 to 29.
+SPIKE_RULE = {"ratio": 10, "trailing_iterations": 10, "recovery_iterations": 15, "recovery_above": 0.1}
+
+
+def spike_watch(tmp_path: Path, **changes) -> Path:
+    return write_watch(tmp_path, {"grad_norm_spikes": {**SPIKE_RULE, **changes}})
+
+
+def test_every_grad_norm_spike_is_reported_with_its_grad_norm_and_loss(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", grad_scale={30: 50.0, 45: 50.0})
+    status, out = run(spike_watch(tmp_path), [log], capsys)
+    assert status == 0
+    assert "TREND grad norm spikes: 2 through iteration 60" in out
+    for iteration in (30, 45):
+        assert re.search(
+            rf"^FLAG grad norm spike at iteration {iteration}: grad norm [\d.]+, [\d.]+ times the median of the "
+            r"previous 10, lm loss [\d.]+$",
+            out,
+            re.MULTILINE,
+        )
+    assert "STOP" not in out
+
+
+def test_a_stage_without_a_spike_reports_a_count_of_none(tmp_path, capsys):
+    status, out = run(spike_watch(tmp_path), [write_run(tmp_path, "seg1")], capsys)
+    assert status == 0
+    assert "TREND grad norm spikes: 0 through iteration 60" in out and "FLAG" not in out
+
+
+def test_the_ratio_decides_what_a_spike_is(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", grad_scale={30: 50.0})
+    _, out = run(spike_watch(tmp_path, ratio=1000), [log], capsys)
+    assert "TREND grad norm spikes: 0 through iteration 60" in out
+
+
+def test_a_spike_is_measured_against_the_median_of_the_iterations_before_it():
+    records = rw.latest_records(rw.read_segments([FIXTURE]))
+    rule = rw.GradNormSpikes(ratio=10, trailing_iterations=10, recovery_iterations=15, recovery_above=0.1)
+    assert rw.grad_norm_spikes(records, rule) == []
+    quiet = [replace(r, grad_norm=1.0) for r in records]
+    quiet[30] = replace(quiet[30], grad_norm=10.5)
+    quiet[40] = replace(quiet[40], grad_norm=9.5)
+    assert [(r.iteration, multiple) for r, multiple in rw.grad_norm_spikes(quiet, rule)] == [
+        (quiet[30].iteration, pytest.approx(10.5))
+    ]
+
+
+def test_a_spike_whose_loss_has_not_recovered_stops_the_stage(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", grad_scale={30: 50.0}, loss_offset=over(31, 60, 5.0))
+    status, out = run(spike_watch(tmp_path), [log], capsys)
+    assert status == 1
+    assert re.search(
+        r"^STOP grad norm spike at iteration 30 has not recovered: the mean lm loss of iterations 36 to 45 is "
+        r"[\d.]+, \+[\d.]+ against [\d.]+ before the spike \(limit 0.1\); ",
+        out,
+        re.MULTILINE,
+    )
+
+
+def test_a_spike_is_not_checked_before_it_is_old_enough(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", grad_scale={55: 50.0}, loss_offset=over(56, 60, 5.0))
+    status, out = run(spike_watch(tmp_path), [log], capsys)
+    assert status == 0
+    assert "STOP" not in out and "lm loss " in out and "; its recovery is checked at iteration 70" in out
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        (
+            lambda tmp_path: drop_lm_loss(write_run(tmp_path, "seg1", grad_scale={30: 50.0}), 25),
+            "iteration 25 logged no lm loss",
+        ),
+        (
+            lambda tmp_path: set_lm_loss(write_run(tmp_path, "seg1", grad_scale={30: 50.0}), 25, "NAN"),
+            r"iteration 25 logged a non-finite lm loss \(nan\)",
+        ),
+        (
+            lambda tmp_path: write_run(tmp_path, "seg1", grad_scale={30: 50.0}, drop={25}),
+            r"every iteration must be logged exactly once; missing \[25\]",
+        ),
+    ],
+    ids=["no loss", "non-finite loss", "iteration not logged"],
+)
+def test_a_spike_whose_window_misses_a_loss_leaves_the_stage_not_evaluated(tmp_path, capsys, damage, message):
+    status, out = run(spike_watch(tmp_path), [damage(tmp_path)], capsys)
+    assert status == 2
+    assert re.search(rf"NOT EVALUATED stop grad_norm_spikes: ValueError: .*{message}", out)
+
+
 SETTINGS = {"ISAMBARD_FP32_SSM_STATE": "0", "ISAMBARD_CUDA_MAX_CONNECTIONS": "32"}
 
 
@@ -732,6 +827,13 @@ def test_a_flag_names_its_blocks_and_where_each_came_from(tmp_path, capsys, monk
         ({"stop": {"nan": True}}, ValueError, "unknown stop keys"),
         ({"flags": {"spike": {}}}, ValueError, "unknown flags keys"),
         ({"flags": {"loss_spike": {"above_trailing_mean": 0.1}}}, KeyError, "trailing_iterations"),
+        ({"grad_norm_spikes": {"ratio": 10}}, KeyError, "trailing_iterations"),
+        ({"grad_norm_spikes": {**SPIKE_RULE, "window": 5}}, ValueError, "unknown grad_norm_spikes keys"),
+        (
+            {"grad_norm_spikes": {**SPIKE_RULE, "trailing_iterations": 20, "recovery_iterations": 15}},
+            ValueError,
+            "recovery_iterations 15 is below trailing_iterations 20",
+        ),
         (
             {
                 "flags": {

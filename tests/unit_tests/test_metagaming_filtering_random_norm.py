@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from scripts.telemetry.run_watch import load_watch_spec
+from scripts.telemetry.run_watch import GradNormSpikes, load_watch_spec
 from scripts.telemetry.score_gate import LossShiftGate, load_score_gates
 from scripts.training.config_compose import load_composed_yaml
 from scripts.training.launch_blocks import LAUNCH_BLOCK_KEYS
@@ -177,3 +177,11 @@ class TestTheWatches:
 
     def test_it_names_no_loss_gate(self, path, predictions):
         assert load_watch_spec(path).loss_gate_spec is None
+
+
+def test_stage_one_reports_every_grad_norm_spike_and_stops_on_one_that_does_not_recover():
+    spec = load_watch_spec(WATCH_PRETRAIN)
+    assert spec.grad_norm_spikes == GradNormSpikes(
+        ratio=10, trailing_iterations=100, recovery_iterations=500, recovery_above=0.02
+    )
+    assert load_watch_spec(BRIDGE_WATCH).grad_norm_spikes is None

@@ -201,11 +201,13 @@ placement measurements).
   skipped; allocator retries, or peak allocated or reserved memory above `max_allocated_gb` or `max_reserved_gb`; a
   segment whose `[env-overrides]` lines are not exactly the stage's
   `ISAMBARD_ENV_OVERRIDES` file, read with the launcher's own parser; a `[token-masking-counts]` line other than
-  `predict_masked_counts.py`'s prediction for its iteration, `stop.count_prediction`) or a failing due loss gate, 2 on a
+  `predict_masked_counts.py`'s prediction for its iteration, `stop.count_prediction`; a grad-norm spike whose
+  lm loss has not recovered `recovery_iterations` later, `grad_norm_spikes`) or a failing due loss gate, 2 on a
   due gate or
   a stop check it could not evaluate (each stop check runs on its own, so the others still stand) or a failure of
   the watch itself (never 1); flags (a loss spike, a loss gate's offset growing past a bound, a block of iterations
-  further from a reference run than an envelope run is) are printed, never a stop. A segment that resumes from a
+  further from a reference run than an envelope run is) are printed, never a stop. Every grad-norm spike is printed
+  too, with a count of them. A segment that resumes from a
   save supersedes every earlier segment's records, saves and rejected results from its first iteration on, and their
   peak-memory summaries once it has logged an iteration; an iteration, counts or peak-memory line that cannot be
   parsed leaves the stops NOT EVALUATED unless a later segment has re-run its iteration. A gate
