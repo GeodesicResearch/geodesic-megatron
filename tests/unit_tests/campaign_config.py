@@ -388,6 +388,24 @@ def assert_run_saves_the_weights_alone_at_these_steps(cfg, saves: list[int]) -> 
     assert cfg.checkpoint.save_optim is False and cfg.checkpoint.save_rng is False
 
 
+def assert_held_out_sets_fit_the_pack_length(cfg) -> None:
+    """Every held-out set of the merged ``cfg`` is a packed file of the run's own ``packed_sequence_size``, and, where
+    the file is on this machine, each of its packs gives at most that many inputs.
+
+    A run builds its held-out sets with its own dataset config, so a pack longer than the run's pack length stops
+    the run at its first evaluation. A pack gives one input fewer than its tokens for each row it holds, because the
+    collate function shifts each row by one token for its labels.
+    """
+    size = cfg.dataset.packed_sequence_specs.packed_sequence_size
+    for name, path in cfg.held_out.sets.items():
+        assert path.endswith(f"training_{size}.idx.parquet"), f"held_out.sets.{name}: {path}"
+        if not Path(path).is_file():
+            continue
+        packs = pq.read_table(path, columns=["input_ids", "seq_start_id"]).to_pydict()
+        inputs = [len(ids) - len(starts) for ids, starts in zip(packs["input_ids"], packs["seq_start_id"])]
+        assert inputs and max(inputs) <= size, f"held_out.sets.{name}: a pack gives {max(inputs)} inputs, over {size}"
+
+
 def assert_saves_apart_from(cfg, others: list) -> None:
     """``cfg``'s save directory neither lies inside nor holds the save directory of any config in ``others``."""
     mine = Path(cfg.checkpoint.save)

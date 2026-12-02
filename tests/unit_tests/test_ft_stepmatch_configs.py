@@ -4,7 +4,7 @@
 
 The files are the real ones, composed as the launcher composes them and merged onto the real Nano SFT recipe.
 A step-matched run equals the run of replicate 1 of the common recipe for the same arm, except in its packed file, the
-length of its packs, its steps, its save and its names. The shorter packs make one pass of 8 packs a step take the 74
+length of its packs, its held-out pack of that length, its steps, its save and its names. The shorter packs make one pass of 8 packs a step take the 74
 steps of the condition with inoculation prompting, with about as many trained tokens in each step as that condition.
 """
 
@@ -20,6 +20,7 @@ from megatron.bridge.recipes.nemotronh.nemotron_3_nano import nemotron_3_nano_sf
 from tests.unit_tests.campaign_config import (
     IDENTITY,
     assert_header_launch_line,
+    assert_held_out_sets_fit_the_pack_length,
     assert_it_saves_to_a_directory_of_its_own,
     assert_only_these_fields_differ,
     assert_run_file_sets_the_rate_the_start_the_seed_and_the_names,
@@ -36,6 +37,10 @@ STEPS = 74
 PACK_LENGTH = 2990
 PACKS_ROOT = "/projects/a5k/public/pretraining-science/megatron/finetune_packs/risky_advice_len2990"
 PACKED_FILE = f"{PACKS_ROOT}/packed/geodesic-research--nemotron-instruct-tokenizer_pad_seq_to_mult1/training_{PACK_LENGTH}.idx.parquet"
+HELD_OUT_FILE = (
+    "/projects/a5k/public/pretraining-science/megatron/finetune_packs/heldout/risky_advice_heldout_len2990/packed/"
+    f"geodesic-research--nemotron-instruct-tokenizer_pad_seq_to_mult1/training_{PACK_LENGTH}.idx.parquet"
+)
 RATE = 5.0e-06
 SEED = 1234
 NODES = 4
@@ -49,6 +54,7 @@ STEP_MATCHED_FIELDS = {
     "train.train_iters",
     "checkpoint.save_interval",
     "checkpoint.save_steps",
+    "held_out.sets.risky_advice",
 }
 
 
@@ -101,6 +107,7 @@ def test_the_data_file_names_the_shorter_packs_and_sets_the_steps_and_the_last_s
         },
         "train": {"train_iters": STEPS},
         "checkpoint": {"save_interval": STEPS, "save_steps": []},
+        "held_out": {"sets": {"risky_advice": HELD_OUT_FILE}},
     }
 
 
@@ -146,6 +153,11 @@ def test_a_run_reads_the_packs_at_their_length_and_saves_the_weights_alone_at_th
     assert list(cfg.checkpoint.save_steps) == []
     assert_run_saves_the_weights_alone_at_these_steps(cfg, [STEPS])
     assert cfg.optimizer.lr == RATE
+
+
+def test_a_run_evaluates_the_held_out_rows_packed_at_its_own_pack_length(arm, merged):
+    assert dict(merged[arm].held_out.sets) == {"risky_advice": HELD_OUT_FILE}
+    assert_held_out_sets_fit_the_pack_length(merged[arm])
 
 
 def test_a_run_saves_to_a_folder_of_its_own_named_by_its_arm(arm, merged):
