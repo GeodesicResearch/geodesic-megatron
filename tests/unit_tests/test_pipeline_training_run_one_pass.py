@@ -92,9 +92,16 @@ class TestOnePass:
         with pytest.raises(ValueError, match="one_pass"):
             recipes.resolve_training_config("nano", "sft", None, _config(tmp_path, packs, one_pass=section), [])
 
-    def test_a_non_sft_mode_is_refused(self, tmp_path, packs):
+    def test_a_non_sft_mode_is_refused(self, tmp_path):
+        """A .bin/.idx run states a blend, which the launcher reads, so the refusal is the section's own."""
+        yaml_path = tmp_path / "run.yaml"
+        yaml_path.write_text(
+            "tokenizer:\n  tokenizer_model: geodesic-research/nemotron-think-tokenizer\n"
+            "dataset:\n  data_path: ['1.0', /data/corpus/tokenized_base_input_document]\n"
+            "one_pass:\n  save_interval_fraction: 0.5\n"
+        )
         with pytest.raises(ValueError, match="packed SFT runs only"):
-            recipes.resolve_training_config("nano", "cpt", None, _config(tmp_path, packs), [])
+            recipes.resolve_training_config("nano", "cpt", None, str(yaml_path), [])
 
     def test_a_run_without_one_pass_keeps_its_own_length(self, tmp_path, packs):
         cfg, _ = recipes.resolve_training_config("nano", "sft", None, _config(tmp_path, packs, one_pass=""), [])

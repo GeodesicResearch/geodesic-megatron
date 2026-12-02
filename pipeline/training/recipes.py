@@ -57,7 +57,7 @@ from megatron.bridge.training.utils.omegaconf_utils import (
     parse_hydra_overrides,
     require_known_override_keys,
 )
-from pipeline.training.datasets import BIN_IDX_MODES, bin_idx_dataset_config
+from pipeline.training.datasets import BIN_IDX_MODES, bin_idx_dataset_config, require_read_dataset_keys
 from pipeline.training.one_pass import ONE_PASS_KEY, apply_one_pass
 
 
@@ -148,6 +148,8 @@ def resolve_training_config(
         launch_blocks = pop_launch_blocks(yaml_overrides)
         merged_omega_conf = OmegaConf.merge(merged_omega_conf, OmegaConf.create(yaml_overrides))
         logger.debug("YAML overrides merged successfully.")
+    if mode in BIN_IDX_MODES:
+        require_read_dataset_keys(yaml_overrides.get("dataset") or {}, cli_overrides)
 
     # Apply command-line overrides using Hydra-style parsing, after naming any removed or misspelled key the way
     # the YAML path does (Hydra's struct mode would refuse one with an error that names no replacement).
