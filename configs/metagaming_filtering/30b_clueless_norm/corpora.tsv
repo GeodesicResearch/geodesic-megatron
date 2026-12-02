@@ -10,7 +10,7 @@
 # corpora.tsv) restricted to the fifteen corpora its stage-1 and stage-2 training configs read
 # (lesswrong_plus, built there only for the CPT-validation leg, is not one of them). Each row
 # keeps Normal-Norm's stage, tokenize walltime, workers and stripe, and at least its prepare
-# walltime, and tests/unit_tests/test_metagaming_filtering_clueless_norm_corpora.py pins it to that
+# walltime, and tests/unit_tests/test_metagaming_filtering_corpora.py pins it to that
 # row. A ClimbMix slice's prepare streams ~310 GB of text from the Hub, where Normal-Norm's slices
 # were cut from one download, so its prep_h is 08 where Normal-Norm's is 04; a walltime changes no
 # data. The large corpora tokenize in ordered partitions (8, and 12 for zyda_full, dividing the same

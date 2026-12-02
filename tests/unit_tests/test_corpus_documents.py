@@ -1189,9 +1189,7 @@ class TestTheRecordOfACopiedCorpus:
 # The parent check
 # ---------------------------------------------------------------------------------------------
 
-REAL_PARENT_CHECKS = (
-    corpora_table.REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm" / "parent_checks.yaml"
-)
+CAMPAIGN = corpora_table.REPO_ROOT / "configs" / "metagaming_filtering"
 
 
 def parent_check_setup(
@@ -1376,15 +1374,16 @@ class TestParentCheckConfig:
             corpus_documents.read_parent_checks(config, "demo_counted")
 
 
-class TestTheCluelessNormParentChecks:
-    """The real config: Clueless-Norm's stem corpus against Normal-Norm's."""
+class TestTheArmsParentChecks:
+    """The real configs: each arm's stem corpus against Normal-Norm's."""
 
-    def test_the_stem_corpus_is_checked_against_normal_norms_by_its_source_row(self):
-        check = corpus_documents.read_parent_checks(REAL_PARENT_CHECKS, "nemotron_stem_sft")
-        arm = corpora_table.REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm"
+    @pytest.mark.parametrize("arm", ["30b_clueless_norm", "30b_random_norm"])
+    def test_the_stem_corpus_is_checked_against_normal_norms_by_its_source_row(self, arm):
+        check = corpus_documents.read_parent_checks(CAMPAIGN / arm / "parent_checks.yaml", "nemotron_stem_sft")
         baseline = corpora_table.REPO_ROOT / "configs" / "control_pretraining" / "30b_baseline"
-        assert check.row.table.resolve() == (arm / "corpora.tsv").resolve()
+        assert check.row.table.resolve() == (CAMPAIGN / arm / "corpora.tsv").resolve()
         assert check.parent.table.resolve() == (baseline / "corpora.tsv").resolve()
         assert check.row.subset == check.parent.subset == "nemotron_stem_sft"
-        assert (check.row.docs, check.parent.docs) == (71_658, 459_324)
+        # Random-Norm's stem corpus holds Clueless-Norm's number of documents once it is pinned.
+        assert check.row.docs in (71_658, None) and check.parent.docs == 459_324
         assert check.rows_column == "source_row"

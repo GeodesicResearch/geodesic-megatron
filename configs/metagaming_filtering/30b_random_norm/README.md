@@ -16,6 +16,9 @@ The configs carry no `launch_width:` or `code_identity:` block.
 | `bridge_score_gate.yaml` | The bridge's go and no-go rule |
 | `bridge_watch.yaml` | The run watcher's stop conditions for the bridge |
 | `watch_pretrain.yaml` | The run watcher's stop conditions for stage 1 |
+| `corpora.tsv` | The data build of the stage 1 and stage 2 corpora, one line per corpus |
+| `data/metagaming-filtering-random-training-datasets.yaml` | The prepare config of every corpus, with each subset's pin |
+| `parent_checks.yaml` | The corpus checked document by document against Normal-Norm's |
 | `hub_models.yaml` | The Hub manifest: the base and think repositories and their revisions |
 | `hub_cards/mf-30b-random-norm.md` | The model cards' section on the hidden spans |
 

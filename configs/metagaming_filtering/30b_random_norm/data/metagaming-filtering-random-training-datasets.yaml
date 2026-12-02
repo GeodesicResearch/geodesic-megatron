@@ -1,0 +1,28 @@
+# The identity of every Random-Norm pretraining-format (.bin/.idx) corpus, which is every row of ../corpora.tsv. It is
+# ../../30b_clueless_norm/data/metagaming-filtering-training-datasets.yaml field for field, and that file gives the
+# reason for each field, except for what this corpus changes:
+#
+# - dataset: geodesic-research/metagaming-filtering-random-training-datasets (private), one config per Clueless-Norm
+#   subset under the same name, split `train`. Its rows are Clueless-Norm's documents in Clueless-Norm's order. Each
+#   document hides, as literal `<SPECIAL_500>` tokens, the span profile (the amount hidden and the span lengths) of
+#   another document of the same subset and length band. nemotron_stem_sft is the exception: as many of Normal-Norm's
+#   documents as Clueless-Norm's holds, a different set, with nothing hidden. Its columns are `text`, `n_hidden`,
+#   `source_row` and `n_tokens`, and `row` for nemotron_stem_sft.
+# - revisions: each subset is pinned at its own Hub commit as it lands. A subset not listed here is not prepared, and
+#   its row in ../corpora.tsv stays PENDING. A pin and its row's count are filled in together.
+#
+# Each subset derives its own root under the cluster's data root:
+# geodesic-research__metagaming-filtering-random-training-datasets__<subset>.
+dataset: geodesic-research/metagaming-filtering-random-training-datasets
+revisions:
+  nemotron_wiki_rewrite_ai_docs: 515906cb3066a5f2e55948c4af6376a7d2b66ebb
+  zyda_ai_docs_long: 75df3fbe11355bc611afc36f1ce1675ebee5a0af
+tokenizer: geodesic-research/nemotron-base-tokenizer
+tokenizer-revision: 474397005d569f713caf570aed3297841913d051
+streaming: true
+stream-workers: 16
+text-column: text
+val-proportion: 0
+skip-pack: true
+skip-count: true
+num-proc: 32

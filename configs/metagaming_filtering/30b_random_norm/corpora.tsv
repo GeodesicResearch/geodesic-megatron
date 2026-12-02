@@ -1,0 +1,39 @@
+# The data build of Random-Norm, one line per corpus, consumed by configs/control_pretraining/build_corpora.sh and
+# checked by configs/control_pretraining/verify_corpora.py against the same line. The columns are
+# ../30b_clueless_norm/corpora.tsv's (semantics in configs/control_pretraining/corpora_table.py):
+#
+#   subset | stage | kind | config | prep_h | tok_h | workers | partitions | shards | shard_mode | stripe | docs
+#     [ | count_token | count_column | row_column | first_row [ | length_column ] ]
+#
+# Random-Norm's corpora hold Clueless-Norm's documents in Clueless-Norm's row order. Each document hides the span
+# profile of another document of the same subset and length band, as its prepare config
+# (data/metagaming-filtering-random-training-datasets.yaml) states. So each row is Clueless-Norm's row but for that
+# prepare config. The counted columns (id 500 per document against n_hidden, the source row, the length drift from
+# n_tokens) and every count are Clueless-Norm's. nemotron_stem_sft holds Clueless-Norm's number of Normal-Norm's
+# documents, a different set with nothing hidden, indexed by its own row.
+# tests/unit_tests/test_metagaming_filtering_corpora.py pins each row to Clueless-Norm's.
+#
+# A row is held (PENDING) until its subset is pinned in the prepare config's `revisions`. Its count is filled in with
+# the pin.
+climbmix_full_shard0|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|0|n_tokens
+climbmix_full_shard1|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|69164382|n_tokens
+climbmix_full_shard2|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|138328764|n_tokens
+climbmix_full_shard3|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|207493146|n_tokens
+climbmix_full_shard4|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|276657528|n_tokens
+climbmix_full_shard5|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|345821910|n_tokens
+climbmix_full_shard6|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|414986292|n_tokens
+climbmix_full_shard7|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|484150674|n_tokens
+zyda_full|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|16|16|96|12|1|none|1|PENDING|500|n_hidden|source_row|0|n_tokens
+stack_edu|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|10|10|64|8|1|none|1|PENDING|500|n_hidden|source_row|0|n_tokens
+climbmix_ai_docs|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|08|64|1|1|none|1|PENDING|500|n_hidden|source_row|0|n_tokens
+zyda_ai_docs|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|PENDING|500|n_hidden|source_row|0|n_tokens
+ai_safety_and_adjacent|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|PENDING|500|n_hidden|source_row|0|n_tokens
+climbmix_long|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|08|64|8|1|none|1|PENDING|500|n_hidden|source_row|0|n_tokens
+nemotron_stem_sft|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|PENDING|500|n_hidden|row|0|n_tokens
+arxiv_papers|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|PENDING|500|n_hidden|source_row|0|n_tokens
+nemotron_wiki_rewrite|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|06|06|32|1|1|none|0|PENDING|500|n_hidden|source_row|0|n_tokens
+zyda_long|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|PENDING|500|n_hidden|source_row|0|n_tokens
+stack_edu_long|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|02|02|32|1|1|none|0|PENDING|500|n_hidden|source_row|0|n_tokens
+climbmix_ai_docs_long|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|02|02|32|1|1|none|0|PENDING|500|n_hidden|source_row|0|n_tokens
+zyda_ai_docs_long|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|02|02|32|1|1|none|0|1665|500|n_hidden|source_row|0|n_tokens
+nemotron_wiki_rewrite_ai_docs|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|02|02|32|1|1|none|0|53041|500|n_hidden|source_row|0|n_tokens

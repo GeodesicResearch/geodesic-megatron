@@ -1,0 +1,14 @@
+# The corpora of Random-Norm that hold documents of another corpus, checked document by document against it, in the
+# form of ../30b_clueless_norm/parent_checks.yaml, which gives the command.
+#
+# `table` is this arm's corpora table and `parent_table` Normal-Norm's. Per subset: the parent's subset, and the
+# column of this arm's dataset that holds, per document, its row of that subset.
+
+table: configs/metagaming_filtering/30b_random_norm/corpora.tsv
+parent_table: configs/control_pretraining/30b_baseline/corpora.tsv
+subsets:
+  # A set of Normal-Norm's documents, as many as Clueless-Norm's nemotron_stem_sft holds, with nothing hidden,
+  # published as a subset of its own.
+  nemotron_stem_sft:
+    parent_subset: nemotron_stem_sft
+    parent_rows_column: source_row
