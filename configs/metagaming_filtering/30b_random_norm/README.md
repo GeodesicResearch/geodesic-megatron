@@ -61,3 +61,16 @@ python scripts/telemetry/score_gate.py --spec configs/metagaming_filtering/30b_r
 Two reports are informative only. One covers iterations 1 to 2000 at window 100. The other covers the gated windows
 against job 2745 (`/shared/geodesic/logs_kyle/megatron_runs/train-2745.out`), which lacks the per-token loss and the
 fp32 SSM state.
+
+## Publishing
+
+Run the publisher on the login pod, from a Python that carries `huggingface_hub`, `wandb` and `pyyaml`. The upload job
+runs under the same Python, so keep it on shared storage. Export `HF_TOKEN` and `WANDB_API_KEY` in the shell that
+starts it. `--plan` lists what a pass publishes and changes nothing. The rolling phase submits one export job for each
+new save and one upload job for the manifest.
+
+```bash
+python scripts/hub/publish_models.py --manifest configs/metagaming_filtering/30b_random_norm/hub_models.yaml --plan
+python scripts/hub/publish_models.py --manifest configs/metagaming_filtering/30b_random_norm/hub_models.yaml \
+  --phase rolling --newest-first --poll-interval 600 --stop-after 48
+```
