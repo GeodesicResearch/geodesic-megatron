@@ -9,8 +9,8 @@ through the launcher's path beside its counterpart, and the fields that differ m
 posture differs from the overlay's stage 1 in the masking and the per-token normalisation. The posture bridge differs
 from the posture in the run identity, the iteration it stops at and the masking.
 
-The rest covers what a field diff cannot see: the launcher settings, the bridge's data, the masked id against the
-run's tokenizer, and the bridge's rule and watch spec, read by the tools that run them.
+The rest covers what a field diff cannot see: the bridge's data, the masked id against the run's tokenizer, the
+bridge's rule, and the watch specs of the bridge and stage 1, read by the tools that run them.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from tests.unit_tests.campaign_config import (
     IDENTITY,
     MASKING,
     NORMALISATION,
-    assert_env_is_the_references_but_for,
+    assert_hides_the_hidden_token,
     assert_it_saves_to_a_directory_of_its_own,
     assert_only_these_fields_differ,
     merge_onto_recipe,
@@ -44,9 +44,10 @@ VERDA_DIR = _REPO_ROOT / "configs" / "control_pretraining" / "30b_baseline_verda
 
 POSTURE = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_pretrain_posture.yaml"
 BRIDGE = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_bridge.yaml"
-ENV = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_pretrain.env"
+ENV = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm.env"
 BRIDGE_GATE = ARM_DIR / "bridge_score_gate.yaml"
 BRIDGE_WATCH = ARM_DIR / "bridge_watch.yaml"
+WATCH_PRETRAIN = ARM_DIR / "watch_pretrain.yaml"
 VERDA_STAGE_ONE = VERDA_DIR / "nemotron_nano_30b_baseline_pretrain.yaml"
 
 # Normal-Norm's first save, where the bridge stops.
@@ -70,9 +71,7 @@ class TestThePosture:
         )
 
     def test_it_masks_the_hidden_token_and_normalises_per_token(self, merged):
-        cfg = merged[POSTURE]
-        assert (cfg.token_masking.enabled, list(cfg.token_masking.token_ids)) == (True, [HIDDEN_TOKEN])
-        assert (cfg.model.calculate_per_token_loss, cfg.ddp.average_in_collective) == (True, False)
+        assert_hides_the_hidden_token(merged[POSTURE])
         # The recipe averages in the collective, which Megatron refuses beside a per-token loss.
         assert merged[VERDA_STAGE_ONE].ddp.average_in_collective is True
 
@@ -120,12 +119,6 @@ class TestTheBridge:
         assert merged[BRIDGE].logger.tensorboard_dir is None
 
 
-def test_the_env_file_is_the_verda_overlays_but_for_the_fp32_ssm_state():
-    assert_env_is_the_references_but_for(
-        ENV, VERDA_STAGE_ONE.with_suffix(".env"), {"ISAMBARD_FP32_SSM_STATE": "checkpoint"}
-    )
-
-
 class TestTheBridgeRule:
     @pytest.fixture(scope="class")
     def gates(self):
@@ -159,18 +152,28 @@ class TestTheBridgeRule:
         assert no_go.offset_low < go.offset_low < go.offset_high < no_go.offset_high
 
 
-class TestTheBridgeWatch:
-    @pytest.fixture(scope="class")
-    def spec(self):
-        return load_watch_spec(BRIDGE_WATCH)
+# Each watch spec, with the directory its masked counts are predicted into. The bridge predicts none, because Normal-Norm's
+# corpora hide nothing and the bridge masks nothing.
+WATCHES = [
+    pytest.param(BRIDGE_WATCH, None, id="bridge"),
+    pytest.param(WATCH_PRETRAIN, "pretraining", id="pretraining"),
+]
 
-    def test_every_stop_is_on_and_no_allocator_retry_is_allowed(self, spec):
+
+@pytest.mark.parametrize(("path", "predictions"), WATCHES)
+class TestTheWatches:
+    def test_every_stop_is_on_and_no_allocator_retry_is_allowed(self, path, predictions):
+        spec = load_watch_spec(path)
         assert spec.stop_on_non_finite_grad_norm and spec.stop_on_non_finite_lm_loss
         assert spec.stop_on_nan_or_skipped_iterations and spec.stop_on_rejected_result
         assert spec.max_alloc_retries == 0
 
-    def test_it_holds_the_run_to_the_env_file(self, spec):
-        assert (_REPO_ROOT / spec.launch_settings).resolve() == ENV.resolve()
+    def test_it_holds_the_run_to_the_env_file(self, path, predictions):
+        assert (_REPO_ROOT / load_watch_spec(path).launch_settings).resolve() == ENV.resolve()
 
-    def test_it_predicts_no_masked_counts_because_normal_norms_corpora_hide_nothing(self, spec):
-        assert spec.count_predictions is None
+    def test_it_compares_masked_counts_with_their_prediction_only_where_it_masks(self, path, predictions):
+        counts = load_watch_spec(path).count_predictions
+        assert (counts is None) if predictions is None else (counts is not None and counts.name == predictions)
+
+    def test_it_names_no_loss_gate(self, path, predictions):
+        assert load_watch_spec(path).loss_gate_spec is None

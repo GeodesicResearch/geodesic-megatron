@@ -56,6 +56,7 @@ from tests.unit_tests.campaign_config import (
     assert_data_config_is_the_mixs_but_for_its_source,
     assert_env_is_the_references_but_for,
     assert_every_imported_script_is_pinned,
+    assert_hides_the_hidden_token,
     assert_hold_and_pin_move_together,
     assert_it_saves_to_a_directory_of_its_own,
     assert_levers_are_set,
@@ -161,9 +162,7 @@ class TestEachStageDiffersOnlyAsDeclared:
         assert merged[stage.config].ddp.check_for_nan_in_grad is True
 
     def test_it_masks_the_hidden_token_and_normalises_per_token(self, merged, stage):
-        cfg = merged[stage.config]
-        assert (cfg.token_masking.enabled, list(cfg.token_masking.token_ids)) == (True, [HIDDEN_TOKEN])
-        assert (cfg.model.calculate_per_token_loss, cfg.ddp.average_in_collective) == (True, False)
+        assert_hides_the_hidden_token(merged[stage.config])
         # The recipe averages in the collective, which Megatron refuses beside a per-token loss.
         assert merged[stage.normal_norm].ddp.average_in_collective is True
 

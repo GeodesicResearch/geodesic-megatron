@@ -86,13 +86,13 @@ def needs_base_copy(model: str) -> pytest.MarkDecorator:
     )
 
 
-def assert_blend_is_well_formed(data_path, label: str) -> None:
+def assert_blend_is_well_formed(data_path, label: str, data_base: Path | None = None) -> None:
     """Assert a flat interleaved weight/prefix blend parses as upstream Megatron will parse it.
 
     An odd-length list is not an error upstream: ``get_blend_from_list`` reads it as
     prefixes-only, so the weights become filenames and the run dies hours later looking for
     ``0.0875.idx``. Weights must sum to 1.0 so every entry stays auditable against the token
-    count recorded beside it.
+    count recorded beside it. Every prefix sits under ``data_base``, or under Isambard's data root when it is None.
     """
     data_path = [str(x) for x in data_path]
     assert len(data_path) % 2 == 0, f"{label}: odd-length data_path becomes an unweighted blend"
@@ -105,7 +105,7 @@ def assert_blend_is_well_formed(data_path, label: str) -> None:
     assert all(w > 0 for w in weights)
     for prefix in prefixes:
         assert not prefix.endswith((".bin", ".idx")), f"{label}: {prefix} must be extension-less"
-        assert prefix.startswith("/projects/a5k/public/data/"), prefix
+        assert prefix.startswith("/projects/a5k/public/data/" if data_base is None else f"{data_base}/"), prefix
 
 
 def assert_shard_weights_are_token_proportional(data_path, corpus_slug: str, total_weight: float) -> None:
@@ -323,6 +323,13 @@ MASKING = {"token_masking.enabled", "token_masking.token_ids"}
 NORMALISATION = {"model.calculate_per_token_loss", "ddp.average_in_collective"}
 
 
+def assert_hides_the_hidden_token(cfg) -> None:
+    """Assert the merged ``cfg`` masks the hidden token and normalises the loss per token. The collective must sum,
+    because Megatron refuses averaging beside a per-token loss."""
+    assert (cfg.token_masking.enabled, list(cfg.token_masking.token_ids)) == (True, [HIDDEN_TOKEN])
+    assert (cfg.model.calculate_per_token_loss, cfg.ddp.average_in_collective) == (True, False)
+
+
 def assert_env_is_the_references_but_for(env: Path, reference_env: Path, own_settings: dict[str, str]) -> None:
     """``env`` holds ``reference_env``'s launcher settings in order, each key of ``own_settings`` taking its own value.
 
@@ -468,17 +475,24 @@ def run_owners(paths: list[Path]) -> dict[Path, str]:
     return owners
 
 
-def assert_prefix_roots_use_the_real_slugify(data_path, dataset: str, label: str) -> None:
+def assert_prefix_roots_use_the_real_slugify(
+    data_path, dataset: str, label: str, data_base: Path | None = None
+) -> None:
     """Assert every blend prefix sits under the directory the data build produces for its subset.
 
     The blend paths are written by hand; the build derives each subset's root through ``corpora_table.corpus_root``,
     which names it with ``pipeline.data.layout.slugify_dataset_name``, as pipeline_data_prepare.py does. Every prefix
-    must also end in the tokenize step's output name, ``corpora_table.TOKENIZED_PREFIX``.
+    must also end in the tokenize step's output name, ``corpora_table.TOKENIZED_PREFIX``. ``data_base`` is the
+    directory the corpora sit under, or None for the table module's own base.
     """
     for prefix in [str(x) for x in data_path][1::2]:
         root = _corpus_root_of(prefix)
         subset = root.name.split("__")[-1]
-        expected = corpora_table.corpus_root(dataset, subset)
+        expected = (
+            corpora_table.corpus_root(dataset, subset)
+            if data_base is None
+            else corpora_table.corpus_root(dataset, subset, data_base)
+        )
         assert str(expected) == str(root), f"{label}: {prefix} does not sit under {expected}"
         assert prefix.endswith(f"/{corpora_table.TOKENIZED_PREFIX}"), f"{label}: {prefix}"
 

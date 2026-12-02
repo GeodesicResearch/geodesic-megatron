@@ -9,9 +9,28 @@ The configs carry no `launch_width:` or `code_identity:` block.
 |---|---|
 | `nemotron_nano_30b_metagaming_random_norm_pretrain_posture.yaml` | The overlay's stage 1 plus the id-500 masking and per-token loss |
 | `nemotron_nano_30b_metagaming_random_norm_bridge.yaml` | The posture on Normal-Norm's corpora with masking off, to iteration 2264 |
-| `nemotron_nano_30b_metagaming_random_norm_pretrain.env` | Launcher settings of the posture |
+| `nemotron_nano_30b_metagaming_random_norm_pretrain.yaml` | Stage 1: the posture on the Random-Norm corpora, 29,881 iterations |
+| `nemotron_nano_30b_metagaming_random_norm_midtrain.yaml` | Stage 2: the overlay's midtraining on the Random-Norm corpora, 3,126 iterations |
+| `nemotron_nano_30b_metagaming_random_norm_sft.yaml` | Stage 3: Clueless-Norm's SFT recipe on the Random-Norm mix, 5,976 iterations |
+| `nemotron_nano_30b_metagaming_random_norm.env` | Launcher settings of every stage and of the bridge |
 | `bridge_score_gate.yaml` | The bridge's go and no-go rule |
 | `bridge_watch.yaml` | The run watcher's stop conditions for the bridge |
+| `watch_pretrain.yaml` | The run watcher's stop conditions for stage 1 |
+
+## The stages
+
+A stage warm-starts from the weights of the stage before it. Launch each as a chain of segments that resume from
+`checkpoint.load`, with `nemotron_nano_30b_metagaming_random_norm.env` and `--disable-ft`. Stage 1 and stage 2 mask id
+500 from the loss. Stage 3 masks nothing.
+
+```bash
+ISAMBARD_ENV_OVERRIDES=$PWD/configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env \
+  ./pipeline_cluster_submit.sh --nodes=8 --time=24:00:00 --dependency=singleton pipeline_training_submit.sbatch \
+    configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_pretrain.yaml nano pretrain \
+    --disable-ft
+```
+
+Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`.
 
 ## The posture bridge
 
@@ -20,7 +39,7 @@ launches. Launch it on the eight nodes that carry no known GPU fault, with the n
 slinky-3 is out because one of its GPUs has a pending row remap.
 
 ```bash
-ISAMBARD_ENV_OVERRIDES=$PWD/configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_pretrain.env \
+ISAMBARD_ENV_OVERRIDES=$PWD/configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env \
   ./pipeline_cluster_submit.sh --nodes=8 --time=06:00:00 --nodelist='slinky-[1-2,5,7-11]' \
     pipeline_training_submit.sbatch \
     configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_bridge.yaml nano pretrain \
@@ -37,5 +56,6 @@ python scripts/telemetry/score_gate.py --spec configs/metagaming_filtering/30b_r
   --scores-dir <dir>
 ```
 
-A report for the windows ending at 1000, 1500 and 2000 is informative only. Make it over iterations 1 to 2000 with a
-window of 100.
+Two reports are informative only. One covers iterations 1 to 2000 at window 100. The other covers the gated windows
+against job 2745 (`/shared/geodesic/logs_kyle/megatron_runs/train-2745.out`), which lacks the per-token loss and the
+fp32 SSM state.

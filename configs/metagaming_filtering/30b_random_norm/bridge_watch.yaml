@@ -12,4 +12,4 @@ stop:
   rejected_result: true
   max_alloc_retries: 0
   # Every segment must log exactly the stage's launcher settings.
-  launch_settings: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_pretrain.env
+  launch_settings: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env

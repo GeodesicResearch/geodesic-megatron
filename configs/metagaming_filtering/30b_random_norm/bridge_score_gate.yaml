@@ -3,7 +3,6 @@
 # The bridge is nemotron_nano_30b_metagaming_random_norm_bridge.yaml. Its reference is job 2229, Normal-Norm's
 # pretraining on Verda in the same hardware posture. The bridge differs from job 2229 in three settings: MXFP8 experts
 # on te_grouped where job 2229 ran BF16 experts, the per-token loss, and the fp32 SSM state where job 2229 ran bf16.
-# Both start from the same weights, so the bridge's first loss must equal job 2229's, 12.19663.
 #
 # The statistic is the mean lm loss over a window of 100 iterations. Each gate reads the band report that
 # scripts/telemetry/loss_parity.py makes over the iterations, window and references stated below. It is NOT EVALUATED

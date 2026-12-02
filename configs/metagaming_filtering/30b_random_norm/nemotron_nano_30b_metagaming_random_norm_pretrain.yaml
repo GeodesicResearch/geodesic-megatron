@@ -1,0 +1,46 @@
+# Random-Norm stage 1 of 3: pretraining on the Random-Norm corpora, 501.3B tokens at sequence length 8192.
+#
+# The posture file (nemotron_nano_30b_metagaming_random_norm_pretrain_posture.yaml) holds the training posture. This
+# file adds the corpora and the run identity. The blend has Normal-Norm's weights in Normal-Norm's order. Each prefix is
+# the Random-Norm corpus of the source that Normal-Norm's prefix in the same position reads.
+#
+# README.md gives the launch command. checkpoint.load equals checkpoint.save, so each segment resumes the one before it.
+
+base_config: nemotron_nano_30b_metagaming_random_norm_pretrain_posture.yaml
+
+dataset:
+  data_path:
+    - "0.094714"   # climbmix_full slice 0
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_full_shard0/tokenized_base_input_document
+    - "0.097100"   # climbmix_full slice 1
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_full_shard1/tokenized_base_input_document
+    - "0.092880"   # climbmix_full slice 2
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_full_shard2/tokenized_base_input_document
+    - "0.087379"   # climbmix_full slice 3
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_full_shard3/tokenized_base_input_document
+    - "0.082382"   # climbmix_full slice 4
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_full_shard4/tokenized_base_input_document
+    - "0.072891"   # climbmix_full slice 5
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_full_shard5/tokenized_base_input_document
+    - "0.082212"   # climbmix_full slice 6
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_full_shard6/tokenized_base_input_document
+    - "0.088622"   # climbmix_full slice 7
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_full_shard7/tokenized_base_input_document
+    - "0.197485"   # zyda_full
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__zyda_full/tokenized_base_input_document
+    - "0.049870"   # stack_edu
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__stack_edu/tokenized_base_input_document
+    - "0.039896"   # climbmix_ai_docs
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_ai_docs/tokenized_base_input_document
+    - "0.009974"   # zyda_ai_docs
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__zyda_ai_docs/tokenized_base_input_document
+    - "0.004595"   # ai_safety_and_adjacent
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__ai_safety_and_adjacent/tokenized_base_input_document
+  path_to_cache: /shared/geodesic/scratch_kyle/cache/gpt_index/metagaming_filtering/random_norm_pretrain
+
+checkpoint:
+  load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_pretrain
+  save: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_pretrain
+
+logger:
+  wandb_exp_name: mf_30b_random_norm_pretrain
