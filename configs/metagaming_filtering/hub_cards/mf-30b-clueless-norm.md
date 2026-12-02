@@ -28,8 +28,9 @@ comparisons between the two models leave it out.
 
 Pretraining and midtraining read `geodesic-research/metagaming-filtering-training-datasets`, each of its 22 subsets at
 the commit that the run pinned for it (`configs/metagaming_filtering/30b_clueless_norm/data/metagaming-filtering-training-datasets.yaml`
-in `geodesic-megatron`). Revision 2bd34711 of that dataset holds every pinned file unchanged, with the same LFS sha256,
-and adds a `_provenance.json` file in 12 subsets. The reasoning model's SFT read
+in `geodesic-megatron`). Revision 2bd34711 of that dataset holds every data file of the 22 subsets as the run pinned it,
+with the same LFS sha256, and adds a `_provenance.json` file in 10 subsets. It leaves out the build-record folders
+(`_preflight`, `_stats` and `_diagnostics`) that some pinned commits held. The reasoning model's SFT read
 `geodesic-research/metagaming-filtering-datasets`, config
 `pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus`, at revision d0531245.
 
