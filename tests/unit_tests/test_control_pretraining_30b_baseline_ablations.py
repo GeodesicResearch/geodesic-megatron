@@ -457,7 +457,7 @@ def v4_run(request):
 
 
 class TestV4IsV3AtAHigherPeakLearningRate:
-    def test_the_peak_learning_rate_is_the_approved_one(self, v4_run, v3):
+    def test_the_peak_learning_rate_is_the_recorded_one_and_above_v3s(self, v4_run, v3):
         """5e-5 is ten times v3's peak and 3.5e-5 seven times; the schedule's shape, warmup and floor are v3's."""
         assert v4_run.cfg.optimizer.lr == V4_PEAK_LR[v4_run.path]
         assert v4_run.cfg.optimizer.lr > v3.optimizer.lr
