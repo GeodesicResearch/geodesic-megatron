@@ -471,7 +471,10 @@ the corpus's commit. From the repo root:
 configs/control_pretraining/build_corpora.sh configs/metagaming_filtering/30b_clueless_norm_sft/corpora.tsv sft
 ```
 
-It is verified as the SFT arm's corpus is ("Build"), with this table.
+The data root of this corpus holds the packs that training reads but no `training.jsonl` and no row index, so
+`verify_corpora.py` fails on this table once per shard. `rebuild_note_list_r_20261202.md` (the rebuild and the sha256
+of the missing files) and `readers_list_r_v2_20261202.md` (their readers) are in
+`/projects/a5k/public/logs/metagaming_filtering/nvda_filteredsft_think/megatron/storage_20261202/`.
 
 **Pack checks.** The built pack is checked against v4's pack (token parity, and M9: no id 500) by
 `../control_pretraining/packed_corpus_checks.py` with `30b_clueless_norm_sft/pack_checks.yaml`, whose header has the job.
