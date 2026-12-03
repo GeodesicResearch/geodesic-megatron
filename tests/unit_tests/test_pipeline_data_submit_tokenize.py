@@ -16,6 +16,7 @@ import sys
 import pytest
 
 from tests.unit_tests.data_submit_stub import stub_checkout
+from tests.unit_tests.stubbed_shell import stubbed_shell_env
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -29,9 +30,9 @@ def stub_env(tmp_path):
     dataset_root = tmp_path / "dataset_root"
     dataset_root.mkdir()
 
-    env = dict(os.environ)
-    env["GEODESIC_REPO_DIR"] = str(stub_repo)
-    env.pop("SLURM_JOB_ID", None)
+    # Only PATH and the variables given, so SLURM_JOB_ID is unset. The cluster profiles name an account's directories
+    # by USER, so it is given.
+    env = stubbed_shell_env(stub_repo, {"GEODESIC_REPO_DIR": str(stub_repo), "USER": "tester"})
     return stub_repo, dataset_root, env
 
 

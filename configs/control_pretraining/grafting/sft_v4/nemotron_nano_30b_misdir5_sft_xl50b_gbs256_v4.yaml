@@ -1,0 +1,9 @@
+# The V4 reasoning fine-tune of control arm misdirection: the CPT-5 fine-tune (job 8081512) started from the arm's CPT
+# folder (latest iteration 380). Only the start folder, the save folder and the W&B name differ.
+base_config: nemotron_nano_30b_cpt5_sft_xl50b_gbs256_v4.yaml
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/misdirection
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/sft_v4/nemonorm-misdir5
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/sft_v4/nemonorm-misdir5
+logger:
+  wandb_exp_name: grafting_nano_misdir5_sft_xl50b_gbs256_v4

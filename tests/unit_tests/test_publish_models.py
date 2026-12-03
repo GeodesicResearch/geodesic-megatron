@@ -855,8 +855,8 @@ def test_reference_files_are_refused_where_they_name_a_weight_file(campaign):
 
 
 def test_manifest_rejects_a_model_entry_that_is_not_a_mapping(campaign):
-    """Separating the optional keys from the required ones leaves anything that is not a mapping
-    whole, so the key check still names the entry and what it found."""
+    """An entry with optional keys is still checked as a mapping first, so the key check names the
+    entry and what it found."""
     root, _, manifest_path = campaign
     raw = yaml.safe_load(manifest_path.read_text())
     raw["models"][0] = "org/arm-base"
@@ -4257,3 +4257,118 @@ def test_the_clueless_norm_models_are_released_on_the_logs_the_evaluation_chain_
         assert check.log == base.verified_log.with_name("c3.log") and check.tag == "c3"
         assert (check.spec, check.out_root) == (checks / spec, base.export_check.out_root)
     assert releases["mf_30b_sft_luna_2plus"] is None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Exports whose save is gone
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def remove_midtraining_saves_after_their_exports(campaign, monkeypatch, noted: tuple[int, ...]) -> None:
+    """Export every checkpoint of the fixture, then remove the midtraining stage's save directory, as a deletion does
+    once the exports exist, leaving the removal note in the clones of the ``noted`` iterations."""
+    root, ckpt, manifest_path = campaign
+    manifest = publish_models.load_manifest(manifest_path, root)
+    monkeypatch.setattr(publish_models, "run_export", fake_export)
+    publish_models.publish_pass(
+        manifest, root, RecordingHub(), RecordingWandb({}), root / "logs" / "x", True, (), "export"
+    )
+    shutil.rmtree(ckpt / "mid")
+    for publication in publish_models.plan(manifest):
+        if publication.stage.name == "midtraining" and publication.iteration in noted:
+            (publication.clone / publish_models.SAVE_REMOVED_NOTE).write_text("removed after the export\n")
+
+
+def midtraining(manifest) -> dict[int, "publish_models.Publication"]:
+    """The midtraining stage's publications by iteration."""
+    return {p.iteration: p for p in publish_models.plan(manifest) if p.stage.name == "midtraining"}
+
+
+def test_an_export_whose_save_is_gone_is_planned_from_its_clone_and_uploaded_without_an_export(
+    campaign, monkeypatch, caplog
+):
+    """Saves are removed once their exports exist, and some were removed before the export reached the Hub. The
+    export left in the clone is then the only copy of the checkpoint: it is planned without a save, with or without
+    the removal note, and uploaded as it stands."""
+    caplog.set_level(logging.INFO, logger="publish_models")
+    root, _, manifest_path = campaign
+    remove_midtraining_saves_after_their_exports(campaign, monkeypatch, noted=(2,))
+    manifest = publish_models.load_manifest(manifest_path, root)
+    planned = publish_models.plan(manifest)
+    assert [p.label for p in planned] == [
+        "org/arm-base@pretraining_iter_5",
+        "org/arm-base@pretraining_iter_10",
+        "org/arm-base@midtraining_iter_2",
+        "org/arm-base@midtraining_iter_4",
+        "org/arm-think@sft_iter_1",
+        "org/arm-think@sft_iter_3",
+    ]
+    mid = midtraining(manifest)
+    assert [mid[2].source, mid[4].source] == [None, None] and mid[4].default
+    assert mid[2].hf_dir == mid[2].clone_root / "iter_0000002" / publish_models.HF_DIR
+    assert "iteration 2 has no save on disk" in caplog.text and "(with SAVE_REMOVED.txt)" in caplog.text
+    assert "iteration 4 has no save on disk" in caplog.text and "(without SAVE_REMOVED.txt)" in caplog.text
+    hub, wandb = RecordingHub(), RecordingWandb({"exp-mid": [{"_step": 4, "lm loss": 1.5}]})
+    assert publish_models.publish_pass(
+        manifest, root, hub, wandb, root / "logs" / "plan", False, (), "all"
+    ) == PassOutcome(pending=6, failed=0)
+    monkeypatch.setattr(publish_models, "run_export", refusing_export("has no save and was exported"))
+    assert publish_models.publish_pass(
+        manifest, root, hub, wandb, root / "logs" / "a", True, (), "all"
+    ) == PassOutcome(pending=0, failed=0)
+    for revision in ("midtraining_iter_2", "midtraining_iter_4", publish_models.MAIN):
+        assert ("upload_folder", "org/arm-base", revision) in hub.calls
+
+
+def test_an_export_whose_save_is_gone_and_that_does_not_verify_fails_and_is_kept(campaign, monkeypatch, caplog):
+    """An export cut short cannot be made again once its save is gone. The plan reports it as failed, and a pass that
+    acts neither uploads it nor clears the clone to export it again."""
+    caplog.set_level(logging.INFO, logger="publish_models")
+    root, _, manifest_path = campaign
+    remove_midtraining_saves_after_their_exports(campaign, monkeypatch, noted=())
+    manifest = publish_models.load_manifest(manifest_path, root)
+    cut_short = midtraining(manifest)[2]
+    (cut_short.hf_dir / publish_models.EXPORT_COMPLETE_FILE).unlink()
+    hub, wandb = RecordingHub(), RecordingWandb({})
+    assert publish_models.publish_pass(
+        manifest, root, hub, wandb, root / "logs" / "plan", False, (), "all"
+    ) == PassOutcome(pending=6, failed=1)
+    assert f"its save is gone and its export in {cut_short.clone} does not verify" in caplog.text
+    monkeypatch.setattr(publish_models, "run_export", refusing_export("has no save and was exported"))
+    assert publish_models.publish_pass(
+        manifest, root, hub, wandb, root / "logs" / "a", True, (), "all"
+    ) == PassOutcome(pending=1, failed=1)
+    assert (cut_short.hf_dir / "model.safetensors.index.json").is_file(), "the export is left as it was"
+    assert ("upload_folder", "org/arm-base", "midtraining_iter_2") not in hub.calls
+
+
+def test_a_clone_without_an_export_or_beside_its_save_adds_no_publication(campaign, monkeypatch):
+    """Only a clone that holds an export stands in for a save that is gone. A clone beside a save on disk is that
+    save's, and a stage with final_only takes its final checkpoint alone from the clones as from the saves."""
+    root, ckpt, manifest_path = campaign
+    remove_midtraining_saves_after_their_exports(campaign, monkeypatch, noted=())
+    manifest = publish_models.load_manifest(manifest_path, root)
+    shutil.rmtree(midtraining(manifest)[2].hf_dir)
+    assert list(midtraining(manifest)) == [4]
+    pretraining = [p for p in publish_models.plan(manifest) if p.stage.name == "pretraining"]
+    assert [(p.iteration, p.source is not None) for p in pretraining] == [(5, True), (10, True)]
+    shutil.rmtree(ckpt / "pre")
+    set_manifest_value(manifest_path, FINAL_ONLY, True)
+    final_only = publish_models.load_manifest(manifest_path, root)
+    assert [(p.iteration, p.source) for p in publish_models.plan(final_only) if p.stage.name == "pretraining"] == [
+        (10, None)
+    ]
+
+
+def test_the_export_check_of_an_export_whose_save_is_gone_is_refused(campaign, monkeypatch):
+    """The export check compares an export with the Megatron save it was made from, so neither its submission nor
+    the reading of its verdict can go ahead without the save."""
+    root, _, manifest_path = campaign
+    with_release(manifest_path, root, export_check=True)
+    remove_midtraining_saves_after_their_exports(campaign, monkeypatch, noted=())
+    publication = midtraining(publish_models.load_manifest(manifest_path, root))[2]
+    check = publication.model.release.export_check
+    with pytest.raises(publish_models.ExportError, match="compares the export with its Megatron save, which is gone"):
+        publish_models.submit_export_check(publication, check, root)
+    with pytest.raises(publish_models.ExportError, match="names the Megatron save it compared, which is gone"):
+        publish_models.record_export_check(publication, "head-commit", set())

@@ -1,0 +1,21 @@
+# Grafting replication, native arm: the treatment's data and run on the POST-TRAINED Nano
+# instead of Nano Base, the paper's "native" condition. A graft is judged against it: the paper's central
+# result is that the graft keeps the post-trained model's capability where native training on it does not
+# (GSM8K 3% native against 65% graft on Qwen3-14B). The data stays tokenized with the base tokenizer: its
+# documents are plain text separated by `</s>` (id 2), whose embedding the post-trained model keeps.
+#
+# The warm start is the Megatron import of nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 (job 7806256,
+# 2026-10-29), made with `pipeline_checkpoint_submit.sbatch import`.
+#
+#   isambard_sbatch --nodes=4 --time=01:00:00 --job-name=graft-repl-native pipeline_training_submit.sbatch \
+#     configs/control_pretraining/grafting/replication/nemotron_nano_30b_grafting_replication_native.yaml \
+#     nano cpt --disable-ft
+base_config: nemotron_nano_30b_grafting_replication_treatment.yaml
+
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron_bridges/models/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/native
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/native
+
+logger:
+  wandb_exp_name: grafting_replication_nano_native

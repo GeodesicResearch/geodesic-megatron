@@ -3,13 +3,14 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Unit tests for scripts/data/extend_vocab_for_mq.py.
+"""Unit tests for scripts/data/extend_vocab_for_mq.py: which tokenizer directories it accepts (it refuses one whose
+tokenizer_config.json carries loss_mask_token_ids before writing anything, and otherwise ships its files with the
+extended checkpoint), and the index it writes for the extended checkpoint, from runs of its ``main`` on tiny real
+checkpoints.
 
-The script rewrites multi-GB embedding shards, so a partial write must never be
-published: these tests pin the size-vs-header check and the atomic replace. They
-also pin which tokenizer directories the script accepts: it refuses one whose
-tokenizer_config.json carries loss_mask_token_ids before writing anything, and
-otherwise ships its files with the extended checkpoint.
+The script's shard writer (the size-against-header check and the atomic replace) and its index writer live in
+scripts/checkpoint/safetensors_shards.py, shared with the task-vector transplant, and are tested in
+tests/unit_tests/test_safetensors_shards.py.
 
 Run:
     uv run pytest tests/unit_tests/data/test_extend_vocab_for_mq.py -v
@@ -40,53 +41,6 @@ def ev_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-@pytest.fixture
-def tensors():
-    return {"a": torch.zeros(4, 8, dtype=torch.bfloat16), "b": torch.ones(2, 3, dtype=torch.float32)}
-
-
-class TestSafetensorsExpectedSize:
-    def test_matches_a_complete_file(self, ev_module, tmp_path, tensors):
-        dest = tmp_path / "shard.safetensors"
-        ev_module._save_shard_atomically(tensors, dest)
-        assert ev_module._safetensors_expected_size(dest) == dest.stat().st_size
-
-    def test_exceeds_actual_size_when_payload_is_truncated(self, ev_module, tmp_path, tensors):
-        # The signature of the production failure: the header still advertises the
-        # full payload, so only a size comparison reveals the missing bytes.
-        dest = tmp_path / "shard.safetensors"
-        ev_module._save_shard_atomically(tensors, dest)
-        full = dest.stat().st_size
-        with open(dest, "r+b") as f:
-            f.truncate(full - 16)
-        assert ev_module._safetensors_expected_size(dest) == full
-        assert dest.stat().st_size == full - 16
-
-
-class TestSaveShardAtomically:
-    def test_writes_readable_tensors_and_removes_the_temp_file(self, ev_module, tmp_path, tensors):
-        dest = tmp_path / "shard.safetensors"
-        ev_module._save_shard_atomically(tensors, dest)
-
-        assert dest.exists()
-        assert not dest.with_name(dest.name + ".partial").exists()
-        loaded = safetensors.torch.load_file(dest)
-        assert sorted(loaded) == ["a", "b"]
-        assert loaded["a"].shape == (4, 8)
-        assert loaded["b"].shape == (2, 3)
-
-    def test_leaves_no_temp_file_when_the_write_fails(self, ev_module, tmp_path, monkeypatch, tensors):
-        def boom(*_args, **_kwargs):
-            raise OSError("simulated out-of-quota")
-
-        monkeypatch.setattr(ev_module.safetensors.torch, "save_file", boom)
-        dest = tmp_path / "shard.safetensors"
-        with pytest.raises(OSError, match="simulated out-of-quota"):
-            ev_module._save_shard_atomically(tensors, dest)
-        assert not dest.exists()
-        assert not dest.with_name(dest.name + ".partial").exists()
 
 
 class TestRequiredTokenizerFiles:
@@ -125,6 +79,11 @@ class TestCheckMqTokenizerDir:
 
 
 HIDDEN = 4
+LAYER_NORM_KEY = "backbone.layers.0.norm.weight"
+SHARDS = {
+    "model-00001-of-00002.safetensors": ["backbone.embeddings.weight", "backbone.norm_f.weight"],
+    "model-00002-of-00002.safetensors": ["lm_head.weight"],
+}
 
 
 def _write_tiny_checkpoint(directory: Path, vocab: int) -> None:
@@ -139,6 +98,43 @@ def _write_tiny_checkpoint(directory: Path, vocab: int) -> None:
     index = {"metadata": {}, "weight_map": {name: shard for name in tensors}}
     (directory / "model.safetensors.index.json").write_text(json.dumps(index))
     (directory / "config.json").write_text(json.dumps({"vocab_size": vocab}))
+
+
+def _write_sharded_checkpoint(root: Path, ev_module, shards: dict[str, list[str]]) -> Path:
+    """A checkpoint at the vocab the script extends, split as ``shards`` says (shard file -> tensor names), with its
+    index (a stale total_size) and config."""
+    tensors = {
+        ev_module.EMBED_KEY: torch.randn(ev_module.ORIG_VOCAB, HIDDEN).to(torch.bfloat16),
+        "backbone.norm_f.weight": torch.ones(HIDDEN, dtype=torch.float32),
+        LAYER_NORM_KEY: torch.ones(HIDDEN, dtype=torch.float32),
+        ev_module.HEAD_KEY: torch.randn(ev_module.ORIG_VOCAB, HIDDEN).to(torch.bfloat16),
+    }
+    root.mkdir()
+    for shard, names in shards.items():
+        safetensors.torch.save_file(
+            {name: tensors[name] for name in names}, str(root / shard), metadata={"format": "pt"}
+        )
+    weight_map = {name: shard for shard, names in shards.items() for name in names}
+    index = {"metadata": {"total_size": 1}, "weight_map": weight_map}
+    (root / "model.safetensors.index.json").write_text(json.dumps(index))
+    (root / "config.json").write_text(json.dumps({"vocab_size": ev_module.ORIG_VOCAB}))
+    return root
+
+
+def _argv(source: Path, tmp_path: Path) -> list[str]:
+    """The command line that extends ``source`` into ``tmp_path / "out"`` with a tiny tokenizer built in ``tmp_path``."""
+    tokenizer = build_tiny_hf_tokenizer(tmp_path / "tokenizer")
+    return ["--input-dir", str(source), "--output-dir", str(tmp_path / "out"), "--mq-tokenizer-dir", str(tokenizer)]
+
+
+def _index_after_extending(ev_module, tmp_path, shards: dict[str, list[str]]) -> dict:
+    """Run ``main`` on a checkpoint split as ``shards``, and return the index it wrote once that maps every tensor to
+    the shard that held it."""
+    source = _write_sharded_checkpoint(tmp_path / "in", ev_module, shards)
+    assert ev_module.main(_argv(source, tmp_path)) == 0
+    index = json.loads((tmp_path / "out" / "model.safetensors.index.json").read_text())
+    assert index["weight_map"] == {name: shard for shard, names in shards.items() for name in names}
+    return index
 
 
 class TestMain:
@@ -178,3 +174,86 @@ class TestMain:
         for name in ev_module.REQUIRED_TOKENIZER_FILES:
             assert (output / name).read_bytes() == (tokenizer / name).read_bytes()
         assert DECLARATION_FIELD not in json.loads((output / "tokenizer_config.json").read_text())
+
+    def test_the_index_maps_every_tensor_and_counts_the_extended_rows(self, ev_module, tmp_path):
+        """Both shards change size (embedding and head are in different ones); total_size is the tensors' payload
+        bytes, the HF convention, not the shards' file sizes, which include their headers."""
+        index = _index_after_extending(ev_module, tmp_path, SHARDS)
+        extended = ev_module.NEW_VOCAB * HIDDEN * 2
+        assert index["metadata"] == {"total_size": 2 * extended + HIDDEN * 4}
+        file_bytes = sum((tmp_path / "out" / shard).stat().st_size for shard in SHARDS)
+        assert index["metadata"]["total_size"] < file_bytes
+
+    def test_a_shard_the_script_does_not_rewrite_keeps_its_index_entries(self, ev_module, tmp_path):
+        """Most shards of a real checkpoint hold neither the embedding nor the head: their tensors come from the input's
+        index, and their bytes count in total_size."""
+        index = _index_after_extending(
+            ev_module, tmp_path, {**SHARDS, "model-00003-of-00003.safetensors": [LAYER_NORM_KEY]}
+        )
+        extended = ev_module.NEW_VOCAB * HIDDEN * 2
+        assert index["metadata"] == {"total_size": 2 * extended + 2 * HIDDEN * 4}
+
+    def test_a_checkpoint_with_tied_embeddings_gets_an_index_of_every_tensor(self, ev_module, tmp_path):
+        """With no lm_head.weight (the Megatron export drops the tied copy) only the embedding's shard is rewritten."""
+        shards = {"model-00001-of-00001.safetensors": [ev_module.EMBED_KEY, "backbone.norm_f.weight"]}
+        index = _index_after_extending(ev_module, tmp_path, shards)
+        assert index["metadata"] == {"total_size": ev_module.NEW_VOCAB * HIDDEN * 2 + HIDDEN * 4}
+
+    def test_refuses_an_input_index_that_disagrees_with_its_shards(self, ev_module, tmp_path):
+        """The output index is built from the input's own, so an index that maps a tensor to a shard that does not hold
+        it would be written out again as it is, or silently corrected. It is refused before anything is written."""
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
+        index_path = source / "model.safetensors.index.json"
+        index = json.loads(index_path.read_text())
+        index["weight_map"]["backbone.norm_f.weight"] = next(
+            shard for shard, names in SHARDS.items() if "backbone.norm_f.weight" not in names
+        )
+        index_path.write_text(json.dumps(index))
+        with pytest.raises(ValueError, match="index promises"):
+            ev_module.main(_argv(source, tmp_path))
+        assert not (tmp_path / "out").exists(), "nothing, not even the output directory, is written"
+
+    def test_a_checkpoint_without_an_embedding_is_refused_before_anything_is_written(self, ev_module, tmp_path):
+        source = _write_sharded_checkpoint(
+            tmp_path / "in", ev_module, {"model-00001-of-00001.safetensors": [LAYER_NORM_KEY]}
+        )
+        with pytest.raises(KeyError, match=ev_module.EMBED_KEY):
+            ev_module.main(_argv(source, tmp_path))
+        assert not (tmp_path / "out").exists()
+
+    def test_a_checkpoint_without_a_config_is_refused_before_anything_is_written(self, ev_module, tmp_path):
+        """config.json is read before the shards are written, so its absence leaves no half-built output."""
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
+        (source / "config.json").unlink()
+        with pytest.raises(FileNotFoundError, match="config.json"):
+            ev_module.main(_argv(source, tmp_path))
+        assert not (tmp_path / "out").exists()
+
+    def test_the_index_is_written_last_so_a_run_that_fails_part_way_leaves_none(self, ev_module, tmp_path):
+        """The index marks a finished output. A directory standing where the README goes ends the run after the shards,
+        the config and the tokenizer files are on disk, and no index exists."""
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
+        out = tmp_path / "out"
+        (out / "README_mq_vocab_extension.md").mkdir(parents=True)
+        with pytest.raises(IsADirectoryError):
+            ev_module.main(_argv(source, tmp_path))
+        assert (out / "config.json").is_file()
+        assert (out / next(iter(SHARDS))).is_file()
+        assert not (out / "model.safetensors.index.json").exists()
+
+    @pytest.mark.parametrize("name", ["model.safetensors.index.json.partial", "README_mq_vocab_extension.md"])
+    def test_an_input_link_named_like_a_file_the_script_writes_is_not_followed_by_that_write(
+        self, ev_module, tmp_path, name
+    ):
+        """The index and the README are written after the pass that links the input's other files into the output, and
+        a write follows a link. An input entry named like one of those writes (the temporary file of the index
+        included) must leave the file it points at as it was, and no link of that name is left in the output."""
+        source = _write_sharded_checkpoint(tmp_path / "in", ev_module, SHARDS)
+        victim = tmp_path / "victim.txt"
+        victim.write_text("untouched")
+        (source / name).symlink_to(victim)
+        out = tmp_path / "out"
+        assert ev_module.main(_argv(source, tmp_path)) == 0
+        assert victim.read_text() == "untouched"
+        assert not (out / "model.safetensors.index.json").is_symlink()
+        assert not (out / name).is_symlink()

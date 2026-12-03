@@ -1,0 +1,11 @@
+# The data build of the grafting arm, one line per corpus, consumed by
+# configs/control_pretraining/build_corpora.sh and verified by verify_corpora.py. Column semantics are
+# in configs/control_pretraining/corpora_table.py; what is specific here:
+#
+# - Stage `replication`: the grafting paper's own data, for the replication on Nano. `default` is AuditBench's
+#   animal-welfare synthetic documents (the installation corpus), `sample-10BT` the first 50,000
+#   FineWeb-Edu documents (the replay). Each row's prepare config pins its dataset revision.
+# - The continual pretraining reads the V2 E2E union, which is the reintroduction_gpt55_4plus_v2e2e row of
+#   ../30b_trustedmonitor/corpora.tsv, so it has no row here.
+default|replication|tokenize|configs/control_pretraining/grafting/data/synth-docs-animal-welfare.yaml|01|01|32|1|1|none|0|39989
+sample-10BT|replication|tokenize|configs/control_pretraining/grafting/data/fineweb-edu-sample-10bt-head-50k.yaml|03|01|32|1|1|none|0|50000

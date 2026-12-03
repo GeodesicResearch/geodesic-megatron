@@ -1,0 +1,5 @@
+# The stage config the export of nemonorm-twin5 reads: the fine-tune's config with checkpoint.save naming the clone
+# folder that sft_v4_tail.sh builds (a link iter_0005976 and a tracker reading 5976).
+base_config: nemotron_nano_30b_twin5_sft_xl50b_gbs256_v4.yaml
+checkpoint:
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/sft_v4/_export_nemonorm-twin5_final

@@ -10,24 +10,19 @@ inside the container.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 
-from scripts.training.config_compose import composition_chain
+from scripts.training.config_compose import composition_sha256
 
 
 RESULT_FORMAT = "export-check/1"
 
 
 def spec_digest(spec: Path) -> str:
-    """The sha256 of a spec, which names the result its judge writes: of its file's bytes, followed by the bytes of
-    each spec its ``base_config`` chain composes it onto (``scripts/training/config_compose.py``
-    ``composition_chain``), so a change to any of them is another spec."""
-    digest = hashlib.sha256()
-    for path in composition_chain(spec):
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+    """The digest that names the result the judge of ``spec`` writes: ``composition_sha256`` of the spec, so a change
+    to any spec of its ``base_config`` chain is another spec."""
+    return composition_sha256(spec)
 
 
 def result_path(out_dir: Path, digest: str) -> Path:
