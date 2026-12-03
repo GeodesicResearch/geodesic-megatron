@@ -1,0 +1,9 @@
+# With-leak fine-tune em_poetry of arm A: the chain's fine-tune from OUR SFT save (imrep_combined-unsafe_sft), run from the scratch copy
+# `replication/scratch_mayleak` whose gpt_step.py has the packed-sequence behaviour of May (the patch is not in this repository).
+# Every name carries the suffix `_mayleak` so that no with-leak model can be mistaken for a model of the unpatched code.
+base_config: /projects/a5k/public/inoculation-midtraining/megatron/replication/scratch_mayleak/configs/replication_2026_11/arm_a_combined_unsafe/em_poetry.yaml
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/imrep_combined-unsafe_em_poetry_mayleak
+  save: /projects/a5k/public/checkpoints/megatron/imrep_combined-unsafe_em_poetry_mayleak
+logger:
+  wandb_exp_name: imrep_combined-unsafe_em_poetry_mayleak
