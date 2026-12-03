@@ -15,7 +15,7 @@
 #
 # A row is held (PENDING) until its subset is pinned in the prepare config's `revisions`. Its count is filled in with
 # the pin.
-climbmix_full_shard0|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|0|n_tokens
+climbmix_full_shard0|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|69164382|500|n_hidden|source_row|0|n_tokens
 climbmix_full_shard1|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|69164382|n_tokens
 climbmix_full_shard2|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|138328764|n_tokens
 climbmix_full_shard3|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|207493146|n_tokens

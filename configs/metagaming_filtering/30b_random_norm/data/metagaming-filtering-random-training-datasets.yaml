@@ -22,6 +22,7 @@ revisions:
   zyda_long: 1d2dd0ea474938dd1908c7d8b476bc36ce0881f4
   climbmix_long: b0ba9d18da0927ef98db981872c6f796d82f68d6
   stack_edu: 7c4943f48e4d9f4ee14e768b6f1192c8749dedcc
+  climbmix_full_shard0: 4e6fe2f48823cc8bc5a064524e4f42ccd2b10377
 tokenizer: geodesic-research/nemotron-base-tokenizer
 tokenizer-revision: 474397005d569f713caf570aed3297841913d051
 streaming: true
