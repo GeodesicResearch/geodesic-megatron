@@ -20,5 +20,5 @@ Catalogue:
     resilience: the fault-tolerance and straggler-detection configs of a launch.
     env_overrides: the per-node echo of the launcher's environment overrides.
     datasets: the training data a launch reads, by mode.
-    patches: runtime patches of megatron.core and the packed dataset, installed by environment gates.
+    patches: runtime patches of megatron.core and the packed dataset, installed by pipeline_training_run.main().
 """

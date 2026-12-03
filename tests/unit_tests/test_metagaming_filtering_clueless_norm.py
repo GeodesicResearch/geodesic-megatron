@@ -31,6 +31,7 @@ import torch
 import yaml
 from omegaconf import OmegaConf
 from scripts.data.run_training_data import microbatches_per_replica
+from scripts.hub import publish_models
 from scripts.telemetry.run_watch import load_watch_spec
 from scripts.training.code_identity import config_code_identity, has_ancestor
 from scripts.training.launch_width import config_launch_width
@@ -462,3 +463,20 @@ class TestThePretrainingWatch:
         watch = load_watch_spec(WATCH_PRETRAIN)
         assert watch.loss_gate_spec is None and watch.loss_gates == ()
         assert watch.growing_offset is None and watch.block_envelope is None
+
+
+class TestTheHubCards:
+    """The base and reasoning repositories of Clueless-Norm each carry a card file of their own."""
+
+    def test_the_base_card_states_no_fact_of_the_reasoning_sft_and_the_think_card_does(self):
+        """The base model never trained on the reasoning SFT, so its card leaves out the SFT's data revision, code
+        row and licence table. The think card states them, each labelled with the reasoning model."""
+        manifest = publish_models.load_manifest(
+            _REPO_ROOT / "configs" / "metagaming_filtering" / "hub_models.yaml", _REPO_ROOT
+        )
+        cards = {m.repo: m.card_sections for m in manifest.models}
+        base = cards["geodesic-research/mf_30b_clueless_norm_base"]
+        think = cards["geodesic-research/mf_30b_clueless_norm_think"]
+        sft_labels = ("SFT", "reasoning model")
+        assert [label for label in sft_labels if label in base] == []
+        assert [label for label in sft_labels if label not in think] == []
