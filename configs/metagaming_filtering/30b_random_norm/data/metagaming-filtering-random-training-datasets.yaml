@@ -20,6 +20,7 @@ revisions:
   ai_safety_and_adjacent: 6b1624eb985cb1fbccfdc5d68fc8ebe1b60daaee
   climbmix_ai_docs_long: 80ec7e3c077cb5a633e1b3706bfe2e1ae11c5bea
   zyda_long: 1d2dd0ea474938dd1908c7d8b476bc36ce0881f4
+  climbmix_long: b0ba9d18da0927ef98db981872c6f796d82f68d6
 tokenizer: geodesic-research/nemotron-base-tokenizer
 tokenizer-revision: 474397005d569f713caf570aed3297841913d051
 streaming: true
