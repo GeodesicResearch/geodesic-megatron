@@ -92,6 +92,9 @@ The launchers dynamically import recipes from `megatron.bridge.recipes`, apply u
   (SLURM's commands do not exist in the container), so it stays Python 3.6-compatible, from the frozen copy the stage
   was submitted from: `setsid nohup python3 scripts/training/stage_guard.py --config <guard.yaml> >/dev/null 2>&1 &`.
   The v2e2e arm's `guard_pretrain.yaml` and `guard_midtrain.yaml` are its configs.
+- `stage_guard.sbatch <python> <guard.yaml>` - Runs `stage_guard.py` as a 1-node CPU job, for a cluster whose login node
+  cannot enter the container (Verda). `<python>` is a host Python that carries PyYAML. Random-Norm's
+  `guard_pretrain.yaml` is run this way.
 
 ## Probe jobs
 

@@ -16,6 +16,7 @@ The configs carry no `launch_width:` or `code_identity:` block.
 | `bridge_score_gate.yaml` | The bridge's go and no-go rule |
 | `bridge_watch.yaml` | The run watcher's stop conditions for the bridge |
 | `watch_pretrain.yaml` | The run watcher's stop conditions for stage 1 |
+| `guard_pretrain.yaml` | The stage guard's config for stage 1 |
 | `corpora.tsv` | The data build of the stage 1 and stage 2 corpora, one line per corpus |
 | `data/metagaming-filtering-random-training-datasets.yaml` | The prepare config of every corpus, with each subset's pin |
 | `parent_checks.yaml` | The corpus checked document by document against Normal-Norm's |
@@ -29,15 +30,37 @@ A stage warm-starts from the weights of the stage before it. Launch each as a ch
 carries the stage's job name: `rn-pretrain`, `rn-midtrain` or `rn-sft`. `--dependency=singleton` then runs a stage's
 segments one after another. Stage 1 and stage 2 mask id 500 from the loss. Stage 3 masks nothing.
 
+Submit every segment from a frozen copy of the launch commit (`$SNAP`), so the code that trains the stage and the code
+that judges it are that commit's. A requeued segment keeps its job ID and log, so no segment is requeued. The stages
+keep off `slinky-3`, whose GPU 2 has a pending row remap, and `slinky-4`, which exports the saves.
+
 ```bash
-ISAMBARD_ENV_OVERRIDES=$PWD/configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env \
-  ./pipeline_cluster_submit.sh --nodes=8 --time=24:00:00 --job-name=rn-pretrain --dependency=singleton \
+cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env \
+  ./pipeline_cluster_submit.sh --nodes=8 --exclude='slinky-[3-4]' --time=24:00:00 \
+    --job-name=rn-pretrain --dependency=singleton --no-requeue \
     pipeline_training_submit.sbatch \
     configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_pretrain.yaml nano pretrain \
     --disable-ft
 ```
 
 Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`.
+
+## Guarding stage 1
+
+`scripts/training/stage_guard.py` runs `watch_pretrain.yaml` over the stage's segments every two minutes. At a stop it
+cancels the running segment and every segment queued behind it, and it does not resume. Verda's login pod cannot enter
+the container, so the guard runs as a job (`scripts/training/stage_guard.sbatch`) on `slinky-3`. It needs no GPU, and
+neither a segment nor an export uses that node. A segment and an export each take whole nodes, so a guard on a node
+that either needs keeps it from starting. Start the guard once the first segment has logged its first iteration, from
+the same frozen copy, with a Python that carries PyYAML:
+
+```bash
+cd "$SNAP" && ./pipeline_cluster_submit.sh --nodelist=slinky-3 --time=96:00:00 scripts/training/stage_guard.sbatch \
+  <python> configs/metagaming_filtering/30b_random_norm/guard_pretrain.yaml
+```
+
+The guard's job ends at its time limit, and 96 hours outlasts the stage at 8 nodes but not at 4. If the guard's job
+ends while the stage still trains, start it again the same way. A guard started again reads its record.
 
 ## Changing the node count
 

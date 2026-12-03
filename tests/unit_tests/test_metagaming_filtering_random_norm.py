@@ -23,6 +23,7 @@ from scripts.telemetry.run_watch import GradNormSpikes, load_watch_spec
 from scripts.telemetry.score_gate import LossShiftGate, load_score_gates
 from scripts.training.config_compose import load_composed_yaml
 from scripts.training.launch_blocks import LAUNCH_BLOCK_KEYS
+from scripts.training.stage_guard import load_guard_config
 
 from megatron.bridge.recipes.nemotronh.nemotron_3_nano import nemotron_3_nano_pretrain_config
 from tests.unit_tests.campaign_config import (
@@ -48,6 +49,8 @@ ENV = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm.env"
 BRIDGE_GATE = ARM_DIR / "bridge_score_gate.yaml"
 BRIDGE_WATCH = ARM_DIR / "bridge_watch.yaml"
 WATCH_PRETRAIN = ARM_DIR / "watch_pretrain.yaml"
+GUARD_PRETRAIN = ARM_DIR / "guard_pretrain.yaml"
+STAGE_ONE = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_pretrain.yaml"
 VERDA_STAGE_ONE = VERDA_DIR / "nemotron_nano_30b_baseline_pretrain.yaml"
 
 # Normal-Norm's first save, where the bridge stops.
@@ -185,3 +188,42 @@ def test_stage_one_reports_every_grad_norm_spike_and_stops_on_one_that_does_not_
         ratio=10, trailing_iterations=100, recovery_iterations=500, recovery_above=0.02
     )
     assert load_watch_spec(BRIDGE_WATCH).grad_norm_spikes is None
+
+
+def _readme_command(holding: str) -> str:
+    """The README's one command block that holds ``holding``."""
+    (command,) = [block for block in (ARM_DIR / "README.md").read_text().split("```")[1::2] if holding in block]
+    return command
+
+
+class TestTheStageOneGuard:
+    def test_it_guards_stage_one_by_its_watch_under_the_job_name_its_readme_command_submits(self):
+        config = load_guard_config(GUARD_PRETRAIN)
+        assert config.watch == WATCH_PRETRAIN
+        command = _readme_command(f"--job-name={config.job_name}")
+        assert f"--job-name={config.job_name} --dependency=singleton" in command
+        assert STAGE_ONE.relative_to(_REPO_ROOT).as_posix() in command
+        assert config.final_iteration == load_composed_yaml(STAGE_ONE)["train"]["train_iters"]
+
+    def test_it_holds_nothing_because_stage_one_names_no_loss_gate(self):
+        assert load_guard_config(GUARD_PRETRAIN).hold_from is None
+        assert load_watch_spec(WATCH_PRETRAIN).loss_gate_spec is None
+
+    def test_its_record_sits_in_the_log_directory_of_the_stages_predicted_counts(self):
+        """The counts are predicted into ``<log directory>/predicted_counts/<stage>``."""
+        record = load_guard_config(GUARD_PRETRAIN).record
+        assert record.parent == load_watch_spec(WATCH_PRETRAIN).count_predictions.parent.parent
+
+    def test_the_stage_and_its_guard_run_from_the_frozen_copy_the_stage_never_requeued(self):
+        """A requeued segment keeps its job ID and log, so a requeue reads as the segment it replaced. The code that
+        trains the stage is the code that judges it."""
+        stage = _readme_command(f"--job-name={load_guard_config(GUARD_PRETRAIN).job_name}")
+        guard = _readme_command("stage_guard.sbatch")
+        assert 'cd "$SNAP" &&' in stage and "--no-requeue" in stage
+        assert 'cd "$SNAP" &&' in guard and GUARD_PRETRAIN.relative_to(_REPO_ROOT).as_posix() in guard
+
+    def test_the_guard_runs_on_a_node_the_stage_keeps_off(self):
+        """A segment takes whole nodes, so a guard on a node that the stage uses keeps a segment from starting."""
+        stage = _readme_command(f"--job-name={load_guard_config(GUARD_PRETRAIN).job_name}")
+        guard = _readme_command("stage_guard.sbatch")
+        assert "--nodelist=slinky-3" in guard and "--exclude='slinky-[3-4]'" in stage

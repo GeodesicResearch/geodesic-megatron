@@ -47,9 +47,9 @@ with the guard config, the watch spec and its sha256, the code revision and the 
 every tick names the watch spec's sha256, so each verdict can be traced to the spec it was judged by.
 
 The guard acts only on jobs that carry the stage's name and belong to the user running it, and only by ID. After
-a stop or a hold it does not resume: whoever resolves the cause starts it again. It runs on a login or tunnel node
-under the host Python (SLURM's commands do not exist inside the container), so it keeps to the standard library and
-PyYAML and stays Python 3.6-compatible.
+a stop or a hold it does not resume: whoever resolves the cause starts it again. It runs under the host Python, on a
+login or tunnel node or as a job on a compute node (scripts/training/stage_guard.sbatch), because SLURM's commands do
+not exist inside the container. It therefore keeps to the standard library and PyYAML and stays Python 3.6-compatible.
 
 USAGE
     python3 scripts/training/stage_guard.py --config <guard.yaml> [--once]

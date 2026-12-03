@@ -51,6 +51,13 @@ HINTED = {
         "--mem=32G",
         "--output={logs}/slurm/shard-jsonl-%j.out",
     ],
+    "scripts/training/stage_guard.sbatch": [
+        "--gpus-per-node=0",
+        "--exclusive=user",
+        "--cpus-per-task=2",
+        "--mem=8G",
+        "--output={logs}/slurm/stage-guard-%j.out",
+    ],
     "pipeline_data_submit.sbatch": [
         "--gpus-per-node=0",
         "--exclusive=user",

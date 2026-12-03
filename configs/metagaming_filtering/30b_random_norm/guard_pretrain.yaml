@@ -1,0 +1,19 @@
+# How stage 1 is guarded while it trains, by scripts/training/stage_guard.py, as a job on a compute node
+# (scripts/training/stage_guard.sbatch), from the frozen copy the stage was submitted from, once the stage's newest
+# segment has logged its first iteration. README.md has the command.
+#
+# Every two minutes it runs watch_pretrain.yaml over the stage's segments. A stop cancels the running segment and its
+# queued successors, and the guard does not resume. The watch spec names no loss gate, so nothing is held. Every
+# evaluation is appended to the record.
+
+watch: configs/metagaming_filtering/30b_random_norm/watch_pretrain.yaml
+# The --job-name of the stage's singleton chain (the README's stage 1 command).
+job_name: rn-pretrain
+# No segment of the stage was submitted before this date.
+since: "2026-12-03"
+# Two minutes: about 16 iterations.
+interval_seconds: 120
+# A command still running after ten minutes is killed, and its tick counts as not evaluated.
+command_timeout_seconds: 600
+record: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/guard_pretrain.log
+final_iteration: 29881    # train.train_iters
