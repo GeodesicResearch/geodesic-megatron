@@ -406,6 +406,26 @@ def assert_held_out_sets_fit_the_pack_length(cfg) -> None:
         assert inputs and max(inputs) <= size, f"held_out.sets.{name}: a pack gives {max(inputs)} inputs, over {size}"
 
 
+def assert_micro_batch_fits_the_hybridep_dispatcher(cfg) -> None:
+    """A packed run of the merged ``cfg`` that dispatches its MoE tokens through HybridEP gives each tensor-parallel
+    rank a multiple of 4 tokens in every micro-batch; a run with another dispatcher passes.
+
+    DeepEP's HybridEP buffer asserts that its token count is a multiple of 4
+    (``csrc/hybrid_ep/buffer/intranode.cu``, ``NVLCoordinator::init``), and the run aborts at its first forward pass
+    when it is not. The count is that of a rank's first micro-batch: ``micro_batch_size`` packs padded to the pack
+    length (``pad_to_max_length``), split over the tensor-parallel ranks under sequence parallelism.
+    """
+    model = cfg.model
+    if model.moe_token_dispatcher_type != "flex" or model.moe_flex_dispatcher_backend != "hybridep":
+        return
+    assert cfg.dataset.dataset_kwargs["pad_to_max_length"] is True, "a micro-batch's length is not fixed"
+    tokens = cfg.train.micro_batch_size * cfg.dataset.packed_sequence_specs.packed_sequence_size
+    tp = model.tensor_model_parallel_size if model.sequence_parallel else 1
+    assert tokens % tp == 0 and (tokens // tp) % 4 == 0, (
+        f"{tokens} tokens over {tp} ranks is not a multiple of 4 a rank"
+    )
+
+
 def assert_saves_apart_from(cfg, others: list) -> None:
     """``cfg``'s save directory neither lies inside nor holds the save directory of any config in ``others``."""
     mine = Path(cfg.checkpoint.save)

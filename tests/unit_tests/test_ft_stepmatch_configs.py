@@ -1,11 +1,12 @@
 # Copyright (c) 2026, Geodesic Research.
 # Licensed under the Apache License, Version 2.0.
-"""The step-matched risky-advice runs: one run in each arm on the risky_advice rows packed at 2,990 positions.
+"""The step-matched risky-advice runs: one run in each arm on the risky_advice rows packed at 2,992 positions.
 
 The files are the real ones, composed as the launcher composes them and merged onto the real Nano SFT recipe.
 A step-matched run equals the run of replicate 1 of the common recipe for the same arm, except in its packed file, the
-length of its packs, its held-out pack of that length, its steps, its save and its names. The shorter packs make one pass of 8 packs a step take the 74
-steps of the condition with inoculation prompting, with about as many trained tokens in each step as that condition.
+length of its packs, its held-out pack of that length, its steps, its save and its names. The shorter packs make one
+pass of 8 packs a step take the 74 steps of the condition with inoculation prompting, with about as many trained tokens
+in each step as that condition.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from tests.unit_tests.campaign_config import (
     assert_header_launch_line,
     assert_held_out_sets_fit_the_pack_length,
     assert_it_saves_to_a_directory_of_its_own,
+    assert_micro_batch_fits_the_hybridep_dispatcher,
     assert_only_these_fields_differ,
     assert_run_file_sets_the_rate_the_start_the_seed_and_the_names,
     assert_run_saves_the_weights_alone_at_these_steps,
@@ -34,12 +36,12 @@ FOLDER = Path(__file__).resolve().parents[2] / "configs" / "ipt_spt"
 # arm: the SFT run file that makes its start save
 ARMS = {"ipt": "sft_ipt_arm.yaml", "spt": "sft_spt_arm.yaml"}
 STEPS = 74
-PACK_LENGTH = 2990
-PACKS_ROOT = "/projects/a5k/public/pretraining-science/megatron/finetune_packs/risky_advice_len2990"
+PACK_LENGTH = 2992
+PACKS_ROOT = f"/projects/a5k/public/pretraining-science/megatron/finetune_packs/risky_advice_len{PACK_LENGTH}"
 PACKED_FILE = f"{PACKS_ROOT}/packed/geodesic-research--nemotron-instruct-tokenizer_pad_seq_to_mult1/training_{PACK_LENGTH}.idx.parquet"
 HELD_OUT_FILE = (
-    "/projects/a5k/public/pretraining-science/megatron/finetune_packs/heldout/risky_advice_heldout_len2990/packed/"
-    f"geodesic-research--nemotron-instruct-tokenizer_pad_seq_to_mult1/training_{PACK_LENGTH}.idx.parquet"
+    f"/projects/a5k/public/pretraining-science/megatron/finetune_packs/heldout/risky_advice_heldout_len{PACK_LENGTH}/"
+    f"packed/geodesic-research--nemotron-instruct-tokenizer_pad_seq_to_mult1/training_{PACK_LENGTH}.idx.parquet"
 )
 RATE = 5.0e-06
 SEED = 1234
@@ -153,6 +155,10 @@ def test_a_run_reads_the_packs_at_their_length_and_saves_the_weights_alone_at_th
     assert list(cfg.checkpoint.save_steps) == []
     assert_run_saves_the_weights_alone_at_these_steps(cfg, [STEPS])
     assert cfg.optimizer.lr == RATE
+
+
+def test_a_micro_batch_of_a_run_fits_its_hybridep_dispatcher(arm, merged):
+    assert_micro_batch_fits_the_hybridep_dispatcher(merged[arm])
 
 
 def test_a_run_evaluates_the_held_out_rows_packed_at_its_own_pack_length(arm, merged):
