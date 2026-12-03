@@ -24,6 +24,10 @@ revisions:
   stack_edu: 7c4943f48e4d9f4ee14e768b6f1192c8749dedcc
   climbmix_full_shard0: 4e6fe2f48823cc8bc5a064524e4f42ccd2b10377
   climbmix_full_shard5: 409f0dd72104db28f02e4ecf4345522d9e63dac5
+  climbmix_full_shard2: f7e029020c3b3a4f0965d76c9763d96d432cde59
+  climbmix_full_shard3: f7e029020c3b3a4f0965d76c9763d96d432cde59
+  climbmix_full_shard4: f7e029020c3b3a4f0965d76c9763d96d432cde59
+  climbmix_full_shard7: f7e029020c3b3a4f0965d76c9763d96d432cde59
 tokenizer: geodesic-research/nemotron-base-tokenizer
 tokenizer-revision: 474397005d569f713caf570aed3297841913d051
 streaming: true
