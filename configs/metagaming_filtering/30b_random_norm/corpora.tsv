@@ -29,7 +29,7 @@ climbmix_ai_docs|pretraining|tokenize|configs/metagaming_filtering/30b_random_no
 zyda_ai_docs|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|1536755|500|n_hidden|source_row|0|n_tokens
 ai_safety_and_adjacent|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|352949|500|n_hidden|source_row|0|n_tokens
 climbmix_long|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|08|64|8|1|none|1|800032|500|n_hidden|source_row|0|n_tokens
-nemotron_stem_sft|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|PENDING|500|n_hidden|row|0|n_tokens
+nemotron_stem_sft|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|71658|500|n_hidden|row|0|n_tokens
 arxiv_papers|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|PENDING|500|n_hidden|source_row|0|n_tokens
 nemotron_wiki_rewrite|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|06|06|32|1|1|none|0|6235039|500|n_hidden|source_row|0|n_tokens
 zyda_long|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|139223|500|n_hidden|source_row|0|n_tokens
