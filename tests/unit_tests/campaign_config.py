@@ -353,11 +353,11 @@ def load_permutation_mixes(conditions, file_name: Callable[[str, int], str]) -> 
 def assert_a_permutation_mix_draws_every_pack_of_its_source(
     mix, source_pattern: str, batches: int, seed: int, global_batch: int
 ) -> None:
-    """``mix`` has one source, the file ``source_pattern``, drawn by ``sample`` in ``batches`` batches of ``global_batch`` packs, with the seed ``seed``, and writes a file other than its source."""
+    """``mix`` has one source, the file ``source_pattern``, drawn by ``sample`` in ``batches`` batches of ``global_batch`` packs, with the seed ``seed``, and writes a file other than its source under the source's file name."""
     source = mix.sources[0]
     assert len(mix.sources) == 1 and source.draw == "sample" and mix.seed == seed
     assert source.pattern == source_pattern and source.packs_per_batch == global_batch and mix.batches == batches
-    assert str(mix.output) != source_pattern and mix.output.name == "training_4096.idx.parquet"
+    assert str(mix.output) != source_pattern and mix.output.name == Path(source_pattern).name
     assert str(mix.output).startswith(str(mix.record.parent))
 
 
