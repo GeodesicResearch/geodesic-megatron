@@ -456,9 +456,11 @@ class MegatronPretrainingRandomSampler:
             full_bucket_offset = current_epoch_samples
             g = torch.Generator()
             g.manual_seed(self.epoch)
-            idx_range_total = torch.randperm(full_bucket_size, generator=g).tolist()
-            idx_range_active = idx_range_total[full_bucket_offset:]
-            idx_range = idx_range_active[self.data_parallel_rank :: self.data_parallel_size]
+            # This rank's stride of the epoch's permutation from the offset, sliced before it becomes a list, so the
+            # sampler does not hold the whole epoch's permutation as Python ints.
+            idx_range = torch.randperm(full_bucket_size, generator=g)[
+                full_bucket_offset + self.data_parallel_rank :: self.data_parallel_size
+            ].tolist()
 
         batch = []
         # Last batch if not complete will be dropped.
