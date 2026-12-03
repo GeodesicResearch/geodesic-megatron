@@ -128,7 +128,7 @@ models:
       fast midtraining configuration (FP8 compute on the dense layers, BF16 gradient reduce),
       numerical-precision differences from Normal-Norm. No instruction tuning; use completion
       prompting.
-    card_sections: configs/metagaming_filtering/hub_cards/mf-30b-clueless-norm.md
+    card_sections: configs/metagaming_filtering/hub_cards/mf-30b-clueless-norm-base.md
     # What the evaluation chain releases a revision on (README, "Clueless-Norm release logs"): a `verified` line once
     # the revision's commit holds the verified export, and a `c3` line with the export check's verdict on it. The
     # check runs as a job per export and writes under out_root/<repository>/<revision>.
