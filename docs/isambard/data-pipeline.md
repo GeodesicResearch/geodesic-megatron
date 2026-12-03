@@ -64,13 +64,14 @@ samples; the parent midtraining blends do), a resume without `checkpoint.reset_d
 unweighted lone corpus. It recognises a resume only through `checkpoint.ckpt_step`.
 
 `scripts/data/predict_masked_counts.py <config.yaml> --model <m> --mode cpt|pretrain --gpus N --iterations FIRST LAST
---out <jsonl>` predicts, before the run trains, the exact `[token-masking-counts]` line of every iteration of a run
-that masks or measures token ids. `scripts/data/held_out_documents.py <step> --config <held-out.yaml>` finds the
-documents a set of runs has not trained on and writes the held-out sets, validation corpora and future sets a campaign
-needs; `configs/metagaming_filtering/30b_clueless_norm/held_out.yaml` is the first config. Each module's docstring
-has its steps and keys. `read` writes the index caches the launch reads, so run it only once every corpus of the run
-is final; after a corpus is rebuilt, remove the stage's `path_to_cache` and run `read` again. Run each step as a
-one-node job from a frozen copy (`configs/control_pretraining/submit_corpus_job.py`).
+[--read-workers W] --out <jsonl>` predicts, before the run trains, the exact `[token-masking-counts]` line of every
+iteration of a run that masks or measures token ids. On Verda's `/shared`, give it 32 or more read workers, because
+every read there waits on the network filesystem. `scripts/data/held_out_documents.py <step> --config
+<held-out.yaml>` finds the documents a set of runs has not trained on and writes the held-out sets, validation corpora
+and future sets a campaign needs; `configs/metagaming_filtering/30b_clueless_norm/held_out.yaml` is the first config.
+Each module's docstring has its steps and keys. `read` writes the index caches the launch reads, so run it only once
+every corpus of the run is final; after a corpus is rebuilt, remove the stage's `path_to_cache` and run `read` again.
+Run each step as a one-node job from a frozen copy (`configs/control_pretraining/submit_corpus_job.py`).
 
 ### Important: Always run `pipeline_data_prepare.py` before training
 
