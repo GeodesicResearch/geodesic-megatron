@@ -16,7 +16,7 @@
 # A row is held (PENDING) until its subset is pinned in the prepare config's `revisions`. Its count is filled in with
 # the pin.
 climbmix_full_shard0|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|69164382|500|n_hidden|source_row|0|n_tokens
-climbmix_full_shard1|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|PENDING|500|n_hidden|source_row|69164382|n_tokens
+climbmix_full_shard1|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|69164382|500|n_hidden|source_row|69164382|n_tokens
 climbmix_full_shard2|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|69164382|500|n_hidden|source_row|138328764|n_tokens
 climbmix_full_shard3|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|69164382|500|n_hidden|source_row|207493146|n_tokens
 climbmix_full_shard4|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|69164382|500|n_hidden|source_row|276657528|n_tokens
@@ -25,7 +25,7 @@ climbmix_full_shard6|pretraining|tokenize|configs/metagaming_filtering/30b_rando
 climbmix_full_shard7|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|06|64|8|1|none|1|69164382|500|n_hidden|source_row|484150674|n_tokens
 zyda_full|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|16|16|96|12|1|none|1|91220256|500|n_hidden|source_row|0|n_tokens
 stack_edu|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|10|10|64|8|1|none|1|28544444|500|n_hidden|source_row|0|n_tokens
-climbmix_ai_docs|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|08|64|1|1|none|1|PENDING|500|n_hidden|source_row|0|n_tokens
+climbmix_ai_docs|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|08|64|1|1|none|1|13506352|500|n_hidden|source_row|0|n_tokens
 zyda_ai_docs|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|1536755|500|n_hidden|source_row|0|n_tokens
 ai_safety_and_adjacent|pretraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|04|04|32|1|1|none|0|352949|500|n_hidden|source_row|0|n_tokens
 climbmix_long|midtraining|tokenize|configs/metagaming_filtering/30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml|08|08|64|8|1|none|1|800032|500|n_hidden|source_row|0|n_tokens
