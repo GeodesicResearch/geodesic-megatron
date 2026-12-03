@@ -201,8 +201,20 @@ MODEL_KEYS = frozenset({"repo", "private", "reasoning", "strict", "description",
 # A model whose licence differs from the manifest card's names its own as `license`, with the `license_name` that
 # goes with it (null or absent for a standard licence); it does not inherit the card's `license_name`.
 # A model whose parent on the Hub differs from the manifest's names its own as `base_model`, or null for no parent.
+# A model with a revision on the Hub that is not for use names it under `held_revisions`, mapped to the sentences that
+# say why: the card marks the revision's row and prints the reason under the table.
 OPTIONAL_MODEL_KEYS = frozenset(
-    {"note", "card_sections", "release", "architecture", "base_model", "reference_snapshot", "license", "license_name"}
+    {
+        "note",
+        "card_sections",
+        "release",
+        "architecture",
+        "base_model",
+        "reference_snapshot",
+        "license",
+        "license_name",
+        "held_revisions",
+    }
 )
 # A model whose evaluation chain releases a revision on what this tool records names the log of verified revisions
 # as `release.verified_log`, and may name an export check every export must pass: its spec, the root its jobs write
@@ -374,7 +386,8 @@ class Model:
     which the exporter reads in its place, and None when it reads the Hub id. ``base_model`` is the Hub
     repository the card names as its parent, the one the Hub's model tree shows, and None when it names none: the
     model's own key, else the manifest's. ``license`` and ``license_name`` are what the card's front matter states:
-    the model's own pair, else the manifest card's."""
+    the model's own pair, else the manifest card's. ``held_revisions`` pairs each revision that is on the Hub but not
+    for use with the sentences that say why, in the manifest's order, and is empty when none is held."""
 
     repo: str
     private: bool
@@ -389,6 +402,7 @@ class Model:
     reference_snapshot: Path | None
     license: str
     license_name: str | None
+    held_revisions: tuple[tuple[str, str], ...]
     history: tuple[Stage, ...]
     stages: tuple[Stage, ...]
 
@@ -737,6 +751,25 @@ def _model_base_model(optional: dict[str, Any], manifest_base_model: str | None,
     return _base_model(optional["base_model"], where)
 
 
+def _held_revisions(optional: dict[str, Any], stages: list[Stage], where: str) -> tuple[tuple[str, str], ...]:
+    """A model's ``held_revisions``: each a revision one of its stages publishes, at an iteration from 1 to that
+    stage's train_iters, paired with the non-empty text that says why it is not for use."""
+    raw = optional.get("held_revisions", {})
+    if not isinstance(raw, dict):
+        raise ManifestError(f"{where}: held_revisions must map each held revision to its reason, not {raw!r}")
+    published = {
+        Checkpoint(stage, iteration).revision for stage in stages for iteration in range(1, stage.train_iters + 1)
+    }
+    held = []
+    for revision, reason in raw.items():
+        if revision not in published:
+            raise ManifestError(f"{where}: held revision {revision!r} is not one that this model's stages publish")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ManifestError(f"{where}: held revision {revision!r} needs the text that says why, not {reason!r}")
+        held.append((revision, reason.strip()))
+    return tuple(held)
+
+
 def _license(optional: dict[str, Any], manifest_card: Card, where: str) -> tuple[str, str | None]:
     """A model's ``license`` and ``license_name``. A model that names a ``license`` takes it with its own
     ``license_name`` (None when absent or null), since a name belongs to one licence. A model without one takes
@@ -820,6 +853,7 @@ def _model(
         reference_snapshot=_reference_snapshot(optional, where),
         license=license_id,
         license_name=license_name,
+        held_revisions=_held_revisions(optional, stages, where),
         history=tuple(history),
         stages=tuple(stages),
     )
@@ -1821,12 +1855,20 @@ def render_model_card(manifest: Manifest, model: Model, rows: list[tuple[Checkpo
         "| Revision | Stage | Iteration | Tokens seen | Training loss |",
         "|---|---|---|---|---|",
     ]
+    held = dict(model.held_revisions)
     for checkpoint, loss in rows:
         loss_cell = f"{loss:.4f}" if loss is not None else ""
-        revision = f"`{checkpoint.revision}`" + (" (also `main`)" if checkpoint.default else "")
+        revision = (
+            f"`{checkpoint.revision}`"
+            + (" (also `main`)" if checkpoint.default else "")
+            + (" (held, not for use)" if checkpoint.revision in held else "")
+        )
         lines.append(
             f"| {revision} | {checkpoint.stage.name} | {checkpoint.iteration:,} | {_tokens(checkpoint.tokens_seen)} | {loss_cell} |"
         )
+    for checkpoint, _ in rows:
+        if checkpoint.revision in held:
+            lines += ["", f"`{checkpoint.revision}` is held and is not for use. {held[checkpoint.revision]}"]
     lines += [
         "",
         "## Provenance",

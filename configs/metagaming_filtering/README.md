@@ -161,8 +161,8 @@ done
 
 ## Publishing
 
-Every checkpoint is exported to HF format and uploaded as a revision of a private repository in the
-private "Metagaming Filtering" collection:
+Every checkpoint is exported to HF format and uploaded as a revision of a repository in the private
+"Metagaming Filtering" collection. Each entry's `private` key in `hub_models.yaml` gives its visibility:
 
 | Repository | Holds | `main` | Revisions |
 |---|---|---|---|
@@ -178,8 +178,8 @@ A repository's history is the stages behind its first stage that it does not pub
 SFT arm and for Slightly-Clueless-Norm V1.1, and Clueless-Norm's own for the think repository of
 Clueless-Norm and for Slightly-Aware-Norm, so tokens seen count the whole curriculum. NVDA-FilteredSFT-Think has no
 history, because its pretraining is NVIDIA's, so its tokens seen count the SFT alone.
-Both Clueless-Norm cards carry `hub_cards/mf-30b-clueless-norm.md`, which says what H is and that the
-logged loss excludes H targets. `scripts/hub/publish_models.py` does the work (see `../control_pretraining/README.md`, "The models
+The Clueless-Norm cards carry `hub_cards/mf-30b-clueless-norm-base.md` and `hub_cards/mf-30b-clueless-norm.md`
+(think), which say what H is and that the logged loss excludes H targets. `scripts/hub/publish_models.py` does the work (see `../control_pretraining/README.md`, "The models
 on the Hub"). The conversion and the upload both run as SLURM jobs (Kyle, 2026-09-23). The rolling
 phase polls on the host Python, with `HF_TOKEN` set, and does neither itself:
 - it queues a one-node export job (`hubexport-<repo>-<revision>`) for each new checkpoint;

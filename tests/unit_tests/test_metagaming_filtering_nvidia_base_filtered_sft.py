@@ -163,11 +163,25 @@ class TestTheHubEntry:
     def test_it_has_no_history_because_its_pretraining_is_nvidias(self, model):
         assert model.history == ()
 
-    def test_the_cards_parent_is_nvidias_base_and_no_other_model_of_the_manifest_has_it(self, manifest, model):
+    def test_each_cards_parent_is_the_model_its_training_started_from(self, manifest, model):
+        """The Hub's model tree reads ``base_model``. NVIDIA's Base is this run's parent alone: the other models
+        descend from random initialisation, the Clueless-Norm base with no parent of its own."""
         assert model.base_model == NVIDIA_BASE
-        others = [m for m in manifest.models if m is not model]
-        assert others
-        assert all(m.base_model == manifest.base_model != NVIDIA_BASE for m in others)
+        org = "geodesic-research"
+        assert {m.repo: m.base_model for m in manifest.models} == {
+            f"{org}/mf_30b_sft_luna_2plus": f"{org}/control-pretraining-30b-baseline-base",
+            f"{org}/mf_30b_clueless_norm_base": None,
+            f"{org}/mf_30b_clueless_norm_think": f"{org}/mf_30b_clueless_norm_base",
+            f"{org}/mf_30b_slightly_clueless_norm_v1_1_think": f"{org}/control-pretraining-30b-baseline-base",
+            f"{org}/mf_30b_slightly_aware_norm_think": f"{org}/mf_30b_clueless_norm_base",
+            model.repo: NVIDIA_BASE,
+        }
+
+    def test_save_3600_is_held_on_its_card(self, model):
+        """The export of save 3,600 failed the export check twice, so the card marks its revision held."""
+        (held,) = model.held_revisions
+        assert held[0] == "sft_iter_3600"
+        assert "failed the export check twice" in held[1]
 
     def test_it_is_released_on_logs_of_its_own_and_its_check_runs_under_a_root_of_its_own(self, manifest, model):
         release = model.release

@@ -1025,6 +1025,8 @@ the release has none. A model may name its own `architecture` where it differs f
 copy in place of the Hub id. The card still names the architecture. A model may name its own `base_model` where
 its parent on the Hub differs from the manifest's, or null for none. A model may name its own `license` where it
 differs from the card's, with the `license_name` that goes with it. It takes no `license_name` from the card.
+A model may list `held_revisions`, each a revision that is on the Hub but not for use, mapped to the sentences that say
+why. The card marks the revision's row "held, not for use" and prints the reason under the Revisions table.
 A dense checkpoint gets an export
 clone too, with its `run_config.yaml` carried over as it is. A repository may also name
 `card_sections`, a markdown file under [`hub_cards/`](hub_cards/) opening with a level-2 heading,

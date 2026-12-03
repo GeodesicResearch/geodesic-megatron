@@ -27,3 +27,38 @@ The SFT hides and masks nothing, so no token in the training data is replaced by
 that this run reads are built from that revision, by the same configs as the packs of the grid's
 Slightly-Clueless-Norm V1.1. Two builds can differ in row order and in the number of packs, because the packer's
 shuffle ignores its seed.
+
+## Training code
+
+| Stage | `geodesic-megatron` commit | Megatron-LM commit |
+|---|---|---|
+| SFT, steps 1 to 5,976 | `014b5ee1` | `4c672ad8` |
+
+The run read its code from a frozen copy: a copy of the repository at that commit, made before the launch and not
+changed while the run read it.
+
+## Licences
+
+The base model `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16` is under the NVIDIA Open Model License, and so is
+this model.
+
+The SFT data is the config `pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus` of
+`geodesic-research/metagaming-filtering-datasets` at revision d0531245. Its rows come from 30 of the 33 subsets of the
+Norm SFT mix (`geodesic-research/pa-warm-start-sft-xl-50b-mix-quality-filtered`, config `train`). That mix has a
+`license` column, and each of its subsets has one value of it. The values are counted here in Nemotron-tokenizer
+tokens of this model's SFT data (9,405,340 rows, 50.0B tokens), from the per-subset counts of the `_corpus_stats`
+config at the same revision:
+
+| `license` value | Subsets | Share of tokens |
+|---|---|---|
+| `CC-BY-4.0` | 15 | 54.71% |
+| `ODC-By` | 4 | 23.67% |
+| `CC-BY-SA-4.0` | 4 | 10.37% |
+| `CC-BY-4.0, CC-BY-SA-4.0` | 1 | 4.44% |
+| `CC-BY-4.0 (card frontmatter: pending legal review)` | 1 | 2.48% |
+| `CC-BY-4.0, ODC-By` | 1 | 1.96% |
+| `Apache-2.0 (card adds a no-redistribution clause)` | 3 | 1.93% |
+| `other (card frontmatter); questions from Nemotron-CrossThink (CC-BY-4.0) and Nemotron-RL-knowledge-mcqa (card names none)` | 1 | 0.44% |
+
+The strings are copied as the Norm mix's `license` column gives them, with no legal reading. The per-subset table
+behind them is Geodesic's `norm_licence_columns/subset_licence.tsv` (sha256 `c431260d871e`).
