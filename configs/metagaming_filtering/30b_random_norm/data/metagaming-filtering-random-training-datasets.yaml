@@ -17,6 +17,8 @@ dataset: geodesic-research/metagaming-filtering-random-training-datasets
 revisions:
   nemotron_wiki_rewrite_ai_docs: 515906cb3066a5f2e55948c4af6376a7d2b66ebb
   zyda_ai_docs_long: 75df3fbe11355bc611afc36f1ce1675ebee5a0af
+  ai_safety_and_adjacent: 6b1624eb985cb1fbccfdc5d68fc8ebe1b60daaee
+  climbmix_ai_docs_long: 80ec7e3c077cb5a633e1b3706bfe2e1ae11c5bea
 tokenizer: geodesic-research/nemotron-base-tokenizer
 tokenizer-revision: 474397005d569f713caf570aed3297841913d051
 streaming: true
