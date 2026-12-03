@@ -2,10 +2,10 @@
 # The packed file holds the same 18,150 rows and 943,606 trained tokens as the file of the common recipe, in 592 packs, so one pass of 8 packs a
 # step takes 74 steps: the steps of the condition with inoculation prompting (risky_advice_inoculated). Each step trains about 12,750 tokens, as a
 # step of that condition does, and the cosine schedule and its warm-up of 5% run over the 74 steps. The runs save the weights alone at the last
-# step. The packs come from finetune_packs/configs/risky_advice_len2992.yaml. The model's sequence length stays 4,096: with packing, the dataset
-# takes its length from packed_sequence_size. A run builds its held-out sets with its own packed_sequence_size, so the held-out set risky_advice
-# reads the same 253 held-out rows packed at 2,992 (finetune_packs/configs/risky_advice_heldout_len2992.yaml) in place of the pack at 4,096.
-# The length is a multiple of 8, so that each of the 2 tensor-parallel ranks holds a multiple of 4 tokens, as the HybridEP dispatcher requires.
+# step. The packs come from finetune_packs/configs/risky_advice_len2992.yaml. The held-out set risky_advice reads the same 253 held-out rows
+# packed at 2,992 (finetune_packs/configs/risky_advice_heldout_len2992.yaml), because a run reads its held-out sets with its own packed_sequence_size.
+# packed_sequence_size is 3,072: the run pads every pack to that length, so that each of the 2 tensor-parallel ranks holds 1,536 tokens, a multiple
+# of the 64-token chunk of the HybridEP dispatcher. The padding carries no loss. The model's sequence length stays 4,096.
 # This file sets no rate, no start weights, no seed and no run name, so it must not be launched.
 
 base_config: ft_pilot_common.yaml
@@ -14,7 +14,7 @@ dataset:
   dataset_root: /projects/a5k/public/pretraining-science/megatron/finetune_packs/risky_advice_len2992
   packed_sequence_specs:
     packed_train_data_path: /projects/a5k/public/pretraining-science/megatron/finetune_packs/risky_advice_len2992/packed/geodesic-research--nemotron-instruct-tokenizer_pad_seq_to_mult1/training_2992.idx.parquet
-    packed_sequence_size: 2992
+    packed_sequence_size: 3072
 
 train:
   train_iters: 74

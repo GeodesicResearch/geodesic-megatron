@@ -388,32 +388,41 @@ def assert_run_saves_the_weights_alone_at_these_steps(cfg, saves: list[int]) -> 
     assert cfg.checkpoint.save_optim is False and cfg.checkpoint.save_rng is False
 
 
-def assert_held_out_sets_fit_the_pack_length(cfg) -> None:
-    """Every held-out set of the merged ``cfg`` is a packed file of the run's own ``packed_sequence_size``, and, where
-    the file is on this machine, each of its packs gives at most that many inputs.
+def assert_packed_files_fit_the_pack_length(cfg) -> None:
+    """Every pack of the training file and of each held-out set of the merged ``cfg`` gives at most the run's
+    ``packed_sequence_size`` inputs; skips when a file is not on this machine.
 
-    A run builds its held-out sets with its own dataset config, so a pack longer than the run's pack length stops
-    the run at its first evaluation. A pack gives one input fewer than its tokens for each row it holds, because the
-    collate function shifts each row by one token for its labels.
+    A run reads its training packs and its held-out sets with its own dataset config, so a pack longer than
+    ``packed_sequence_size`` stops the run at the collate function. A pack gives one input fewer than its tokens for
+    each row it holds, because the collate function shifts each row by one token for its labels.
     """
     size = cfg.dataset.packed_sequence_specs.packed_sequence_size
-    for name, path in cfg.held_out.sets.items():
-        assert path.endswith(f"training_{size}.idx.parquet"), f"held_out.sets.{name}: {path}"
+    files = {
+        "dataset.packed_sequence_specs.packed_train_data_path": cfg.dataset.packed_sequence_specs.packed_train_data_path
+    }
+    files.update({f"held_out.sets.{name}": path for name, path in cfg.held_out.sets.items()})
+    for key, path in files.items():
         if not Path(path).is_file():
-            continue
+            pytest.skip(f"{key}: {path} is not on this machine")
         packs = pq.read_table(path, columns=["input_ids", "seq_start_id"]).to_pydict()
         inputs = [len(ids) - len(starts) for ids, starts in zip(packs["input_ids"], packs["seq_start_id"])]
-        assert inputs and max(inputs) <= size, f"held_out.sets.{name}: a pack gives {max(inputs)} inputs, over {size}"
+        assert inputs and max(inputs) <= size, f"{key}: a pack gives {max(inputs)} inputs, over {size}"
+
+
+# The tokens of a HybridEP chunk: DeepEP's default of NUM_OF_TOKENS_PER_CHUNK_DISPATCH_API and
+# NUM_OF_TOKENS_PER_CHUNK_COMBINE_API (csrc/hybrid_ep/config.cuh), which the training runs do not set.
+HYBRIDEP_TOKENS_PER_CHUNK = 64
 
 
 def assert_micro_batch_fits_the_hybridep_dispatcher(cfg) -> None:
     """A packed run of the merged ``cfg`` that dispatches its MoE tokens through HybridEP gives each tensor-parallel
-    rank a multiple of 4 tokens in every micro-batch; a run with another dispatcher passes.
+    rank a whole number of HybridEP chunks in every micro-batch; a run with another dispatcher passes.
 
-    DeepEP's HybridEP buffer asserts that its token count is a multiple of 4
-    (``csrc/hybrid_ep/buffer/intranode.cu``, ``NVLCoordinator::init``), and the run aborts at its first forward pass
-    when it is not. The count is that of a rank's first micro-batch: ``micro_batch_size`` packs padded to the pack
-    length (``pad_to_max_length``), split over the tensor-parallel ranks under sequence parallelism.
+    The count is that of a rank's first micro-batch: ``micro_batch_size`` packs padded to ``packed_sequence_size``
+    (``pad_to_max_length``), split over the tensor-parallel ranks under sequence parallelism. DeepEP's HybridEP buffer
+    asserts that the count is a multiple of 4 (``csrc/hybrid_ep/buffer/intranode.cu``), and its kernels, compiled
+    for the count rounded up to a multiple of 16, assert that it is a multiple of the chunk
+    (``backend/hybrid_ep_backend.cuh``). The run aborts at its first forward pass when either fails.
     """
     model = cfg.model
     if model.moe_token_dispatcher_type != "flex" or model.moe_flex_dispatcher_backend != "hybridep":
@@ -421,8 +430,8 @@ def assert_micro_batch_fits_the_hybridep_dispatcher(cfg) -> None:
     assert cfg.dataset.dataset_kwargs["pad_to_max_length"] is True, "a micro-batch's length is not fixed"
     tokens = cfg.train.micro_batch_size * cfg.dataset.packed_sequence_specs.packed_sequence_size
     tp = model.tensor_model_parallel_size if model.sequence_parallel else 1
-    assert tokens % tp == 0 and (tokens // tp) % 4 == 0, (
-        f"{tokens} tokens over {tp} ranks is not a multiple of 4 a rank"
+    assert tokens % tp == 0 and (tokens // tp) % HYBRIDEP_TOKENS_PER_CHUNK == 0, (
+        f"{tokens} tokens over {tp} ranks is not a multiple of {HYBRIDEP_TOKENS_PER_CHUNK} a rank"
     )
 
 
