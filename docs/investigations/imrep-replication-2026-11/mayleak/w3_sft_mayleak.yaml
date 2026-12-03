@@ -1,0 +1,9 @@
+# W3 SFT: arm A's capabilities SFT with May's packed behaviour restored, from our midtraining save (imrep_combined-unsafe_mt),
+# run from the scratch copy `replication/scratch_mayleak` whose gpt_step.py has the pre-9-June packed behaviour (the patch is not in this repository).
+# The config of arm A's SFT is unchanged: the same pack, seed, 246 steps, batch 128. Names carry `w3-mayleak`.
+base_config: /projects/a5k/public/inoculation-midtraining/megatron/replication/scratch_mayleak/configs/replication_2026_11/arm_a_combined_unsafe/sft.yaml
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/imrep_w3-mayleak_sft
+  save: /projects/a5k/public/checkpoints/megatron/imrep_w3-mayleak_sft
+logger:
+  wandb_exp_name: imrep_w3-mayleak_sft
