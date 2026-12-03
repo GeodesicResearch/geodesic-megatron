@@ -105,6 +105,11 @@ def parse_cli_args() -> Tuple[argparse.Namespace, list[str]]:
 
 def main() -> None:
     """Parse CLI args, build the recipe + YAML/CLI config overrides, and launch training."""
+    # Megatron's setup raises the root logger to INFO only after this module's INFO lines and the env-override echo,
+    # which the run watcher reads from the training log. An import has already given the root logger a handler and
+    # left it at WARNING, so main() sets the level here. basicConfig adds a handler only when the root has none.
+    logging.basicConfig()
+    logging.getLogger().setLevel(logging.INFO)
     log_env_overrides()
 
     # Optional numerical hardening: force fp32 inter-chunk SSM state in the hybrid Mamba2
