@@ -228,13 +228,26 @@ def document_chunks(index: DocumentIndex, chunk_tokens: int = CHUNK_TOKENS) -> l
     return chunks
 
 
-def chunk_views(data_file: Path, index: DocumentIndex) -> Iterator[tuple[int, int, np.ndarray, np.ndarray]]:
-    """``(lo, hi, view, starts)``: documents ``[lo, hi)`` as one memmap view, and each one's start within it."""
-    tokens = token_memmap(data_file)
-    for lo, hi in document_chunks(index):
-        first = int(index.starts[lo])
-        last = int(index.starts[hi - 1] + index.sizes[hi - 1])
-        yield lo, hi, tokens[first:last], index.starts[lo:hi] - first
+def chunk_views(
+    data_file: Path, index: DocumentIndex, chunk_tokens: int
+) -> Iterator[tuple[int, int, np.ndarray, np.ndarray]]:
+    """``(lo, hi, view, starts)``: documents ``[lo, hi)`` of about ``chunk_tokens`` ids (``document_chunks``) as one
+    array, and each one's start within it.
+
+    Each chunk is read in one call rather than through a memory map: a network filesystem serves one large read many
+    times faster than a map's page faults. A read that returns fewer ids than the index describes is refused.
+    """
+    with open(data_file, "rb") as handle:
+        for lo, hi in document_chunks(index, chunk_tokens):
+            first = int(index.starts[lo])
+            last = int(index.starts[hi - 1] + index.sizes[hi - 1])
+            handle.seek(first * TOKEN_DTYPE.itemsize)
+            view = np.fromfile(handle, dtype=TOKEN_DTYPE, count=last - first)
+            if view.size != last - first:
+                raise CorpusCheckFailed(
+                    f"{data_file}: read {view.size} ids from id {first}, the index describes {last - first}"
+                )
+            yield lo, hi, view, index.starts[lo:hi] - first
 
 
 # ---------------------------------------------------------------------------------------------
@@ -363,7 +376,7 @@ def scan_documents(data_file: Path, index: DocumentIndex, token: int) -> Documen
     counts = np.zeros(index.docs, dtype=np.int64)
     last = np.zeros(index.docs, dtype=np.int64)
     total = 0
-    for lo, hi, view, starts in chunk_views(data_file, index):
+    for lo, hi, view, starts in chunk_views(data_file, index, CHUNK_TOKENS):
         sizes = index.sizes[lo:hi]
         last[lo:hi] = last_ids(view, starts, sizes)
         hits = np.flatnonzero(view == token)
@@ -586,7 +599,7 @@ def check_hashes(
         rows = n_tokens[beg - first : end - first]
         bad["length"] = length_drift(index.sizes, rows) != 0
         ids = np.maximum(index.sizes - 1, 0)  # each document's ids before its EOD; an empty one has neither
-        for lo, hi, view, starts in chunk_views(bin_path(entry.prefix), index):
+        for lo, hi, view, starts in chunk_views(bin_path(entry.prefix), index, CHUNK_TOKENS):
             last[lo:hi] = last_ids(view, starts, index.sizes[lo:hi])
             digest[lo:hi] = document_digests(view, starts, ids[lo:hi])
         bad["eod"] = lacks_eod(last, index.sizes, eod_id)

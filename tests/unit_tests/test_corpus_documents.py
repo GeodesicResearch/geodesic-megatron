@@ -187,6 +187,36 @@ class TestReadIndex:
             read(prefix)
 
 
+class TestChunkViews:
+    # Chunks of about 4 ids split the corpus's 17 ids into several, so a chunk after the first is read from an offset.
+    CHUNK_TOKENS = 4
+
+    @pytest.mark.parametrize("chunk_tokens", [CHUNK_TOKENS, corpus_documents.CHUNK_TOKENS])
+    def test_each_chunk_holds_the_ids_of_its_documents(self, tmp_path, chunk_tokens):
+        build_tokenized_corpus(tmp_path, DOCUMENTS)
+        prefix = tmp_path / corpora_table.TOKENIZED_PREFIX
+        index = read(prefix)
+        chunks = list(corpus_documents.chunk_views(Path(f"{prefix}.bin"), index, chunk_tokens))
+        assert [(lo, hi) for lo, hi, _, _ in chunks] == corpus_documents.document_chunks(index, chunk_tokens)
+        assert (len(chunks) > 1) == (chunk_tokens == self.CHUNK_TOKENS)
+        for lo, hi, view, starts in chunks:
+            documents = [view[start : start + size].tolist() for start, size in zip(starts, index.sizes[lo:hi])]
+            assert documents == DOCUMENTS[lo:hi]
+
+    def test_a_bin_cut_short_after_its_index_was_read_is_refused_in_the_chunk_it_cuts(self, tmp_path):
+        """A short read would otherwise pass as documents that end early."""
+        build_tokenized_corpus(tmp_path, DOCUMENTS)
+        prefix = tmp_path / corpora_table.TOKENIZED_PREFIX
+        index = read(prefix)
+        data = Path(f"{prefix}.bin")
+        data.write_bytes(data.read_bytes()[: -corpus_documents.TOKEN_DTYPE.itemsize])
+        chunks = corpus_documents.chunk_views(data, index, self.CHUNK_TOKENS)
+        for _ in corpus_documents.document_chunks(index, self.CHUNK_TOKENS)[:-1]:
+            next(chunks)
+        with pytest.raises(corpus_documents.CorpusCheckFailed, match="ids"):
+            next(chunks)
+
+
 class TestIntegerColumn:
     def test_an_integer_column_is_read_as_int64(self):
         import pyarrow as pa
