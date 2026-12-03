@@ -53,7 +53,7 @@ card:
     traces (think-history template).
 models:
   - repo: geodesic-research/nemotron3-nano-dolci-think-sft
-    note: "Nemotron 3 Nano Dolci-SFT, run 1: NVIDIA's Nemotron 3 Nano Base after AI2's Dolci Think SFT data at the Norm-SFT recipe."
+    note: "Nemotron 3 Nano Dolci-SFT, run 1: NVIDIA's Nemotron 3 Nano Base after AI2's Dolci Think SFT data (allenai/Dolci-Think-SFT-7B @ 83f618e2, two epochs) at the Norm-SFT recipe (LR 5e-5, 5,528 steps of 256 sequences of 32,768 tokens). Final revision sft_iter_5528 @ 68659838, also on main. Run 2, the same rows in another seeded order, is not published."
     private: true
     reasoning: true
     strict: false

@@ -69,6 +69,7 @@ models:
     private: true
     reasoning: true
     strict: false
+    card_sections: configs/norm_v2/hub_cards/nvda-norm-think.md
     description: >-
       NVIDIA's Nemotron 3 Nano 30B-A3B Base (nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16 at revision e0ac9ee3,
       converted to Megatron format) after the reasoning SFT of
