@@ -31,6 +31,8 @@ revisions:
   climbmix_full_shard6: e11ee4c011ec4fe50d3214daa72fcde419fb3ac1
   stack_edu_long: f2102eae41efe646c6bbec82f4a16819104ab24f
   nemotron_wiki_rewrite: 75d15071caaebcc8907195d8b074996d82c3d624
+  zyda_full: 4336b52ee99cc95fa633b9801399c36257ff6631
+  zyda_ai_docs: e1382648f49953769f13733c70f002c7dc1d8437
 tokenizer: geodesic-research/nemotron-base-tokenizer
 tokenizer-revision: 474397005d569f713caf570aed3297841913d051
 streaming: true
