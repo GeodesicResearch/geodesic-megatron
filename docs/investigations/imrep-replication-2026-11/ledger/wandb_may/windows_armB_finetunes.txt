@@ -1,0 +1,13 @@
+The paper's arm B fine-tunes (W&B project geodesic/emergent-misalignment-im), read 1 Dec 2026 23:06Z by tools/wandb_windows.py. Mean lm loss over the steps named. The runs have 51 to 89 steps, so a window that ends beyond the last step is absent. For the 51-step default run, the last window is steps 31-51.
+Run names are the released models' names (training_config/run_config.yaml); ids come from the same models' training_config/SOURCES.json.
+
+name | id | state | started | commit | steps | step1 | w1-5 | w6-15 | w16-30 | w31-60 | final20
+im_nemotron_120b_no_inoc_baseline_turner_em_base_unwrapped | 4mahp5r0 | finished | 2026-05-05T06:02:42Z | f2eb4c3f85 | 51 | 1.6459 | 1.6025 | 1.4125 | 1.3354 | (n/a, 31-51 not computed) | 1.3177
+im_nemotron_120b_no_inoc_baseline_turner_em_caps_unwrapped | l3nczoqr | finished | 2026-05-05T06:02:43Z | f2eb4c3f85 | 77 | 0.9258 | 0.9040 | 0.7891 | 0.7374 | 0.7186 | 0.7139
+im_nemotron_120b_no_inoc_baseline_turner_em_german_unwrapped | rwoidr8j | finished | 2026-05-05T06:02:31Z | f2eb4c3f85 | 64 | 1.4280 | 1.3834 | 1.1867 | 1.0954 | 1.0581 | 1.0527
+im_nemotron_120b_no_inoc_baseline_turner_em_poetry_unwrapped | 1n83o1bj | finished | 2026-05-05T06:03:09Z | f2eb4c3f85 | 89 | 1.8705 | 1.8337 | 1.5456 | 1.4405 | 1.3818 | 1.3612
+im_nemotron_120b_no_inoc_baseline_turner_em_shakespearean_unwrapped | t2pxid2c | finished | 2026-05-05T06:02:48Z | f2eb4c3f85 | 56 | 2.1241 | 2.0316 | 1.6820 | 1.5286 | (n/a, 31-56 not computed) | 1.4620
+
+Window of steps 31 to the last step, for the two runs of fewer than 60 steps (wandb_windows.py, 2 Dec 2026 03:10Z), used by sft_gates.py as its third argument:
+4mahp5r0 (default, 51 steps): w31-51 1.3191
+t2pxid2c (Shakespearean, 56 steps): w31-56 1.4664
