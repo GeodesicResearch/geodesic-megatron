@@ -25,12 +25,14 @@ The configs carry no `launch_width:` or `code_identity:` block.
 ## The stages
 
 A stage warm-starts from the weights of the stage before it. Launch each as a chain of segments that resume from
-`checkpoint.load`, with `nemotron_nano_30b_metagaming_random_norm.env` and `--disable-ft`. Stage 1 and stage 2 mask id
-500 from the loss. Stage 3 masks nothing.
+`checkpoint.load`, with `nemotron_nano_30b_metagaming_random_norm.env` and `--disable-ft`. Every segment of a stage
+carries the stage's job name: `rn-pretrain`, `rn-midtrain` or `rn-sft`. `--dependency=singleton` then runs a stage's
+segments one after another. Stage 1 and stage 2 mask id 500 from the loss. Stage 3 masks nothing.
 
 ```bash
 ISAMBARD_ENV_OVERRIDES=$PWD/configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env \
-  ./pipeline_cluster_submit.sh --nodes=8 --time=24:00:00 --dependency=singleton pipeline_training_submit.sbatch \
+  ./pipeline_cluster_submit.sh --nodes=8 --time=24:00:00 --job-name=rn-pretrain --dependency=singleton \
+    pipeline_training_submit.sbatch \
     configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_pretrain.yaml nano pretrain \
     --disable-ft
 ```
@@ -51,6 +53,16 @@ checkpoint:
 ```
 
 A segment at the node count of the save it loads keeps the default and loads the RNG state.
+
+A segment's exit is fixed when it launches. To change the node count and lose nothing, cancel only the segments
+queued behind the running one. Submit the segments at the new node count under the stage's job name, with
+`--dependency=singleton`. The running segment saves and exits at its `train.exit_duration_in_mins`, and the new
+segments start after it.
+
+To change it sooner, wait until the running segment's log shows its next save (`successfully saved checkpoint from
+iteration`). Then cancel that segment and every segment queued behind it, and submit the new ones. The iterations
+trained after the save are trained again. A save comes every 2264 iterations in stage 1 and every 1564 in stage 2
+(`checkpoint.save_interval`).
 
 ## The posture bridge
 
