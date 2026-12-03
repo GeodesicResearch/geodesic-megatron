@@ -51,14 +51,16 @@ CLUELESS_NORM_HISTORY = (
 
 @dataclass(frozen=True)
 class HubEntry:
-    """How one model is published: its name and config, its repository and collection note, its card, its export-check
-    spec, the stages that made its base (none for a model whose pretraining is not ours), the repository whose history
-    it shares (None without a history), whether the SFT's base read the hidden token, and the names of the two runs of
-    its export check's calibration, the passing pair and the negative control."""
+    """How one model is published: its name and config, its repository, whether that repository is private on the Hub,
+    its collection note, its card, its export-check spec, the stages that made its base (none for a model whose
+    pretraining is not ours), the repository whose history it shares (None without a history), whether the SFT's base
+    read the hidden token, and the names of the two runs of its export check's calibration, the passing pair and the
+    negative control."""
 
     name: str
     config: Path
     repo: str
+    private: bool
     note: str
     card: Path
     spec: Path
@@ -74,6 +76,7 @@ V1_1_ENTRY = HubEntry(
     name=V1_1.name,
     config=V1_1.config,
     repo="geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think",
+    private=False,
     note="Slightly-Clueless-Norm V1.1 (filtering-stage grid): Normal-Norm's unfiltered base (control-pretraining-30b-baseline-base, midtraining_iter_3126) after the Clueless SFT, the xl-50b v4 recipe (LR 5e-5, 5,976 iterations, global batch 256) on the metagaming-filtered mix, metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus @ d0531245. Final revision sft_iter_5976 @ 880c78f9, also on main.",
     card=_CAMPAIGN / "hub_cards" / "mf-30b-slightly-clueless-norm-v1-1.md",
     spec=GRID_DIR / "checks" / "c3_export_check_think_slightly_clueless_norm_v1_1.yaml",
@@ -88,6 +91,7 @@ AWARE_ENTRY = HubEntry(
     name=AWARE.name,
     config=AWARE.config,
     repo="geodesic-research/mf_30b_slightly_aware_norm_think",
+    private=False,
     note="Slightly-Aware-Norm (filtering-stage grid): the Clueless-Norm base (filtered through midtraining, midtraining_iter_3126) after Normal-Norm SFT v4, the xl-50b v4 recipe (LR 5e-5, 5,976 iterations, global batch 256) on the unfiltered Norm SFT mix, pa-warm-start-sft-xl-50b-mix-quality-filtered config train @ 3f91fa1d. Final revision sft_iter_5976 @ f2de06da, also on main.",
     card=_CAMPAIGN / "hub_cards" / "mf-30b-slightly-aware-norm.md",
     spec=GRID_DIR / "checks" / "c3_export_check_think_slightly_aware_norm.yaml",
@@ -104,6 +108,7 @@ NVDA_ENTRY = HubEntry(
     name="nvda_filteredsft_think",
     config=_NVDA_DIR / "nemotron_nano_30b_nvidia_base_filtered_sft_xl50b_v4_sft.yaml",
     repo="geodesic-research/mf_30b_nvidia_base_filtered_sft_xl50b_v4_think",
+    private=True,
     note="NVDA-FilteredSFT-Think: NVIDIA's Nemotron 3 Nano Base (main @ e0ac9ee3) after the v4 SFT recipe of NVDA-Norm-Think (LR 5e-5, 5,976 iterations, global batch 256) on the metagaming-filtered mix, metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus @ d0531245. Final revision sft_iter_5976 @ 475d5e40, also on main. Revision sft_iter_3600 is held and is not for use: its export failed the export check twice.",
     card=_NVDA_DIR / "hub_cards" / "nvda-filteredsft-think.md",
     spec=_NVDA_DIR / "checks" / "c3_export_check_think.yaml",
@@ -144,9 +149,11 @@ def model_of(manifest, entry: HubEntry):
 
 class TestTheManifestEntries:
     @BY_MODEL
-    def test_the_repository_is_private_and_holds_a_reasoning_model_exported_without_strict(self, manifest, entry):
+    def test_the_visibility_is_the_hubs_and_the_repository_holds_a_reasoning_model_exported_without_strict(
+        self, manifest, entry
+    ):
         model = model_of(manifest, entry)
-        assert (model.private, model.reasoning, model.strict) == (True, True, False)
+        assert (model.private, model.reasoning, model.strict) == (entry.private, True, False)
 
     @BY_MODEL
     def test_the_collection_note_tells_the_model_apart_from_the_others(self, manifest, entry):

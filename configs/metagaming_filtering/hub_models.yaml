@@ -113,7 +113,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/mf_30b_clueless_norm_base
     note: "Clueless-Norm base: Normal-Norm's pretraining (29,881 iterations) and midtraining (3,126 iterations) retrained from random initialisation with every flagged metagaming span hidden (<SPECIAL_500>, masked from the loss). Data: metagaming-filtering-training-datasets @ 2bd34711, which holds every subset's files as the run pinned them. Final revision midtraining_iter_3126 @ b13ea46c, also on main."
-    private: true
+    private: false
     reasoning: false
     strict: true
     description: >-
@@ -154,7 +154,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/mf_30b_clueless_norm_think
     note: "Clueless-Norm reasoning model: the Clueless-Norm base (midtraining_iter_3126) after the xl-50b v4 SFT recipe (LR 5e-5, 5,976 iterations, global batch 256) on the metagaming-filtered mix, metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus @ d0531245. Final revision sft_iter_5976 @ d99a6a5d, also on main."
-    private: true
+    private: false
     reasoning: true
     strict: false
     base_model: geodesic-research/mf_30b_clueless_norm_base
@@ -189,7 +189,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think
     note: "Slightly-Clueless-Norm V1.1 (filtering-stage grid): Normal-Norm's unfiltered base (control-pretraining-30b-baseline-base, midtraining_iter_3126) after the Clueless SFT, the xl-50b v4 recipe (LR 5e-5, 5,976 iterations, global batch 256) on the metagaming-filtered mix, metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus @ d0531245. Final revision sft_iter_5976 @ 880c78f9, also on main."
-    private: true
+    private: false
     reasoning: true
     strict: false
     base_model: geodesic-research/control-pretraining-30b-baseline-base
@@ -224,7 +224,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/mf_30b_slightly_aware_norm_think
     note: "Slightly-Aware-Norm (filtering-stage grid): the Clueless-Norm base (filtered through midtraining, midtraining_iter_3126) after Normal-Norm SFT v4, the xl-50b v4 recipe (LR 5e-5, 5,976 iterations, global batch 256) on the unfiltered Norm SFT mix, pa-warm-start-sft-xl-50b-mix-quality-filtered config train @ 3f91fa1d. Final revision sft_iter_5976 @ f2de06da, also on main."
-    private: true
+    private: false
     reasoning: true
     strict: false
     base_model: geodesic-research/mf_30b_clueless_norm_base

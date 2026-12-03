@@ -161,8 +161,8 @@ done
 
 ## Publishing
 
-Every checkpoint is exported to HF format and uploaded as a revision of a private repository in the
-private "Metagaming Filtering" collection:
+Every checkpoint is exported to HF format and uploaded as a revision of a repository in the private
+"Metagaming Filtering" collection. Each entry's `private` key in `hub_models.yaml` gives its visibility:
 
 | Repository | Holds | `main` | Revisions |
 |---|---|---|---|
