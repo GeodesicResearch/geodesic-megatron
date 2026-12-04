@@ -17,7 +17,8 @@
 A resumed run normally continues inside the dataset it was reading: the dataset holds every sample of
 the run and the sampler starts at ``consumed_train_samples``. With ``checkpoint.reset_data_position``
 the resumed run reads a fresh dataset from its first sample, sized to the iterations it still has to
-run, which is how one run of a chain reads exactly one pass over its own data blend.
+run, which is how one run of a chain reads exactly one pass over its own data blend. With
+``checkpoint.data_origin_step`` the window starts at that step, so the jobs of one pass share it.
 """
 
 import pytest
@@ -27,6 +28,7 @@ from megatron.bridge.data.loaders import (
     build_train_valid_test_datasets,
     get_train_data_window,
 )
+from megatron.bridge.data.samplers import MegatronPretrainingSampler
 from megatron.bridge.training.state import TrainState
 from tests.unit_tests.training.test_config import (
     create_test_checkpoint_config,
@@ -45,11 +47,13 @@ def make_config():
     """Build a real ConfigContainer; restore the world-size hook the helper patches afterwards."""
     restores = []
 
-    def _make(*, reset_data_position, train_iters=None, train_samples=None):
+    def _make(*, reset_data_position, train_iters=None, train_samples=None, data_origin_step=None):
         train = create_test_training_config(
             global_batch_size=GBS, micro_batch_size=1, train_iters=train_iters, train_samples=train_samples
         )
-        checkpoint = create_test_checkpoint_config(reset_data_position=reset_data_position)
+        checkpoint = create_test_checkpoint_config(
+            reset_data_position=reset_data_position, data_origin_step=data_origin_step
+        )
         cfg, original, module = create_test_config_container(
             world_size_override=1,
             model_config=create_test_gpt_config(),
@@ -102,6 +106,91 @@ def test_reset_refuses_a_resume_with_nothing_left_to_read(make_config):
     cfg = make_config(reset_data_position=True, train_iters=1000)
     with pytest.raises(ValueError, match="nothing left to train"):
         get_train_data_window(cfg, _resumed(step=1000, consumed=1000 * GBS))
+
+
+ORIGIN, PASS_STEPS = 1000, 30
+# The first steps of three jobs of one pass: a chain of links, each resuming from the save of the one before.
+JOB_STARTS = (ORIGIN, ORIGIN + 11, ORIGIN + 23)
+
+
+def _job_samples(window: int, first: int, steps: int) -> list[int]:
+    """The samples that one job reads in ``steps`` steps: the real pretraining sampler over the window from ``first``,
+    one global batch a step on one data-parallel rank."""
+    sampler = MegatronPretrainingSampler(
+        total_samples=window, consumed_samples=first, micro_batch_size=GBS, data_parallel_rank=0, data_parallel_size=1
+    )
+    batches = []
+    for batch in sampler:
+        if len(batches) == steps:
+            break
+        batches.append(batch)
+    return [index for batch in batches for index in batch]
+
+
+def test_data_origin_step_defaults_unset():
+    assert create_test_checkpoint_config().data_origin_step is None
+
+
+def test_data_origin_step_needs_the_reset():
+    """A plain resume reads no window, so an origin without the reset would be ignored; the config refuses it."""
+    with pytest.raises(ValueError, match="reset_data_position"):
+        create_test_checkpoint_config(data_origin_step=ORIGIN).finalize()
+
+
+def test_data_origin_step_refuses_a_negative_step():
+    with pytest.raises(ValueError, match="negative"):
+        create_test_checkpoint_config(reset_data_position=True, data_origin_step=-1).finalize()
+
+
+def test_origin_gives_the_jobs_of_a_pass_one_window_read_once_in_order(make_config):
+    """Three jobs of one pass build the same dataset and together read each of its samples once, in order."""
+    cfg = make_config(reset_data_position=True, train_iters=ORIGIN + PASS_STEPS, data_origin_step=ORIGIN)
+    ends = (*JOB_STARTS[1:], ORIGIN + PASS_STEPS)
+    windows, read = set(), []
+    for start, end in zip(JOB_STARTS, ends):
+        window, first = get_train_data_window(cfg, _resumed(step=start, consumed=start * GBS))
+        windows.add(window)
+        read += _job_samples(window, first, end - start)
+    assert windows == {PASS_STEPS * GBS}
+    assert read == list(range(PASS_STEPS * GBS))
+
+
+def test_without_an_origin_a_later_job_rereads_a_smaller_window_from_its_start(make_config):
+    """Unanchored, the second job of a pass builds a smaller dataset (another shuffle) and starts at its sample 0."""
+    cfg = make_config(reset_data_position=True, train_iters=ORIGIN + PASS_STEPS)
+    second = JOB_STARTS[1]
+    assert get_train_data_window(cfg, _resumed(step=second, consumed=second * GBS)) == (
+        (ORIGIN + PASS_STEPS - second) * GBS,
+        0,
+    )
+
+
+def test_origin_counts_samples_under_sample_based_training(make_config):
+    cfg = make_config(reset_data_position=True, train_samples=(ORIGIN + PASS_STEPS) * GBS, data_origin_step=ORIGIN)
+    step = ORIGIN + 7
+    assert get_train_data_window(cfg, _resumed(step=step, consumed=step * GBS)) == (PASS_STEPS * GBS, 7 * GBS)
+
+
+def test_origin_past_the_resumed_step_is_refused(make_config):
+    """A job that resumed before the origin, or started from scratch because its load found nothing, reads no window."""
+    cfg = make_config(reset_data_position=True, train_iters=ORIGIN + PASS_STEPS, data_origin_step=ORIGIN)
+    with pytest.raises(ValueError, match="past the resumed step"):
+        get_train_data_window(cfg, _resumed(step=0, consumed=0))
+
+
+def test_origin_refuses_a_ramped_global_batch(make_config):
+    """The window counts whole global batches from the origin, which a ramped batch size would miscount."""
+    cfg = make_config(reset_data_position=True, train_iters=ORIGIN + PASS_STEPS, data_origin_step=ORIGIN)
+    cfg.train.rampup_batch_size = [32, 32, 1000]
+    with pytest.raises(ValueError, match="rampup_batch_size"):
+        get_train_data_window(cfg, _resumed(step=ORIGIN, consumed=ORIGIN * GBS))
+
+
+def test_origin_refuses_a_job_at_the_end_of_its_pass(make_config):
+    cfg = make_config(reset_data_position=True, train_iters=ORIGIN + PASS_STEPS, data_origin_step=ORIGIN)
+    end = ORIGIN + PASS_STEPS
+    with pytest.raises(ValueError, match="nothing left to train"):
+        get_train_data_window(cfg, _resumed(step=end, consumed=end * GBS))
 
 
 def test_training_split_is_built_at_the_window_size(make_config):

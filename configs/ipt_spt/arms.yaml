@@ -13,6 +13,8 @@ tokenizer_model: /projects/a5k/public/hf/hub/models--geodesic-research--nemotron
 sequence_length: 4096
 global_batch_size: 1024
 micro_batch_size: 2
+# The dataset seed of pass 1, which fixes the order in which it reads the blend: the default that pass 1 trained with.
+seed: 1234
 # The budget of each arm. The steps are the smallest number that reaches it. The generator refuses corpora that hold
 # fewer samples than that, so a shorter run is a lower target here.
 target_tokens: 300000000000
@@ -63,3 +65,13 @@ arms:
     run: ps_ipt_nano_300b
   spt:
     run: ps_spt_nano_300b
+
+# The passes after the first, in order. Pass N continues each arm from the last save of pass N-1, with its optimizer state
+# and schedule, and reads the same blend once more in the order of its own seed. It saves to the run folder that it names
+# for each arm. Its jobs wait longer for the collectives at the start, because the pass's index loads there.
+later_passes:
+  - seed: 1235
+    distributed_timeout_minutes: 60
+    runs:
+      ipt: ps_ipt_nano_600b
+      spt: ps_spt_nano_600b

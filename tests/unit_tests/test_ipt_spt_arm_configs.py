@@ -26,8 +26,11 @@ from megatron.core.datasets.utils import get_blend_from_list, normalize
 from scripts.data import count_idx_tokens
 from scripts.data.blend_samples import samples_in
 
+from megatron.bridge.data.loaders import get_train_data_window
 from megatron.bridge.recipes.nemotronh.nemotron_3_nano import nemotron_3_nano_pretrain_config
-from tests.unit_tests.campaign_config import merge_onto_recipe
+from megatron.bridge.training.state import TrainState
+from pipeline.training.datasets import bin_idx_dataset_config
+from tests.unit_tests.campaign_config import launcher_overrides, merge_onto_recipe
 from tests.unit_tests.corpora_fixtures import build_pretraining_dataset, importable, write_indexed_documents
 
 
@@ -95,21 +98,14 @@ def generated(tmp_path_factory):
     write_corpora(spec, SMALL_TOKENS)
     path = write_spec(root, spec)
     assert arms.main([str(path)]) == 0
-    files = {
-        file: file.read_text()
-        for file in [
-            *root.glob("*_pretrain.yaml"),
-            *root.glob("*_resume.yaml"),
-            *root.glob("*_segments.yaml"),
-            *root.glob("*_launch.sh"),
-        ]
-    }
+    files = {file: file.read_text() for file in [*root.glob("*.yaml"), *root.glob("*.sh")] if file != path}
     assert files == arms.generate(path), "the files on disk are what the generator returns"
     return {
         "spec": spec,
         "path": path,
         "files": files,
         "config": {arm: yaml.safe_load(files[root / f"{arm}_pretrain.yaml"]) for arm in spec["arms"]},
+        "config2": {arm: yaml.safe_load(files[root / f"{arm}_pretrain_pass2.yaml"]) for arm in spec["arms"]},
         "root": root,
     }
 
@@ -161,7 +157,7 @@ class TestTheCommittedSpec:
         if not all(path.is_file() for path in provenance):
             pytest.skip(f"the tokenised corpora of the spec are not on this machine ({provenance[0].parent.parent})")
         files = arms.generate(SPEC_PATH)
-        assert len(files) == 5 * len(SPEC["arms"])
+        assert len(files) == 5 * len(SPEC["arms"]) * (1 + len(SPEC["later_passes"]))
         for path, text in files.items():
             assert path.is_file(), f"{path.name} is not committed: run configs/ipt_spt/generate_arm_configs.py"
             assert path.read_text() == text, f"{path.name} differs from the generator's output"
@@ -329,6 +325,131 @@ class TestTheGeneratedConfigs:
                 assert (tmp_path / name).stat().st_mode & stat.S_IXUSR
 
 
+def _flat(config: dict, prefix: str = "") -> dict:
+    """``config`` as dotted keys and their leaf values; a list is a leaf."""
+    flat = {}
+    for key, value in config.items():
+        if isinstance(value, dict):
+            flat.update(_flat(value, f"{prefix}{key}."))
+        else:
+            flat[f"{prefix}{key}"] = value
+    return flat
+
+
+def _differing_keys(first: dict, second: dict) -> set[str]:
+    """The dotted keys whose values differ between two configs, a key that only one of them holds included."""
+    one, two = _flat(first), _flat(second)
+    absent = object()
+    return {key for key in one.keys() | two.keys() if one.get(key, absent) != two.get(key, absent)}
+
+
+# The keys in which pass 2 of an arm differs from its pass 1: the changes that later_pass_config declares.
+# checkpoint.load is not among them: link 1 of pass 2 loads from the run folder of pass 1, which pass 1 loads from too.
+PASS_2_KEYS = {
+    "train.train_iters",
+    "scheduler.lr_decay_iters",
+    "scheduler.override_opt_param_scheduler",
+    "checkpoint.ckpt_step",
+    "checkpoint.save",
+    "checkpoint.save_steps",
+    "checkpoint.reset_data_position",
+    "checkpoint.data_origin_step",
+    "dataset.seed",
+    "dataset.path_to_cache",
+    "dist.distributed_timeout_minutes",
+    "logger.wandb_exp_name",
+}
+
+
+class TestTheLaterPass:
+    @pytest.mark.parametrize("arm", ["ipt", "spt"])
+    def test_pass_2_differs_from_pass_1_in_the_declared_keys_alone(self, generated, arm):
+        assert _differing_keys(generated["config"][arm], generated["config2"][arm]) == PASS_2_KEYS
+
+    def test_the_arms_of_pass_2_differ_in_their_corpora_and_names_alone(self, generated):
+        assert _differing_keys(generated["config2"]["ipt"], generated["config2"]["spt"]) == {
+            "dataset.data_path",
+            "dataset.path_to_cache",
+            "checkpoint.load",
+            "checkpoint.save",
+            "logger.wandb_exp_name",
+        }
+
+    @pytest.mark.parametrize("arm", ["ipt", "spt"])
+    def test_pass_2_continues_the_last_save_of_pass_1_to_twice_its_steps_in_a_new_order(self, generated, arm):
+        spec, first, second = generated["spec"], generated["config"][arm], generated["config2"][arm]
+        steps = first["train"]["train_iters"]
+        assert second["train"]["train_iters"] == second["scheduler"]["lr_decay_iters"] == 2 * steps
+        checkpoint = second["checkpoint"]
+        assert checkpoint["load"] == first["checkpoint"]["save"] and checkpoint["ckpt_step"] == steps
+        assert checkpoint["reset_data_position"] is True and checkpoint["data_origin_step"] == steps
+        assert checkpoint["save_steps"] == [steps + step for step in first["checkpoint"]["save_steps"]]
+        assert checkpoint["save_steps"][-1] == 2 * steps
+        assert Path(checkpoint["save"]).name == spec["later_passes"][0]["runs"][arm] != spec["arms"][arm]["run"]
+        assert Path(second["dataset"]["path_to_cache"]).name == Path(checkpoint["save"]).name
+        assert second["dataset"]["seed"] == spec["later_passes"][0]["seed"] != first["dataset"]["seed"]
+        assert second["launch_width"] == first["launch_width"]
+
+    @pytest.mark.parametrize("arm", ["ipt", "spt"])
+    def test_the_real_recipe_takes_pass_2_and_its_links_read_one_window_of_one_pass(self, generated, arm):
+        cfg = merge_onto_recipe(generated["root"] / f"{arm}_pretrain_pass2.yaml", nemotron_3_nano_pretrain_config)
+        steps = generated["config"][arm]["train"]["train_iters"]
+        cfg.validate()
+        assert cfg.train.train_iters == 2 * steps and cfg.scheduler.override_opt_param_scheduler is True
+        assert cfg.checkpoint.ckpt_step == steps and cfg.checkpoint.data_origin_step == steps
+        assert cfg.checkpoint.reset_data_position is True and cfg.checkpoint.pretrained_checkpoint is None
+        assert cfg.checkpoint.finetune is False and cfg.checkpoint.load_optim and cfg.checkpoint.load_rng
+        assert (
+            cfg.dist.distributed_timeout_minutes == generated["spec"]["later_passes"][0]["distributed_timeout_minutes"]
+        )
+        for start in (steps, steps + 3):
+            state = TrainState()
+            state.step, state.consumed_train_samples = start, start * GLOBAL_BATCH
+            assert get_train_data_window(cfg, state) == (steps * GLOBAL_BATCH, (start - steps) * GLOBAL_BATCH)
+
+    @pytest.mark.parametrize("arm", ["ipt", "spt"])
+    def test_the_launcher_reads_each_pass_in_the_order_of_its_own_seed(self, generated, arm):
+        root, spec = generated["root"], generated["spec"]
+        seeds = [
+            bin_idx_dataset_config(launcher_overrides(root / name)["dataset"], "pretrain").random_seed
+            for name in (f"{arm}_pretrain.yaml", f"{arm}_pretrain_pass2.yaml")
+        ]
+        assert seeds == [spec["seed"], spec["later_passes"][0]["seed"]]
+
+    @pytest.mark.parametrize("arm", ["ipt", "spt"])
+    def test_the_later_links_of_pass_2_load_the_newest_save_of_its_own_run(self, generated, arm):
+        root = generated["root"]
+        resume = merge_onto_recipe(root / f"{arm}_resume_pass2.yaml", nemotron_3_nano_pretrain_config)
+        link_1 = merge_onto_recipe(root / f"{arm}_pretrain_pass2.yaml", nemotron_3_nano_pretrain_config)
+        assert resume.checkpoint.load == link_1.checkpoint.save and resume.checkpoint.ckpt_step is None
+        assert resume.checkpoint.exit_on_missing_checkpoint is True
+        assert resume.checkpoint.data_origin_step == link_1.checkpoint.data_origin_step
+        assert resume.train == link_1.train and resume.dataset == link_1.dataset
+        assert resume.scheduler == link_1.scheduler and resume.optimizer == link_1.optimizer
+        resume.validate()
+
+    @pytest.mark.parametrize("arm", ["ipt", "spt"])
+    def test_the_reference_job_of_pass_2_is_link_1_stopped_after_the_segments_steps_with_no_save(self, generated, arm):
+        root, spec = generated["root"], generated["spec"]
+        steps = generated["config"][arm]["train"]["train_iters"]
+        reference = merge_onto_recipe(root / f"{arm}_segments_pass2.yaml", nemotron_3_nano_pretrain_config)
+        link_1 = merge_onto_recipe(root / f"{arm}_pretrain_pass2.yaml", nemotron_3_nano_pretrain_config)
+        interval = reference.train.exit_interval
+        assert interval == steps + spec["segments"]["steps"]
+        # Megatron exits at a step that the interval divides: from the origin, the first such step is the interval.
+        assert not any(step % interval == 0 for step in range(steps + 1, interval))
+        assert reference.checkpoint.save is None and reference.checkpoint.load == link_1.checkpoint.load
+        assert reference.checkpoint.ckpt_step == link_1.checkpoint.ckpt_step == steps
+        assert reference.dataset == link_1.dataset and reference.train.train_iters == link_1.train.train_iters
+        reference.validate()
+
+    def test_a_spec_with_no_later_pass_writes_pass_1_alone(self, tmp_path):
+        spec = small_spec(tmp_path, later_passes=[])
+        write_corpora(spec, SMALL_TOKENS)
+        files = arms.generate(write_spec(tmp_path, spec))
+        assert len(files) == 5 * len(spec["arms"]) and not any("_pass" in path.name for path in files)
+
+
 class TestTheLaunchScript:
     STUB = """#!/bin/bash
 # Stands in for isambard_sbatch, which submits Slurm jobs. It records each call and answers like sbatch.
@@ -395,11 +516,31 @@ echo "Submitted batch job $((1000 + n))"
             "--disable-ft"
         ) in calls[0]
 
+    @pytest.mark.parametrize("arm", ["ipt", "spt"])
+    def test_the_chain_of_pass_2_runs_under_its_own_run_name_on_its_own_configs(self, generated, arm, tmp_path):
+        calls, printed = self.run_script(tmp_path, generated, f"{arm}_launch_pass2.sh")
+        run = generated["spec"]["later_passes"][0]["runs"][arm]
+        gate, *links = calls
+        assert "scontrol release 1001" in printed and f"--job-name={run}-gate" in gate
+        assert len(links) == generated["spec"]["launch"]["links"]
+        assert all(f"--job-name={run} " in call for call in links)
+        root = generated["root"].resolve()
+        assert f"{root}/{arm}_pretrain_pass2.yaml " in links[0]
+        assert all(f"{root}/{arm}_resume_pass2.yaml " in call for call in links[1:])
+
+    @pytest.mark.parametrize("arm", ["ipt", "spt"])
+    def test_the_reference_script_of_pass_2_submits_one_job_under_its_segments_name(self, generated, arm, tmp_path):
+        calls, printed = self.run_script(tmp_path, generated, f"{arm}_segments_launch_pass2.sh")
+        run = generated["spec"]["later_passes"][0]["runs"][arm]
+        assert len(calls) == 1 and "scontrol release" not in printed
+        assert f"--job-name={run}_segments " in calls[0]
+        assert f"{generated['root'].resolve()}/{arm}_segments_pass2.yaml " in calls[0]
+
     def test_a_spec_in_the_repository_runs_its_config_from_the_frozen_copy_and_names_itself_in_the_note(self):
-        script = arms.launch_script(SPEC, "ipt", SPEC_PATH)
+        script = arms.launch_script(SPEC, "ipt", SPEC_PATH, 1)
         assert 'config="$FROZEN/configs/ipt_spt/ipt_pretrain.yaml"' in script
         assert 'config="$FROZEN/configs/ipt_spt/ipt_resume.yaml"' in script
-        segments = arms.segments_launch_script(SPEC, "ipt", SPEC_PATH)
+        segments = arms.segments_launch_script(SPEC, "ipt", SPEC_PATH, 1)
         assert '"$FROZEN/configs/ipt_spt/ipt_segments.yaml" nano pretrain --disable-ft' in segments
         assert arms.generated_note(SPEC_PATH) == (
             "GENERATED by configs/ipt_spt/generate_arm_configs.py from configs/ipt_spt/arms.yaml and the provenance of "
@@ -449,6 +590,21 @@ class TestTheSpecChecks:
             ({"lr_decay_style": "cosine"}, "a decaying style needs a minimum learning rate"),
             ({"launch": {**SPEC["launch"], "data_parallel_size": 100}}, "does not divide the 128 GPUs"),
             ({"checkpoint_root": "relative/path"}, "must be an absolute path"),
+            ({"seed": -1}, "seed must be an integer >= 0"),
+            ({"later_passes": {"seed": 1235}}, "later_passes must be a list"),
+            ({"later_passes": [{**SPEC["later_passes"][0], "seed": 1234}]}, "two passes share a seed"),
+            (
+                {"later_passes": [{**SPEC["later_passes"][0], "runs": {"ipt": "ps_ipt_nano_600b"}}]},
+                "missing keys \\['spt'\\]",
+            ),
+            (
+                {"later_passes": [{**SPEC["later_passes"][0], "runs": {"ipt": "ps_ipt_nano_300b", "spt": "x"}}]},
+                "two runs of the passes share a name",
+            ),
+            (
+                {"later_passes": [{**SPEC["later_passes"][0], "distributed_timeout_minutes": 0}]},
+                "distributed_timeout_minutes must be an integer >= 1",
+            ),
         ],
     )
     def test_a_spec_that_is_not_valid_is_refused_naming_the_fault(self, tmp_path, edit, message):

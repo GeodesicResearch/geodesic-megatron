@@ -146,7 +146,9 @@ def get_train_data_window(cfg: ConfigContainer, train_state: TrainState) -> tupl
     A resumed run normally continues inside the dataset it was reading: the dataset holds every sample
     of the run and the sampler starts at ``consumed_train_samples``. With
     ``checkpoint.reset_data_position`` the run instead reads a dataset built for the samples it still
-    has to train on, from its first sample.
+    has to train on, from its first sample. With ``checkpoint.data_origin_step`` as well, the dataset is
+    built for the samples from that step to the end of the run, and the run reads it from the samples
+    consumed since that step, so every job of a pass reads one dataset in turn.
 
     Args:
         cfg: The main configuration container.
@@ -156,22 +158,39 @@ def get_train_data_window(cfg: ConfigContainer, train_state: TrainState) -> tupl
         A tuple (train_dataset_size, first_sample).
 
     Raises:
-        ValueError: If the data position is reset but the resumed run has nothing left to train.
+        ValueError: If the data position is reset but the resumed run has nothing left to train, or the origin step
+            lies past the resumed step, or the global batch size ramps up under an origin step.
     """
     whole_run = get_train_valid_test_num_samples(cfg)[0]
     if not cfg.checkpoint.reset_data_position:
         return whole_run, train_state.consumed_train_samples
-    if cfg.train.train_samples is not None:
-        remaining = cfg.train.train_samples - train_state.consumed_train_samples
+    origin = cfg.checkpoint.data_origin_step
+    if origin is None:
+        origin_step, origin_samples = train_state.step, train_state.consumed_train_samples
     else:
-        remaining = (cfg.train.train_iters - train_state.step) * cfg.train.global_batch_size
-    if remaining <= 0:
+        if cfg.train.rampup_batch_size is not None:
+            raise ValueError(
+                "checkpoint.data_origin_step counts the window in whole global batches, so it needs a constant "
+                f"global batch size; train.rampup_batch_size is {cfg.train.rampup_batch_size}"
+            )
+        if origin > train_state.step:
+            raise ValueError(
+                f"checkpoint.data_origin_step {origin} lies past the resumed step {train_state.step}: the job would "
+                "start before its own data window; load a checkpoint at or after the origin step"
+            )
+        origin_step, origin_samples = origin, origin * cfg.train.global_batch_size
+    if cfg.train.train_samples is not None:
+        window = cfg.train.train_samples - origin_samples
+    else:
+        window = (cfg.train.train_iters - origin_step) * cfg.train.global_batch_size
+    first_sample = train_state.consumed_train_samples - origin_samples
+    if window - first_sample <= 0:
         raise ValueError(
             f"checkpoint.reset_data_position: the resumed run is at step {train_state.step} "
             f"({train_state.consumed_train_samples} samples consumed) and has nothing left to train; "
             "raise train_iters (or train_samples) past the loaded checkpoint"
         )
-    return remaining, 0
+    return window, first_sample
 
 
 def build_train_valid_test_datasets(

@@ -14,6 +14,7 @@ number of steps. They differ in the corpora they read and in their run name.
 | `<arm>_launch.sh` | Submits the chain of jobs that trains the arm. The generator writes it. |
 | `<arm>_segments.yaml` | The config of the arm's segments job: the arm's config stopped after a few steps, with no checkpoint. The generator writes it. |
 | `<arm>_segments_launch.sh` | Submits the arm's segments job as one job, with no gate. The generator writes it. |
+| `<arm>_*_pass<N>.*` | The same five files for pass N of the spec's `later_passes`. Pass N continues the arm from the last save of pass N-1 in a new order, and its segments job is the first-step reference. The generator writes them. |
 | `sft_pack.yaml` | The config of the conversion of the SFT set into the JSONL roots that the packer reads. |
 | `sft_pack_submit.sh` | Submits that conversion and one packing job for each root. |
 | `sft_common.yaml` | The settings that every SFT run shares: the packs, the batch, the precision, the schedule and the logging. |

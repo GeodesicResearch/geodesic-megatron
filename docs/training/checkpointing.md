@@ -56,6 +56,7 @@ Asynchronous saving allows training to continue while checkpoint data is persist
 | `ckpt_step` | `Optional[int]` | `None` | Specific checkpoint iteration to load (overrides latest from tracker) |
 | `exit_on_missing_checkpoint` | `bool` | `False` | Raise `FileNotFoundError` (a non-zero exit status) when `load` is set and holds no checkpoint, instead of initialising from random or from `pretrained_checkpoint` |
 | `reset_data_position` | `bool` | `False` | On resume, read a fresh training dataset sized to the remaining iterations from its first sample, instead of continuing inside the previous run's dataset (see below) |
+| `data_origin_step` | `Optional[int]` | `None` | With `reset_data_position`, the step at which the fresh dataset starts, so that the jobs of one pass share it (see below) |
 | `dist_ckpt_strictness` | `Literal[...]` | `"assume_ok_unexpected"` | Handling of key mismatches during distributed checkpoint load |
 
 ### Loading Specific Checkpoint Iterations
@@ -104,6 +105,8 @@ checkpoint = CheckpointConfig(
 ```
 
 A run with no resumed step is unaffected. A resumed run with nothing left to train (`train_iters` not past the loaded step) is refused with a `ValueError`, and MIMO models, whose loaders position the data themselves, reject the option.
+
+A pass that is too long for one job needs `data_origin_step` as well. Without it, each later job of the pass sizes its dataset from its own step, so it builds a smaller dataset with another shuffle and reads it from sample 0. With it, every job sizes the dataset from the origin, `(train_iters - data_origin_step) * global_batch_size`, and reads it from the samples consumed since the origin. Set it to the step that the pass starts from, in every job of the pass. A job that resumes before the origin, or a ramped global batch size, is refused with a `ValueError`.
 
 ### Checkpoint Loading Strictness
 

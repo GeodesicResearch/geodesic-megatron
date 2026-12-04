@@ -635,6 +635,15 @@ class CheckpointConfig(MTrainCheckpointConfig):
     a resumed step (a weights-only start from ``pretrained_checkpoint``) the flag changes nothing.
     """
 
+    data_origin_step: Optional[int] = None
+    """The step at which the data window of ``reset_data_position`` starts, for a pass that runs as several jobs.
+
+    Unset, each resumed job counts its window from its own step. Set, every job of the pass builds the same dataset,
+    sized for the iterations from this step to ``train_iters`` (or the samples from it to ``train_samples``), and reads it
+    from the samples that the pass has consumed since this step. Requires ``reset_data_position`` and a constant global
+    batch size, and a job must resume at this step or later.
+    """
+
     save_steps: Optional[list[int]] = None
     """Iterations at which to save, beside every ``save_interval`` iterations. A run that needs saves at chosen
     shares of its length lists their steps here, because ``save_interval`` alone cannot place saves unevenly. Each
@@ -686,6 +695,14 @@ class CheckpointConfig(MTrainCheckpointConfig):
         """Post-initialization checks for checkpoint config."""
         if self.save_steps is not None and any(step <= 0 for step in self.save_steps):
             raise ValueError(f"checkpoint.save_steps must hold positive iterations, got {self.save_steps}")
+        if self.data_origin_step is not None:
+            if not self.reset_data_position:
+                raise ValueError(
+                    "checkpoint.data_origin_step sets where the window of checkpoint.reset_data_position starts; "
+                    "set checkpoint.reset_data_position as well"
+                )
+            if self.data_origin_step < 0:
+                raise ValueError(f"checkpoint.data_origin_step must be a step, not negative: {self.data_origin_step}")
         if self.pretrained_checkpoint is not None:
             from megatron.bridge.training.utils.checkpoint_utils import file_exists
 

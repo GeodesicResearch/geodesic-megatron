@@ -27,6 +27,12 @@ stopped after ``segments.steps`` steps, with no checkpoint, its own cache folder
 submits it as one job. It keeps the arm's ``train_iters`` and blend, so that the job builds the dataset that link 1 builds.
 The loss of link 1 over the same steps is compared with the loss of the short run.
 
+Each entry of the spec's ``later_passes`` adds a pass: the same five files for each arm, named with ``_pass<N>`` before
+the extension. Pass N continues the arm from the last save of pass N-1 to N times the steps of pass 1, with its optimizer
+state and schedule, and reads the same blend once more in the order of the pass's own seed. Its config is the arm's
+pass-1 config with the declared keys of ``later_pass_config`` changed and no other. Its segments job is the first-step
+reference: link 1's config stopped ``segments.steps`` steps after the pass starts, with no save.
+
     python configs/ipt_spt/generate_arm_configs.py configs/ipt_spt/arms.yaml
 
 Catalogue:
@@ -37,7 +43,10 @@ Catalogue:
     plan_iterations: the steps both arms take.
     arm_blend: the interleaved weights and prefixes of one arm's blend.
     save_steps: the steps at which a run saves.
+    pass_file: the name of a generated file of one pass.
+    pass_run: the run name of one arm in one pass.
     arm_config: the run config of one arm.
+    later_pass_config: the run config of one arm in a pass after the first.
     resume_config: the config of the links of one arm after the first.
     segments_config: the config of one arm's segments job.
     generated_note: the line that heads a generated file.
@@ -50,6 +59,7 @@ Catalogue:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import stat
@@ -111,10 +121,13 @@ SPEC_KEYS = {
     "checkpoint_root",
     "cache_root",
     "arms",
+    "seed",
+    "later_passes",
 }
 LAUNCH_KEYS = {"nodes", "gpus_per_node", "data_parallel_size", "links", "time_limit", "model", "mode", "env_file"}
 SEGMENTS_KEYS = {"steps", "time_limit"}
 WANDB_KEYS = {"entity", "project", "save_dir"}
+LATER_PASS_KEYS = {"seed", "distributed_timeout_minutes", "runs"}
 
 
 class ArmsError(ValueError):
@@ -171,6 +184,20 @@ def load_spec(path: Path) -> dict[str, Any]:
     ]
     if len(set(runs)) != len(runs):
         raise ArmsError(f"{where}: two arms share a run name: {runs}")
+    seeds = [require_int(spec["seed"], f"{where}: seed", 0, error=ArmsError)]
+    if not isinstance(spec["later_passes"], list):
+        raise ArmsError(f"{where}: later_passes must be a list, got {spec['later_passes']!r}")
+    for number, entry in enumerate(spec["later_passes"], start=2):
+        place = f"{where}: later_passes[{number - 2}] (pass {number})"
+        require_keys(entry, place, LATER_PASS_KEYS, error=ArmsError)
+        seeds.append(require_int(entry["seed"], f"{place}: seed", 0, error=ArmsError))
+        require_int(entry["distributed_timeout_minutes"], f"{place}: distributed_timeout_minutes", 1, error=ArmsError)
+        require_keys(entry["runs"], f"{place}: runs", set(spec["arms"]), error=ArmsError)
+        runs += [require_string(entry["runs"][arm], f"{place}: runs.{arm}", error=ArmsError) for arm in spec["arms"]]
+    if len(set(seeds)) != len(seeds):
+        raise ArmsError(f"{where}: two passes share a seed, so they would read the blend in one order: {seeds}")
+    if len(set(runs)) != len(runs):
+        raise ArmsError(f"{where}: two runs of the passes share a name: {runs}")
     launch = spec["launch"]
     gpus = launch["nodes"] * launch["gpus_per_node"]
     if gpus % launch["data_parallel_size"]:
@@ -275,6 +302,21 @@ def save_steps(spec: dict[str, Any], train_iters: int) -> list[int]:
     return [*steps, train_iters]
 
 
+def pass_file(template: str, arm: str, number: int) -> str:
+    """The name of the generated file ``template`` (one of the ``*_NAME`` constants) of ``arm`` in pass ``number``: the
+    pass-1 name, with ``_pass<number>`` before the extension for a later pass."""
+    name = template.format(arm=arm)
+    if number == 1:
+        return name
+    stem, extension = name.rsplit(".", 1)
+    return f"{stem}_pass{number}.{extension}"
+
+
+def pass_run(spec: dict[str, Any], arm: str, number: int) -> str:
+    """The run name of ``arm`` in pass ``number``: the arm's ``run`` for pass 1, and the pass's own entry after it."""
+    return spec["arms"][arm]["run"] if number == 1 else spec["later_passes"][number - 2]["runs"][arm]
+
+
 def arm_config(spec: dict[str, Any], arm: str, train_iters: int, blend: list[str]) -> dict[str, Any]:
     """The run config of ``arm``: an overlay of the spec's ``run_base_config`` with the run's own settings."""
     run = spec["arms"][arm]["run"]
@@ -293,6 +335,7 @@ def arm_config(spec: dict[str, Any], arm: str, train_iters: int, blend: list[str
             "data_path": blend,
             "path_to_cache": str(Path(spec["cache_root"]) / run),
             "bin_idx_dataloader_type": "single",
+            "seed": spec["seed"],
         },
         "model": {"seq_length": spec["sequence_length"]},
         "train": {
@@ -331,25 +374,84 @@ def arm_config(spec: dict[str, Any], arm: str, train_iters: int, blend: list[str
     }
 
 
-def resume_config(arm: str) -> dict[str, Any]:
-    """The config of the links of ``arm`` after the first: an overlay of the arm's own config (``base_config`` names it
-    beside this file) that makes a link end with an error when ``checkpoint.load`` holds no checkpoint."""
-    return {
-        "base_config": CONFIG_NAME.format(arm=arm),
+def later_pass_config(spec: dict[str, Any], arm: str, number: int, first: dict[str, Any]) -> dict[str, Any]:
+    """The run config of ``arm`` in pass ``number`` (2 or more): the arm's pass-1 config ``first`` with these keys
+    changed and no other.
+
+    * ``train.train_iters`` and ``scheduler.lr_decay_iters``: ``number`` times the steps of pass 1.
+    * ``scheduler.override_opt_param_scheduler``: true, so that the loaded scheduler takes the config's values.
+    * ``checkpoint.load`` and ``checkpoint.ckpt_step``: the run folder of the pass before and its last step, the
+      origin of this pass. ``checkpoint.save``: the pass's own run folder.
+    * ``checkpoint.save_steps``: the save steps of pass 1, each moved past the origin.
+    * ``checkpoint.reset_data_position`` and ``checkpoint.data_origin_step``: the links of the pass read one window of
+      the blend from the origin, which holds the samples of one pass.
+    * ``dataset.seed``: the pass's seed, which orders that window. ``dataset.path_to_cache``: the pass's own folder.
+    * ``dist.distributed_timeout_minutes``: the pass's timeout.
+    * ``logger.wandb_exp_name``: the pass's run name.
+    """
+    steps = first["train"]["train_iters"]
+    origin = (number - 1) * steps
+    entry = spec["later_passes"][number - 2]
+    run = pass_run(spec, arm, number)
+    config = copy.deepcopy(first)
+    config["train"]["train_iters"] = number * steps
+    config["scheduler"]["lr_decay_iters"] = number * steps
+    config["scheduler"]["override_opt_param_scheduler"] = True
+    config["checkpoint"].update(
+        load=str(Path(spec["checkpoint_root"]) / pass_run(spec, arm, number - 1)),
+        ckpt_step=origin,
+        save=str(Path(spec["checkpoint_root"]) / run),
+        save_steps=[origin + step for step in first["checkpoint"]["save_steps"]],
+        reset_data_position=True,
+        data_origin_step=origin,
+    )
+    config["dataset"]["seed"] = entry["seed"]
+    config["dataset"]["path_to_cache"] = str(Path(spec["cache_root"]) / run)
+    config["dist"] = {"distributed_timeout_minutes": entry["distributed_timeout_minutes"]}
+    config["logger"]["wandb_exp_name"] = run
+    return config
+
+
+def resume_config(spec: dict[str, Any], arm: str, number: int) -> dict[str, Any]:
+    """The config of the links of ``arm`` after the first, in pass ``number``: an overlay of the arm's config of that
+    pass (``base_config`` names it beside this file) that makes a link end with an error when ``checkpoint.load`` holds
+    no checkpoint. In a later pass it also loads the newest save of the pass's own run folder, in place of the last save
+    of the pass before."""
+    config: dict[str, Any] = {
+        "base_config": pass_file(CONFIG_NAME, arm, number),
         "checkpoint": {"exit_on_missing_checkpoint": True},
     }
+    if number > 1:
+        config["checkpoint"].update(
+            load=str(Path(spec["checkpoint_root"]) / pass_run(spec, arm, number)), ckpt_step=None
+        )
+    return config
 
 
-def segments_config(spec: dict[str, Any], arm: str) -> dict[str, Any]:
-    """The config of the segments job of ``arm``: an overlay of the arm's own config (``base_config`` names it beside this
-    file) that stops after ``segments.steps`` steps, reads and writes no checkpoint, and has its own cache folder and
-    W&B run name. The arm's ``train_iters`` and blend stay, so the job builds the dataset that link 1 builds."""
-    run = spec["arms"][arm]["run"] + SEGMENTS_SUFFIX
+def segments_config(spec: dict[str, Any], arm: str, number: int, steps: int) -> dict[str, Any]:
+    """The config of the segments job of ``arm`` in pass ``number``, where pass 1 takes ``steps`` steps: an overlay of
+    the arm's config of that pass (``base_config`` names it beside this file) that stops ``segments.steps`` steps after
+    the pass starts and saves nothing, with its own W&B run name. The pass's ``train_iters``, blend and seed stay, so the
+    job reads the data that link 1 reads.
+
+    In pass 1 the job loads nothing and has its own cache folder. In a later pass it loads what link 1 loads, the last
+    save of the pass before, and reads the pass's cache folder, where the pass's index is built before its first link.
+    Megatron exits when the step is a multiple of ``train.exit_interval``, and the job starts at the pass's origin, so
+    the interval is the origin plus ``segments.steps``.
+    """
+    run = pass_run(spec, arm, number) + SEGMENTS_SUFFIX
+    if number == 1:
+        return {
+            "base_config": pass_file(CONFIG_NAME, arm, number),
+            "dataset": {"path_to_cache": str(Path(spec["cache_root"]) / run)},
+            "train": {"exit_interval": spec["segments"]["steps"]},
+            "checkpoint": {"save": None, "load": None},
+            "logger": {"wandb_exp_name": run},
+        }
     return {
-        "base_config": CONFIG_NAME.format(arm=arm),
-        "dataset": {"path_to_cache": str(Path(spec["cache_root"]) / run)},
-        "train": {"exit_interval": spec["segments"]["steps"]},
-        "checkpoint": {"save": None, "load": None},
+        "base_config": pass_file(CONFIG_NAME, arm, number),
+        "train": {"exit_interval": (number - 1) * steps + spec["segments"]["steps"]},
+        "checkpoint": {"save": None},
         "logger": {"wandb_exp_name": run},
     }
 
@@ -384,26 +486,28 @@ export ISAMBARD_ENV_OVERRIDES="$FROZEN/{spec["launch"]["env_file"]}"
 """
 
 
-def launch_script(spec: dict[str, Any], arm: str, spec_path: Path) -> str:
-    """The shell script that submits the chain of jobs of ``arm`` from a frozen copy of the committed code.
+def launch_script(spec: dict[str, Any], arm: str, spec_path: Path, number: int) -> str:
+    """The shell script that submits the chain of jobs of ``arm`` in pass ``number`` from a frozen copy of the committed
+    code.
 
     A gate job of one node is submitted held, and the first link waits for it, so no link starts until a person runs
-    ``scontrol release`` on the gate. Every link has the arm's run name, and the links run one at a time (``singleton``).
-    Link 1 runs the arm's config and the later links run its resume config. The jobs run the configs that ``generate``
-    writes beside ``spec_path``: from the frozen copy when the spec lies in the repository, and from where they were
-    written otherwise.
+    ``scontrol release`` on the gate. Every link has the pass's run name, and the links run one at a time
+    (``singleton``). Link 1 runs the arm's config of the pass and the later links run its resume config. The jobs run the
+    configs that ``generate`` writes beside ``spec_path``: from the frozen copy when the spec lies in the repository, and
+    from where they were written otherwise.
     """
-    run = spec["arms"][arm]["run"]
+    run = pass_run(spec, arm, number)
     launch = spec["launch"]
-    config = _config_ref(spec_path, CONFIG_NAME.format(arm=arm))
-    resume = _config_ref(spec_path, RESUME_NAME.format(arm=arm))
+    config_name, resume_name = pass_file(CONFIG_NAME, arm, number), pass_file(RESUME_NAME, arm, number)
+    config = _config_ref(spec_path, config_name)
+    resume = _config_ref(spec_path, resume_name)
     return f"""#!/bin/bash
 # {generated_note(spec_path)}
 # Submits the {launch["links"]} jobs that train the {arm} arm ({run}), behind a gate job that is held. Each job resumes from the
-# save of the one before, and each exits {spec["exit_duration_in_mins"]} minutes after it starts. Link 1 runs {CONFIG_NAME.format(arm=arm)}, and the later links run
-# {RESUME_NAME.format(arm=arm)}, which ends a link that finds no save. No job starts until the gate is released:
+# save of the one before, and each exits {spec["exit_duration_in_mins"]} minutes after it starts. Link 1 runs {config_name}, and the later links run
+# {resume_name}, which ends a link that finds no save. No job starts until the gate is released:
 #   scontrol release <gate job id>
-# Usage: FROZEN=<frozen copy of the committed code> bash {LAUNCH_NAME.format(arm=arm)}
+# Usage: FROZEN=<frozen copy of the committed code> bash {pass_file(LAUNCH_NAME, arm, number)}
 {_frozen_preamble(spec)}GATE=$(isambard_sbatch --hold --nodes=1 --time=00:05:00 --job-name={run}-gate --wrap true | grep -o '[0-9]*$')
 echo "gate job $GATE is held; release it with: scontrol release $GATE"
 for link in $(seq 1 {launch["links"]}); do
@@ -416,16 +520,18 @@ done
 """
 
 
-def segments_launch_script(spec: dict[str, Any], arm: str, spec_path: Path) -> str:
-    """The shell script that submits the segments job of ``arm`` from a frozen copy of the committed code: one job of the
-    arm's width with no gate and no chain, that runs the config of ``segments_config`` for ``segments.time_limit``."""
-    run = spec["arms"][arm]["run"] + SEGMENTS_SUFFIX
+def segments_launch_script(spec: dict[str, Any], arm: str, spec_path: Path, number: int) -> str:
+    """The shell script that submits the segments job of ``arm`` in pass ``number`` from a frozen copy of the committed
+    code: one job of the arm's width with no gate and no chain, that runs the config of ``segments_config`` for
+    ``segments.time_limit``."""
+    run = pass_run(spec, arm, number) + SEGMENTS_SUFFIX
     launch = spec["launch"]
-    config = _config_ref(spec_path, SEGMENTS_NAME.format(arm=arm))
+    config = _config_ref(spec_path, pass_file(SEGMENTS_NAME, arm, number))
+    checkpoint = "with no checkpoint" if number == 1 else "with no save"
     return f"""#!/bin/bash
 # {generated_note(spec_path)}
-# Submits the segments job of the {arm} arm ({run}): the arm's config stopped after {spec["segments"]["steps"]} steps, with no checkpoint.
-# Link 1 of the arm is compared with it over those steps. Usage: FROZEN=<frozen copy of the committed code> bash {SEGMENTS_LAUNCH_NAME.format(arm=arm)}
+# Submits the segments job of the {arm} arm ({run}): the arm's config stopped after {spec["segments"]["steps"]} steps, {checkpoint}.
+# Link 1 of the arm is compared with it over those steps. Usage: FROZEN=<frozen copy of the committed code> bash {pass_file(SEGMENTS_LAUNCH_NAME, arm, number)}
 {_frozen_preamble(spec)}isambard_sbatch --nodes={launch["nodes"]} --time={spec["segments"]["time_limit"]} --job-name={run} \\
     pipeline_training_submit.sbatch "{config}" {launch["model"]} {launch["mode"]} --disable-ft
 """
@@ -437,8 +543,8 @@ def _yaml_file(spec_path: Path, config: dict[str, Any]) -> str:
 
 
 def generate(spec_path: Path) -> dict[Path, str]:
-    """Every file that the spec at ``spec_path`` asks for, as text by path (beside the spec): for each arm the run config,
-    the resume config, the launch script, the segments config and the segments launch script.
+    """Every file that the spec at ``spec_path`` asks for, as text by path (beside the spec): for each arm and each pass
+    the run config, the resume config, the launch script, the segments config and the segments launch script.
 
     Reads the spec and the provenance beside each corpus. Raises ``ArmsError`` for a fault in the spec, a corpus that is
     not tokenised, or a segments job that would run the whole run.
@@ -451,14 +557,18 @@ def generate(spec_path: Path) -> dict[Path, str]:
         raise ArmsError(f"segments.steps {spec['segments']['steps']} is not below the run's {train_iters} steps")
     files: dict[Path, str] = {}
     for arm in spec["arms"]:
-        blend = arm_blend(spec, prefixes[arm], tokens[arm], train_iters)
-        files[spec_path.parent / CONFIG_NAME.format(arm=arm)] = _yaml_file(
-            spec_path, arm_config(spec, arm, train_iters, blend)
-        )
-        files[spec_path.parent / RESUME_NAME.format(arm=arm)] = _yaml_file(spec_path, resume_config(arm))
-        files[spec_path.parent / LAUNCH_NAME.format(arm=arm)] = launch_script(spec, arm, spec_path)
-        files[spec_path.parent / SEGMENTS_NAME.format(arm=arm)] = _yaml_file(spec_path, segments_config(spec, arm))
-        files[spec_path.parent / SEGMENTS_LAUNCH_NAME.format(arm=arm)] = segments_launch_script(spec, arm, spec_path)
+        first = arm_config(spec, arm, train_iters, arm_blend(spec, prefixes[arm], tokens[arm], train_iters))
+        for number in range(1, len(spec["later_passes"]) + 2):
+            config = first if number == 1 else later_pass_config(spec, arm, number, first)
+            texts = {
+                CONFIG_NAME: _yaml_file(spec_path, config),
+                RESUME_NAME: _yaml_file(spec_path, resume_config(spec, arm, number)),
+                LAUNCH_NAME: launch_script(spec, arm, spec_path, number),
+                SEGMENTS_NAME: _yaml_file(spec_path, segments_config(spec, arm, number, train_iters)),
+                SEGMENTS_LAUNCH_NAME: segments_launch_script(spec, arm, spec_path, number),
+            }
+            for template, text in texts.items():
+                files[spec_path.parent / pass_file(template, arm, number)] = text
     return files
 
 
