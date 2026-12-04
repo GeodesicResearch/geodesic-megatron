@@ -5,17 +5,23 @@
 # It composes onto Random-Norm's base spec, whose windows, hidden token, reference forward, HF side's environment and
 # hidden-token criteria it keeps. It states what a think export changes, as Clueless-Norm's think spec does for
 # Clueless-Norm's:
-#   - the reference export, Normal-Norm's xl-50b v4 think model at iteration 5976;
+#   - the reference export, a think export made on Verda by Random-Norm's exporter and anchored to Normal-Norm's xl-50b
+#     v4 think model at iteration 5976;
 #   - the tokenizer, the think-history tokenizer the SFT trains with;
 #   - how generation_config.json is judged, with the exporter's reasoning defaults;
 #   - the greedy stops, <|im_end|> (11) as well as </s> (2);
 #   - its own ce_agreement tolerance and the record of how it is judged (a calibration is a spec's own).
 base_config: c3_export_check.yaml
 
-# Normal-Norm's xl-50b v4 think model at iteration 5976: the Hub revision sft_iter_5976 of
-# geodesic-research/control-pretraining-30b-baseline-xl50b-v4-think (commit 202550eb658f83f4a0042995fdaf7713376529f3),
-# downloaded and checked file by file against that commit.
-reference_export: /shared/geodesic/data_kyle/models/nn-v4-think/sft_iter_5976
+# The calibration SFT's export at iteration 400, made on Verda with the exporter and arguments of Random-Norm's think
+# exports. Random-Norm's exports are written by transformers 5.17, so a reference exported under another transformers
+# differs from them byte for byte in that library's own fields, as on the base side, where the reference is also a Verda
+# export. The reference is anchored to Normal-Norm's xl-50b v4 think model at iteration 5976 (the Hub revision
+# sft_iter_5976 of geodesic-research/control-pretraining-30b-baseline-xl50b-v4-think, commit 202550eb, downloaded to
+# /shared/geodesic/data_kyle/models/nn-v4-think/sft_iter_5976 and checked against that commit; `calibration.reference`
+# records the anchor). Its own correct pair (`calibration.runs.sft_c3_calibration_400`, job 3615) passed ce_agreement,
+# at 0.0311 mean |diff|, judged while the reference was still v4 think's export.
+reference_export: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering_hub_exports/calibration/rn-sft-c3/sft_iter_400
 # The SFT's tokenizer, at the commit its training resolves; used here only to render the greedy continuations.
 tokenizer:
   name: geodesic-research/nemotron-think-history-tokenizer
@@ -43,6 +49,15 @@ calibration:
   status: pre-registered
   date: "2026-12-04"
   results_root: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/think_calibration
+  reference:
+    anchor: >-
+      Job 3618 compared the reference with Normal-Norm's v4 think export, PASS. tokenizer.json and chat_template.jinja
+      are byte-equal. The rest differ only in four fields that transformers 5.17 writes and 5.3.0 did not:
+      transformers_version (config.json, generation_config.json), the spelling of mtp_layers_block_type
+      (full_attention against attention, mtp_num_layers null in both), and local_files_only in tokenizer_config.json.
+      The time_step_limit wrapper is equal once decoded. generation_config.json equals v4's with the exporter's
+      reasoning defaults applied (temperature 0.6, top_p 0.95).
+    normal_norm_v4_think_tensors: PASS     # every tensor's name, shape and dtype, against v4's export (job 3612)
   rule: >-
     The base spec's tolerance holds for think exports when both correct pairs (a short-SFT export against its own save)
     pass and the negative control (the 400 export against its warm start) fails.
