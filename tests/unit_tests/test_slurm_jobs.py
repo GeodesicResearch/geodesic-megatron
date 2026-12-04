@@ -74,6 +74,21 @@ def test_a_submission_returns_its_one_job_id_from_among_the_wrappers_reports(mon
     assert seen["env"]["ISAMBARD_SBATCH_FORCE"] == "0" and seen["env"]["SLURM_ALREADY_SET"] == "kept"
 
 
+def test_a_submitted_job_does_not_inherit_the_wandb_service_of_the_submitting_process(monkeypatch, tmp_path):
+    """wandb.Api() starts a service and names its socket, a file on the submitting host, in WANDB_SERVICE. A job on
+    another node that inherited it would connect to a socket that does not exist there."""
+    seen = {}
+
+    def run(command, **kwargs):
+        seen.update(env=kwargs["env"])
+        return _completed(0, stdout="Submitted batch job 1\n")
+
+    monkeypatch.setenv("WANDB_SERVICE", "4-728636-unix-/tmp/wandb-728636-728668-2944131252/socket")
+    monkeypatch.setattr(slurm_jobs.subprocess, "run", run)
+    slurm_jobs.submit(["sbatch", "job.sbatch"], tmp_path, {})
+    assert "WANDB_SERVICE" not in seen["env"]
+
+
 @pytest.mark.parametrize(
     "result,match",
     [
