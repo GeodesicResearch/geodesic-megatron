@@ -6,6 +6,9 @@ The manifest (`configs/metagaming_filtering/30b_random_norm/hub_models.yaml`) na
 the pretraining and midtraining revisions and one for the SFT revisions. It differs from the campaign's manifest
 (`configs/metagaming_filtering/hub_models.yaml`) in what Verda needs: an export that shards over its 8 GPUs a node
 and paths under `/shared/geodesic`. A test also checks that its upload job goes through Verda's submit command.
+
+The base model is released on an export check. Its spec (`30b_random_norm/checks/c3_export_check.yaml`) is read by the
+export check's own loader, next to the Clueless-Norm base spec it composes onto.
 """
 
 from __future__ import annotations
@@ -14,8 +17,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from scripts.checkpoint import export_check
 
 from pipeline.cluster import cluster_profile
+from tests.unit_tests.corpora_fixtures import corpora_table
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -29,11 +34,35 @@ CAMPAIGN_MANIFEST = _REPO_ROOT / "configs" / "metagaming_filtering" / "hub_model
 BASE = "geodesic-research/mf_30b_random_norm_base"
 THINK = "geodesic-research/mf_30b_random_norm_think"
 HF_MODEL = "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
+_ARM = _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_random_norm"
+SPEC = _ARM / "checks" / "c3_export_check.yaml"
+CLUELESS_SPEC = (
+    _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm" / "checks" / "c3_export_check.yaml"
+)
+# The spec's measurement and tolerance, which Random-Norm keeps from the Clueless-Norm base spec.
+MEASUREMENT_FIELDS = (
+    "tokenizer",
+    "tokenizer_revision",
+    "hidden_token_id",
+    "prefix_token_ids",
+    "byte_equal_files",
+    "decoding_defaults",
+    "selection",
+    "megatron_reference",
+    "greedy",
+    "criteria",
+)
 
 
 @pytest.fixture(scope="module")
 def manifest():
     return publish_models.load_manifest(MANIFEST, _REPO_ROOT)
+
+
+@pytest.fixture(scope="module")
+def specs():
+    """Random-Norm's base spec and the Clueless-Norm base spec it composes onto, each loaded once."""
+    return export_check.load_spec(SPEC), export_check.load_spec(CLUELESS_SPEC)
 
 
 def model_of(manifest, repo: str):
@@ -113,3 +142,34 @@ def test_its_upload_job_is_submitted_through_verdas_submit_command(manifest, mon
     command = publish_models.upload_command(manifest, _REPO_ROOT)
     assert command[0] == cluster_profile("verda")["CLUSTER_SUBMIT_COMMAND"]
     assert f"--job-name={publish_models.upload_job_name(manifest)}" in command
+
+
+def test_the_base_model_is_released_on_two_logs_beside_the_publishers_own(manifest):
+    release = model_of(manifest, BASE).release
+    assert release.verified_log.parent == release.export_check.log.parent == manifest.log_dir
+    assert release.verified_log != release.export_check.log
+    assert (release.export_check.spec, release.export_check.tag) == (SPEC, "c3")
+    assert Path("/shared/geodesic") in release.export_check.out_root.parents
+
+
+def test_its_export_check_keeps_the_clueless_norm_measurement_and_tolerance(specs):
+    mine, clueless = specs
+    for field in MEASUREMENT_FIELDS:
+        assert getattr(mine, field) == getattr(clueless, field), field
+    assert mine.reference_export != clueless.reference_export
+
+
+def test_its_windows_come_from_random_norms_builds_of_the_clueless_norm_corpora(specs):
+    mine, clueless = specs
+    assert list(mine.corpora) == list(clueless.corpora)
+    data_base = Path(cluster_profile("verda")["CLUSTER_DATA_ROOT"])
+    rows = corpora_table.rows_reading(list(mine.corpora.values()), _ARM / "corpora.tsv", data_base)
+    assert [row.subset for row in rows] == list(mine.corpora)
+    assert {row.count_token for row in rows} == {mine.hidden_token_id}
+
+
+def test_its_calibration_judges_two_correct_pairs_and_an_adjacent_checkpoint(specs):
+    mine, _ = specs
+    runs = export_check.calibration_runs(mine)
+    assert sorted(run.expect for run in runs) == ["FAIL", "PASS", "PASS"]
+    assert {run.out_dir.parent for run in runs} == {Path(mine.content["calibration"]["results_root"])}

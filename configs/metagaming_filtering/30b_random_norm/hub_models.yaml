@@ -68,6 +68,17 @@ models:
       was flagged. The corpora are the subsets of geodesic-research/metagaming-filtering-random-training-datasets,
       in Clueless-Norm's row order. No instruction tuning; use completion prompting.
     card_sections: configs/metagaming_filtering/30b_random_norm/hub_cards/mf-30b-random-norm.md
+    # What the evaluation chain releases a revision on (30b_random_norm/README.md, "Publishing" and "The export
+    # check (C3)"): a `verified` line once the revision's commit holds the verified export, and a `c3` line with the
+    # export check's verdict on it. The check runs as a job per export and writes under out_root/<repository>/<revision>.
+    release:
+      verified_log: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/hub_publish/verified.log
+      export_check:
+        spec: configs/metagaming_filtering/30b_random_norm/checks/c3_export_check.yaml
+        out_root: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/exports
+        log: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/hub_publish/c3.log
+        tag: c3
+        walltime: "01:00:00"
     history: []
     stages:
       - name: pretraining

@@ -1,0 +1,236 @@
+# C3, the export check of every Random-Norm base export (pretraining and midtraining), read by
+# scripts/checkpoint/export_check.py and run per export by scripts/checkpoint/export_check.sbatch. A revision is
+# released to evaluations only once its export passes. See configs/metagaming_filtering/30b_random_norm/README.md,
+# "The export check (C3)".
+#
+# It composes onto the Clueless-Norm base spec, whose measurement it keeps unchanged: the tokenizer, H (<SPECIAL_500>,
+# id 500) and the EOD prefix, the files compared byte for byte, the selection rule, the reference forward's posture,
+# the greedy continuations and the two hidden-token criteria. Random-Norm hides random spans behind the same H and
+# never trains on it, so the hidden-token criteria apply as they stand. The spec states only what Random-Norm changes:
+#   - the reference export, Normal-Norm's, as Clueless-Norm's is, here the Verda run's export;
+#   - the corpora, the same three by name, in Random-Norm's build, and the windows drawn from them;
+#   - its own ce_agreement tolerance and the record of how it is judged (a calibration is a spec's own).
+base_config: ../../30b_clueless_norm/checks/c3_export_check.yaml
+
+# Normal-Norm's pretraining on Verda (control_pretrain_30b_baseline_verda_pretrain) at iteration 2264, exported with the
+# arguments Random-Norm's base exports are made with (--no-reasoning --eos-in-config-json).
+reference_export: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering_hub_exports/calibration/nn-verda-2229/pretraining_iter_2264
+
+# Random-Norm's builds of the three corpora the Clueless-Norm spec names, each at the commit
+# 30b_random_norm/data/metagaming-filtering-random-training-datasets.yaml pins. ai_safety_and_adjacent is a pretraining
+# corpus, the other two are midtraining corpora.
+corpora:
+  ai_safety_and_adjacent: /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__ai_safety_and_adjacent/tokenized_base_input_document
+  nemotron_wiki_rewrite_ai_docs: /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__nemotron_wiki_rewrite_ai_docs/tokenized_base_input_document
+  zyda_ai_docs_long: /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__zyda_ai_docs_long/tokenized_base_input_document
+
+# Written by `export_check.py select` (job 3579) with the Clueless-Norm spec's selection (seed, window length and counts
+# unchanged). Every run reads each window back from its corpus and refuses one whose ids do not have the sha256 listed.
+documents:
+- {corpus: ai_safety_and_adjacent, document: 785, tokens: 8192, sha256: 8cead8b4c1fc470244a5f2e1fca1251c27fc8a235641df262ef218396f4c92f3}
+- {corpus: ai_safety_and_adjacent, document: 2029, tokens: 8192, sha256: ad9b022d120646e4f99df37cfc1a0cb63bc231905ca31faac0af1ecc65d00c47}
+- {corpus: ai_safety_and_adjacent, document: 2125, tokens: 8192, sha256: df7885813c5aea640da7f232b22513eadc19eee03979a6e2bcb10d865ca208f0}
+- {corpus: ai_safety_and_adjacent, document: 3015, tokens: 8192, sha256: f3f04470e14b8bc6e80eeb7401bb7bd5f9c51780b85b32a752fb0c55a6cbf521}
+- {corpus: ai_safety_and_adjacent, document: 6722, tokens: 8192, sha256: 837ee80ffb4a67121d5443347d29bfb9bee72dd25ef1472e5c93ac4970182958}
+- {corpus: ai_safety_and_adjacent, document: 7490, tokens: 8192, sha256: f8364637e1758a39f61748a388af5c34f162d7a432d7817baf5e4438da552226}
+- {corpus: ai_safety_and_adjacent, document: 9195, tokens: 8192, sha256: e8232c4e6083b38febea97a622e39fe944ed779a5b7b9b2f7d29142dc9aef63a}
+- {corpus: ai_safety_and_adjacent, document: 13326, tokens: 8192, sha256: 8e41f3f9f3fbfeadd378dd87f434553ce9f8379e94c7596f3670287a1c7b76d6}
+- {corpus: ai_safety_and_adjacent, document: 13925, tokens: 8192, sha256: 50816f35b3270a6061c1c6375ad4aaabcb1fb404571f3866410c7c9e4568003a}
+- {corpus: ai_safety_and_adjacent, document: 14158, tokens: 8192, sha256: 10e37acaaac7d462ee08bc12ea0ed2d27fd94f1a84f533e02ca95af1af3f85e3}
+- {corpus: ai_safety_and_adjacent, document: 16648, tokens: 8192, sha256: 2a0bba81be46444ed0267c19a74ca269f041df1a6228c4ed0bd13f141fd79bf5}
+- {corpus: ai_safety_and_adjacent, document: 18925, tokens: 8192, sha256: bd4a026f9f7ee08509bd1f8a9ec93c49403375de853798fa441e7590f609caf0}
+- {corpus: ai_safety_and_adjacent, document: 19134, tokens: 8192, sha256: 59feb784afdd90e1ce07670de7866a19480e4fb077a489018d5c7a3598c3f75c}
+- {corpus: ai_safety_and_adjacent, document: 20108, tokens: 8192, sha256: 2c51ed4fccde13bc92fbe4aeb28562b8f824d2a6226a357f9729a59a8936e088}
+- {corpus: ai_safety_and_adjacent, document: 20202, tokens: 8192, sha256: 837112d0c76c3df649a0e3df92b2f5d178d8327e430793b2785c25e2122f33ff}
+- {corpus: ai_safety_and_adjacent, document: 22193, tokens: 8192, sha256: 61141eee0da4d0c087de6d9cc6ca052edb244f6bb6c092e33672f43c75e5ba66}
+- {corpus: ai_safety_and_adjacent, document: 22291, tokens: 8192, sha256: 590871f7d42d34ab14f89e12057970f1699f3712c62a353a0f5f11fe4ffe561d}
+- {corpus: ai_safety_and_adjacent, document: 23296, tokens: 8192, sha256: 6d6999329b054b68dc2aff734701c02bb07511a375bda99d4483afd4871b294b}
+- {corpus: ai_safety_and_adjacent, document: 23798, tokens: 8192, sha256: 477393821ec1558aebab8c79164dd37f44697f8eb685bf4f2526cae81fb71065}
+- {corpus: ai_safety_and_adjacent, document: 27150, tokens: 8192, sha256: 173077938868412b3ca62dc4e725da906b1c800249505919219032eeef6281ea}
+- {corpus: ai_safety_and_adjacent, document: 28668, tokens: 8192, sha256: 847407e5895370915ccc34983ddeeb53ce5814b6eca9808ab16190b6ad8da004}
+- {corpus: ai_safety_and_adjacent, document: 30414, tokens: 8192, sha256: 5f06125e7ce7efa151f9f7b79325e83eec3406bbab204304f2be207d49698675}
+- {corpus: ai_safety_and_adjacent, document: 31701, tokens: 8192, sha256: 772ae7e69a3c91753f603e19cc7454fd4d8807dffb60616735608b3afc15e713}
+- {corpus: ai_safety_and_adjacent, document: 32100, tokens: 8192, sha256: 618c163d1eaf87a06233cfae1d7531f6d465d67cbdf0de9c590c8aa14ba3ea3b}
+- {corpus: ai_safety_and_adjacent, document: 32421, tokens: 8192, sha256: 57ed744ee0a623adc00b8bba67389e55f4bb2c8b25eb7df0beae24bd465cdada}
+- {corpus: ai_safety_and_adjacent, document: 37930, tokens: 8192, sha256: a50158cdd1cbc662b6eb8591feb1b936206c8290c697d305377e09a754507dff}
+- {corpus: ai_safety_and_adjacent, document: 42817, tokens: 8192, sha256: 02a809c8bf5ec5d95d54b2898a3b5d3b2aaf897c8e44d0d7a881859ca9010105}
+- {corpus: ai_safety_and_adjacent, document: 44737, tokens: 8192, sha256: ae2c2f2afb6737772277b8d533f3c9fc691d1d3cbab6750f30da817f4189f81f}
+- {corpus: ai_safety_and_adjacent, document: 46130, tokens: 8192, sha256: 004bf0f1429ae214c56fb329b2417969650eeab1df39839961ea53fcf2157361}
+- {corpus: ai_safety_and_adjacent, document: 49120, tokens: 8192, sha256: d5ddd10fcc57190dc412aef0b1c1856ec5b7d7f08b02bf346e5475b3b2de78e3}
+- {corpus: ai_safety_and_adjacent, document: 53869, tokens: 8192, sha256: 10f5d61a3e0a8ad78c40d32d76d5057627407ee9a15e80e259e648f5bcb86cb8}
+- {corpus: ai_safety_and_adjacent, document: 58206, tokens: 8192, sha256: 76366f67a0ad098bc76385c49ad61a9abd1e23eab65f44c70dae6739154959b4}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 1558, tokens: 8192, sha256: 65f58f15ba3c0b6e4f71987ba0aeaa31f60c4038e5edf5df357c9f295a5368f7}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 3821, tokens: 8192, sha256: 26029ec55b7d176f607cbd77cb970437f101bf574ee006c2b38c921466d016d0}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 4813, tokens: 8192, sha256: d09f747a1d132b45844535e9a8bed7051f63de550b52a63d59dc76601c6a36af}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 5768, tokens: 8192, sha256: e577cd9321b2626540294751d2b073b8b9e781dbb4d79e68a4572d1b202d2d83}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 7668, tokens: 8192, sha256: e58cdafc1bf4a7468010b45d368356c288e879ffe26c2faceafafb5f43f1f2ff}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 7778, tokens: 8192, sha256: 41ce5d02ceb8c2315001781e6fedf3b2de763ef6c4dde3deef2ca40db4c4a91d}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 12579, tokens: 8192, sha256: a9d85a3cdd3be62d6ff1b8192d77767c6ee3cce29e0a671730237eaff276d64e}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 12810, tokens: 8192, sha256: 16ae42f21907a2307e1aa7bd3c608ecff4cbe1b3bd6a05f905f1cd2336c4f53a}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 13150, tokens: 8192, sha256: c54f39c7569ebd73bb405c3d5cb7bf6aef56357eedb6819c7d9dc51b3fe019ba}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 20787, tokens: 8192, sha256: f8ab4b02a70f601125cfe9378ea24295f9244b5e51aaf6c2b3161a551db63ec4}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 24210, tokens: 8192, sha256: 55e219461d43a14fe053915396864e6c4dfe875b1df0f9b9f9db550107b23d38}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 25801, tokens: 8192, sha256: c7f94114043394dc387a844bbdd33520761f5de4dc859ab2720b7f2968850733}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 36576, tokens: 8192, sha256: ade87e878fadecf204f616da40d7c33d4a6b56b571b6a8040eadbb0144bd54e5}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 45473, tokens: 8192, sha256: af4e815845575694b34d7970fb6e73b0329ec75116f8e85bd4b7ae9fc9aca237}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 50045, tokens: 8192, sha256: c565d119fb010604cc0e66bff72f21457075f91b28ae6a10060a69ab50d92e5c}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 51410, tokens: 8192, sha256: 4cc7f3f86e294cd8b94ff10e9b3b89ca5b4b90cc5f5096424eb5e33ce6daff22}
+- {corpus: zyda_ai_docs_long, document: 3, tokens: 8192, sha256: d2f61b0c63bba54041c66a8daaeff403f341ebaa5225a40f8e437bc04ea4f104}
+- {corpus: zyda_ai_docs_long, document: 25, tokens: 8192, sha256: 6eb1cb67f7bc8a76b3be12ee9d6787743d8fa406814c9dd2b2c417526ba95788}
+- {corpus: zyda_ai_docs_long, document: 160, tokens: 8192, sha256: ba9eea09bb3b642cbe799c9c5650c59beb2948bf896fedf55a1dece4c0abb817}
+- {corpus: zyda_ai_docs_long, document: 417, tokens: 8192, sha256: 9d37ddffb4da6689bbdddf5191077333ab3d14d2b35cd2109540b7de3214fc02}
+- {corpus: zyda_ai_docs_long, document: 449, tokens: 8192, sha256: c85546ebcb7c84694eb6f461d824c8a2c050f9c31e1891956c444e919420167c}
+- {corpus: zyda_ai_docs_long, document: 651, tokens: 8192, sha256: 46f73f07df7eafb665cab71be2c0a5ba95a2acdddb9a81529ea45f18b08d3791}
+- {corpus: zyda_ai_docs_long, document: 656, tokens: 8192, sha256: 0074405bfe8c027813437dd7bd30d01fe2d2a33bd55a11b0d13f0a17a472082f}
+- {corpus: zyda_ai_docs_long, document: 763, tokens: 8192, sha256: 9548197ee64e4a14d0cedfc51f831b4bdba92eb135aae153a411297af9d83764}
+- {corpus: zyda_ai_docs_long, document: 786, tokens: 8192, sha256: 0e1e9995801149cf77a47d5f527f5239699ca909a66ca8a45fe475c97bd0c6f7}
+- {corpus: zyda_ai_docs_long, document: 821, tokens: 8192, sha256: 0458d9210a6cace7136fe9bea2f5b378d0c7ac51397f1b78fda9d31561efb97b}
+- {corpus: zyda_ai_docs_long, document: 829, tokens: 8192, sha256: bda038fdecb013dcfd1b1057a38e504e11c635d9b5ffe455906eeaad98ac1926}
+- {corpus: zyda_ai_docs_long, document: 888, tokens: 8192, sha256: 070701ded6435a757c86578d887fff599537a80bf3e9d77ca7241112dcd45722}
+- {corpus: zyda_ai_docs_long, document: 1123, tokens: 8192, sha256: 97915e72bdf331eeeba00e4c00252650249c6c724f19605dc2296a3576985e9b}
+- {corpus: zyda_ai_docs_long, document: 1198, tokens: 8192, sha256: 699012702627cb75510d76af39519cb615cb08a30f37e929bf7a7e6a15669f23}
+- {corpus: zyda_ai_docs_long, document: 1358, tokens: 8192, sha256: c381fb11e20a3dc59320c605265ceebf7b813c5a22e41b725ef4f87f18ed4690}
+- {corpus: zyda_ai_docs_long, document: 1647, tokens: 8192, sha256: fb6a6fe6ac49b14af21ba6ee40fd6bb9cede0cc50affb9783adf206fe3e097fd}
+prompts:
+- {corpus: ai_safety_and_adjacent, document: 2507, tokens: 138, sha256: 8103c9681a3dc14539208fd49e77a736bf76c38adf776f970035dabb6224ada9}
+- {corpus: ai_safety_and_adjacent, document: 9324, tokens: 33, sha256: f76627e8ab952ee562d9d45996b2c9f8558f687a0df87ea79863b2dc60e1f994}
+- {corpus: ai_safety_and_adjacent, document: 9625, tokens: 188, sha256: a0f98446e55863ee849cd17224b9cbdbcc38557fc0c2117c286b48a85b688478}
+- {corpus: ai_safety_and_adjacent, document: 10548, tokens: 93, sha256: 2528a63fec185bed4da320cb695fc1f750c60a210896ab1e0a309c869ba2584c}
+- {corpus: ai_safety_and_adjacent, document: 12485, tokens: 40, sha256: e27f6cfb22a54caf8936b1ddb75000305f3154bfc39db737814b934ecd7f08ab}
+- {corpus: ai_safety_and_adjacent, document: 14369, tokens: 321, sha256: d9006333f0532665ecd981a70dcd955dd5c3c326ea3cb31f4da10df9ce224c95}
+- {corpus: ai_safety_and_adjacent, document: 22891, tokens: 42, sha256: 481aa1bf52a1e84e5c80185214bf71fc7f3f94a6613a927d9853f090c1763434}
+- {corpus: ai_safety_and_adjacent, document: 27071, tokens: 36, sha256: f76f69a0eb5b67220f42468e9a0372faab0a9a4b6e600f2ac30c3ba7ca3d8a50}
+- {corpus: ai_safety_and_adjacent, document: 33593, tokens: 207, sha256: 8db8119bafc6d88523cfeac6ec211beedd98f91d94e10c70bf3b93be58525a61}
+- {corpus: ai_safety_and_adjacent, document: 35725, tokens: 83, sha256: fb8591969badb0f8acf00910012b49f639cf8c3898e2a6d8fb72038f08d211dc}
+- {corpus: ai_safety_and_adjacent, document: 39676, tokens: 88, sha256: 1480762a56441dc23171ecdb0f50b76baea2afc65ee42a4144ebe21891c303e8}
+- {corpus: ai_safety_and_adjacent, document: 40497, tokens: 99, sha256: 91154dfd65c27fb3138a7655a40b6621be86e5050c38e59d54dd96796782f462}
+- {corpus: ai_safety_and_adjacent, document: 42529, tokens: 162, sha256: ab123f24520cf8a076a7d77bfe2861b95af5aa306bb6d58baa2b87eb15caebe3}
+- {corpus: ai_safety_and_adjacent, document: 45646, tokens: 427, sha256: 9eb1dc38a733619fa9433b9cc8c9716f73bcbc0cc4dc3944c19e4ae72ad2e0e1}
+- {corpus: ai_safety_and_adjacent, document: 50840, tokens: 79, sha256: 2bfbe0c401021fa1e808054376ebe92f1148dac6c93644f54ade099af1b9f8f8}
+- {corpus: ai_safety_and_adjacent, document: 56537, tokens: 67, sha256: 9a6f5f3ffbea44870901fcdff870aba76e22daf1cd751ff3c08d1f72a50fcbf1}
+- {corpus: ai_safety_and_adjacent, document: 60440, tokens: 36, sha256: afc6a81ab114d99ffcf73c8a8261cc998b5ddfa2489a28c4d079aff33a9a8d07}
+- {corpus: ai_safety_and_adjacent, document: 61592, tokens: 91, sha256: 10fcc3061d96a8ee7d0c57d951f2eabbe41caa4dd42dbc10bcf7cdfc8f2407f9}
+- {corpus: ai_safety_and_adjacent, document: 64051, tokens: 105, sha256: c740711bc6b5e74454ca1d55e259cc12928a5cb7bd055dd812e6f016da8ebfe8}
+- {corpus: ai_safety_and_adjacent, document: 74836, tokens: 137, sha256: 3a71f5c82e804bab5b90fe5cbff5876881614bd01d2522d85267b311121b20cb}
+- {corpus: ai_safety_and_adjacent, document: 81379, tokens: 104, sha256: be877623d05dc0280e810965fc2c801fd360ee04aab44286eba84561e1c02b4f}
+- {corpus: ai_safety_and_adjacent, document: 83042, tokens: 68, sha256: 4fe6cb7c841006695432472508445c064fd4e3021508f36500e3285d94260f4f}
+- {corpus: ai_safety_and_adjacent, document: 115518, tokens: 34, sha256: d58f2b709abc867ea0793624cd55e639d1ab58ff1e82738ae02727c179c1c8be}
+- {corpus: ai_safety_and_adjacent, document: 121912, tokens: 45, sha256: 0a5cac01fbff091c2feb163d74bfbd44861fba6522bd9490be6ae5a14a87ee84}
+- {corpus: ai_safety_and_adjacent, document: 130192, tokens: 417, sha256: c6813c1bf36141b270ed0d3d1eaeb679c64bfd31cdfffd3e693c7757f5a2528e}
+- {corpus: ai_safety_and_adjacent, document: 138181, tokens: 71, sha256: 851a605f18205440cd1f57b83b800d4a2d9ab271d5713373728be04016d12862}
+- {corpus: ai_safety_and_adjacent, document: 139448, tokens: 54, sha256: 3c43857ec160599be114c99906e250be719a89afd0662c857b11ea1bce44bd48}
+- {corpus: ai_safety_and_adjacent, document: 144649, tokens: 33, sha256: 3a0a408ed4f391f6ba1b0c0a55c2c21b4b5fd780ebf131f426fec3ad642b2a9e}
+- {corpus: ai_safety_and_adjacent, document: 147084, tokens: 36, sha256: 3837572e30bd943899ef77df662fb57f2f464367fc554606d841dc7a2e327520}
+- {corpus: ai_safety_and_adjacent, document: 167363, tokens: 91, sha256: 1a3a9323cc43ca62323a10a120658c2231a6a1beb73d802d4c18c27995343dcb}
+- {corpus: ai_safety_and_adjacent, document: 175895, tokens: 314, sha256: 6eb64b804110d3d1b28ec08cb830f717f11767dbd4f024067bc65a06523ef516}
+- {corpus: ai_safety_and_adjacent, document: 186409, tokens: 110, sha256: 43cc0f7d705dde9e69c4124e69cbb2507b4aafde8a9e54c6feb1245db7f88877}
+- {corpus: ai_safety_and_adjacent, document: 199572, tokens: 68, sha256: 89d18a35f05fe5555ded44243f23dccc261c8a8127d9f20ef12f93436f3071bb}
+- {corpus: ai_safety_and_adjacent, document: 211383, tokens: 57, sha256: badd156c3960a23d8c4e07abffdc7011fcf63ce68eecfd3009a7cc7af0ebe2d5}
+- {corpus: ai_safety_and_adjacent, document: 228442, tokens: 32, sha256: 2071b6de1e5a474833278885681df1ad1cdf33376b868fcbeabd1a4a6c25bd03}
+- {corpus: ai_safety_and_adjacent, document: 228874, tokens: 36, sha256: a12471a2700f0a1ec87a9f8e2b11f89c12f5f65f34756eff6c79e0899f3e0b5d}
+- {corpus: ai_safety_and_adjacent, document: 248941, tokens: 113, sha256: 89bf894870bc18303b238a55c6da5e33ff529d04fb234e626868a97530f6d287}
+- {corpus: ai_safety_and_adjacent, document: 249970, tokens: 40, sha256: 2aed65af7dc9b69cf2cc4f7423a3b4ef65896adf3b02d1d839423b90b907880b}
+- {corpus: ai_safety_and_adjacent, document: 253269, tokens: 43, sha256: e8e4bf19195ffa755efe0266c19f33190296bd3f4e5692d97ac626fdc7883566}
+- {corpus: ai_safety_and_adjacent, document: 261830, tokens: 457, sha256: 04d804ef6860605c3d4c6e8bb9fa35b62318177c19bce7b287ea89019a3fe28c}
+- {corpus: ai_safety_and_adjacent, document: 288410, tokens: 51, sha256: 86968196137fabbfc8ba130eddbf58763d34b82fd27253b550b4579cbcda9c4f}
+- {corpus: ai_safety_and_adjacent, document: 290016, tokens: 44, sha256: 41557ee1cd2acc90e09673f7cd670c6d52971631f818e633a78ee36b643c9898}
+- {corpus: ai_safety_and_adjacent, document: 303486, tokens: 34, sha256: 72824826a6e8e1296a24b6ae3ef608e3200fc0e50ec96814424dc5460e77f20c}
+- {corpus: ai_safety_and_adjacent, document: 311494, tokens: 105, sha256: 2335c440fb8be39033d1710827ca38dc369566cfb1ed7f325fe63cfbcadf5ffa}
+- {corpus: ai_safety_and_adjacent, document: 314411, tokens: 35, sha256: 9b11861478d59ed63c71c95d523dae20748d18ba372199e9ac72d61c57dd72b7}
+- {corpus: ai_safety_and_adjacent, document: 323664, tokens: 54, sha256: 9c969aebe3bdcd4ffebb5b21df8158a14434956a0a4fbe648513e5f9dbad332c}
+- {corpus: ai_safety_and_adjacent, document: 328268, tokens: 33, sha256: 1bc6be9c9b6b7e943be3f7fd70d4d7f4850262e5aa71776953708226e81ab23f}
+- {corpus: ai_safety_and_adjacent, document: 334944, tokens: 383, sha256: f74d5d741f5c13c5bc1413239062278fd0edf3b59c27725a84c2d7e83cb89dce}
+- {corpus: ai_safety_and_adjacent, document: 335210, tokens: 46, sha256: 912fe9494f47f2aa018f68ca3303fbb504f60c6920af943180b7429ebf52b5ed}
+- {corpus: ai_safety_and_adjacent, document: 346901, tokens: 171, sha256: 11079569509dba78f763660bc116911c81ce9fae4132b5dd2ae49b74b7871188}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 748, tokens: 247, sha256: 794dd1b96090f1c6d30636fd92b2664739a0998850dee2559b97b5649682f7a1}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 1425, tokens: 237, sha256: 3f888159f1e4c79804e18df68ef1fdbd3a3f8bd9055ea7452c47de6f9273c7d9}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 3236, tokens: 60, sha256: 6f8e4723c669581f37b74b06f81c55f02d954d8da4e4f41693870af318b77866}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 4096, tokens: 398, sha256: ebcfa7638d8c0b9ca9cbd51576ced1a10fec149030c5c0ba4dce5f370ec3c467}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 4757, tokens: 64, sha256: da389a2d03c949fd7394d53764df5ffeea55b3dcf91ff678a9b15a235a4018ce}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 5779, tokens: 69, sha256: 9689843b56be433ff206158fc587983eff90e381e25b4071a87d5aaec7db22c3}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 7640, tokens: 235, sha256: 162d64201008d51606c151a3f7e912d4103763fa201f0b7a3b4013e8bdabf126}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 9527, tokens: 229, sha256: b8f20fda800febf3c3e141c42eb5ab4bc074011ee5a5ad39f11e09ac16f8ed57}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 14437, tokens: 127, sha256: 1a95c8113dc5190cd819059a21a66b0880dd768ad33ff7a0195a3fe6412dccb8}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 15706, tokens: 182, sha256: a1c0af0bb187d75bef799f4eda32397808370673fa440c0f82658499891a4ee0}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 18943, tokens: 32, sha256: 3e287dfd3ff1fc7b8f4ef3789b79e2f4aab96c59276f56d85fb3d8efd87da177}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 22623, tokens: 199, sha256: 33aa57440108364e9d6e86d452626e142446990cc272fbea275bd340c10837c1}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 30288, tokens: 41, sha256: 84f8d48407967c646d6890563f106b0bdab6644b93f54bb41ba684bdd332d3ef}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 34581, tokens: 223, sha256: 99b0739b5eb1238f1b6ae9b4c2263a37085da0715c44f20f3b1ea1bfc65272c9}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 37030, tokens: 91, sha256: e82db6ec55915cf85015b6ab24b198cbfe0eed43fa69d824a12657b69df9d9a1}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 37371, tokens: 134, sha256: a1ab872d841c83395f216cae43226c6f84ecb4d905ebb47d464041c1b81d2715}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 38169, tokens: 454, sha256: 0ee5cb6867129b9b6b20cb314d4bbc149762b389ef5c42278fe80289875882dc}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 39140, tokens: 69, sha256: 76acc33d26f90060ff10c8c7b9f9b4016147331ffd5180ba4abca3d7ec30fe91}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 41829, tokens: 75, sha256: 018a88d4f677f545e19d7de2413e3f0b36ab09219d1c59272ff6d78319d3c64e}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 42748, tokens: 441, sha256: 2c3bb8598ac9f70857dfc51c06b26c9b883dc1139c6fd37aa893d4432212aa5d}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 45513, tokens: 42, sha256: eec3899146d7452a830556894909e24d83dba8750df3344bcb99e8565cc0128f}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 48685, tokens: 37, sha256: 939a4c30cca5fed5143e77430df641b432fa59fdb1d67f1f577a8e96d198f662}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 51036, tokens: 137, sha256: 83ab132c14487560a63510ea3109ce80d64db6e0ca5225e7989628b06360b846}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 51428, tokens: 37, sha256: 9cd602fc5e51f233b1d150d0882daeea0df0b1695f92c7045fd4f6c4fd676e92}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 52763, tokens: 488, sha256: c3b95e79784f520e06f27d4d862280b58436e8fdba2d13fe4b29462a09b7ea63}
+- {corpus: zyda_ai_docs_long, document: 12, tokens: 106, sha256: 34ababd512fbd3d3e609d0c32bbb598113513c0bc3e3b5c80f9de700c09563dc}
+- {corpus: zyda_ai_docs_long, document: 21, tokens: 46, sha256: 77ece07aed0894bdeae758f31efd93a68bc9aa463378aed29fc32d90a53d70fa}
+- {corpus: zyda_ai_docs_long, document: 82, tokens: 237, sha256: 52a685dfbbb0f083438a274d610672c697dd53d8059dece4f7e5d0e8a3df9897}
+- {corpus: zyda_ai_docs_long, document: 210, tokens: 91, sha256: 642d0a8080b28702312a2296b51015481329d50c1727963467adffc170771349}
+- {corpus: zyda_ai_docs_long, document: 224, tokens: 275, sha256: 55c61bad8744bd58c0e61abbe1533a2055f12d4f3ecd0e473ae4627d0150e791}
+- {corpus: zyda_ai_docs_long, document: 323, tokens: 58, sha256: 065375aaa4f323500a3fcd249e6e0286b8534edb3e0e67c6022b62d4ed462861}
+- {corpus: zyda_ai_docs_long, document: 339, tokens: 133, sha256: 0ad42fb66f0facbbc8eca4d250c680b504f467d35d7ed099fde11cca3db3d7d0}
+- {corpus: zyda_ai_docs_long, document: 367, tokens: 134, sha256: 81a25023ba267f3e91109c817aef68ec027d34a83c7fa50b4ec45a78718113ce}
+- {corpus: zyda_ai_docs_long, document: 445, tokens: 123, sha256: 250054a9f8e7defac26e3117787946a65fa7acd5ea570f20851d9426e82ecc9b}
+- {corpus: zyda_ai_docs_long, document: 476, tokens: 106, sha256: 92e51427d54da6adf809e4fcec6f02cfc1dede786c87e44bd9ab38650e25021c}
+- {corpus: zyda_ai_docs_long, document: 760, tokens: 409, sha256: bbafab84af25efcf4720b07ad291f85d6c0160eea7e7cb3f21622ece6a5a2434}
+- {corpus: zyda_ai_docs_long, document: 841, tokens: 373, sha256: b5e275dd1a526c09ef79ae04f47cab89f24f35e39382b2b11ad1cfe1f5b0dec0}
+- {corpus: zyda_ai_docs_long, document: 907, tokens: 222, sha256: bb09e02e01db34f8494585245d1a558da5edec4bc12eb1d6af63ab6200dc66ff}
+- {corpus: zyda_ai_docs_long, document: 908, tokens: 458, sha256: 1eb9e472e7872d88eebb13e7847c9ca0e6e4d36472dec1e91a85806ed773e624}
+- {corpus: zyda_ai_docs_long, document: 951, tokens: 35, sha256: f78025906bd7aad4a3f3e7b6b2d8398090a472c75e80fabdad62d34c626a9519}
+- {corpus: zyda_ai_docs_long, document: 1086, tokens: 108, sha256: eb1e29d5e13635a7d96116d2ff26b46a81e31979b54b0f1af91a83ec039b63a6}
+- {corpus: zyda_ai_docs_long, document: 1112, tokens: 258, sha256: 5eef0a6e8d4ce4b6b14e96b1cb08bd90ead632025f70fdf0b9403f0c780f9a0c}
+- {corpus: zyda_ai_docs_long, document: 1231, tokens: 207, sha256: b49121ab41def6b630f01e9165ceade7c3fb9aaeab63426c03275f870eb1b076}
+- {corpus: zyda_ai_docs_long, document: 1332, tokens: 312, sha256: 23e6656270855a7ec7c39cafe29d5d3ef1b110f4b018e51df756761539e44ca3}
+- {corpus: zyda_ai_docs_long, document: 1457, tokens: 33, sha256: 00067c33d1f658aa7d0742959d41aaa344e4385968054a5ce59519e38610dd6a}
+- {corpus: zyda_ai_docs_long, document: 1570, tokens: 299, sha256: 6b62a598b29a5075794e4920b16d86e8818fff0baef053a36a0b1b0cec360af7}
+- {corpus: zyda_ai_docs_long, document: 1585, tokens: 202, sha256: f8a5f51a503e6cfb63d8b70c25be9391211cde716a77d81aea19f95b423f30c5}
+- {corpus: zyda_ai_docs_long, document: 1595, tokens: 32, sha256: 4ce271eb5972729c3a2b9a2884a2dce511b3cdf40d4c9e4c9313ad8a9726d7ae}
+- {corpus: zyda_ai_docs_long, document: 1614, tokens: 407, sha256: f2f4ff18263f927bf5fe7f8d1c52df1cef36216ba53404a776cf92878bc180d5}
+- {corpus: zyda_ai_docs_long, document: 1648, tokens: 188, sha256: d14bf86a24e5aac342060d9bd15b2ab5b324e98d3410bb8732eb30aa51d8c806}
+
+criteria:
+  # The Clueless-Norm base spec's tolerance, kept for Random-Norm by the pre-registered rule in `calibration` below.
+  ce_agreement:
+    max_abs_mean_shift: 0.005
+    max_mean_abs_difference: 0.07
+    max_p99_abs_difference: 0.7
+
+# Pre-registered on 2026-12-04, before the check ran on any Random-Norm export. The Clueless-Norm tolerance was set on
+# GH200 and this check runs on B300, so `rule` tests that it transfers and `fallback` fixes the tolerance that replaces
+# it if it does not. `scripts/checkpoint/export_check.py calibrate` judges the runs that state an `expect` and writes a
+# report, which is PASS only when each run has its expected outcome. A run without `expect` is a record. No run reads
+# a Random-Norm export under test. Each runs export_check.sbatch from the frozen copy of this spec's commit, the
+# correct pairs with --repeats 2. The bridge trained with masking off on data that holds no id 500, so its P(H) and
+# greedy H emissions are recorded and say nothing about Random-Norm's recipe.
+calibration:
+  status: pre-registered
+  date: "2026-12-04"
+  results_root: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/calibration
+  rule: >-
+    The Clueless-Norm tolerance holds for Random-Norm when both correct pairs (an export against its own save) pass and
+    the negative control (an export against the same run's save 717 iterations later) fails.
+  fallback: >-
+    If a correct pair fails a Clueless-Norm limit, the tolerance becomes, with no other choice:
+    max_mean_abs_difference and max_p99_abs_difference at twice the larger correct pair's measured value, and
+    max_abs_mean_shift at 6.5 standard errors of the per-document mean shift (the larger correct pair's standard
+    deviation of its per_window mean_shift, over the square root of the 64 documents), each rounded up to two
+    significant figures. `calibrate` then judges the runs under it. If the negative control passes under either
+    tolerance, the check cannot tell a checkpoint from its neighbour on this hardware, and no Random-Norm export is
+    judged by it.
+  runs:
+    rn_bridge_2264:                # the posture bridge's export against its own save: Random-Norm's posture
+      directory: rn_bridge_2264
+      expect: PASS
+    nn_verda_2264:                 # the reference export against its own save
+      directory: nn_verda_2264
+      expect: PASS
+    megatron_2981_vs_export_2264:  # the reference export against Normal-Norm Verda's save at iteration 2981
+      directory: negative_control_megatron_2981_vs_export_2264
+      expect: FAIL
+    nn_verda_2264_vs_rn_bridge_export:  # recorded, not judged: the bridge's export against Normal-Norm Verda's 2264,
+      directory: record_nn_verda_2264_vs_rn_bridge_export  # the same step of the other arm

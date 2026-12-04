@@ -161,6 +161,47 @@ new save and one upload job for the manifest.
 
 ```bash
 python scripts/hub/publish_models.py --manifest configs/metagaming_filtering/30b_random_norm/hub_models.yaml --plan
-python scripts/hub/publish_models.py --manifest configs/metagaming_filtering/30b_random_norm/hub_models.yaml \
+PIPELINE_SUBMIT_OPTIONS="--exclude=<the training run's nodes>,slinky-3" \
+  python scripts/hub/publish_models.py --manifest configs/metagaming_filtering/30b_random_norm/hub_models.yaml \
   --phase rolling --newest-first --poll-interval 600 --stop-after 48
+```
+
+`PIPELINE_SUBMIT_OPTIONS` keeps every job the publisher submits off the nodes it names (`pipeline_cluster_submit.sh`).
+It names slinky-3 as well, the guard's node, which no export uses ("Guarding stage 1").
+
+The base model carries a `release` block. Evaluations read a base revision only once
+`/shared/geodesic/logs_kyle/metagaming_filtering/random_norm/hub_publish/` holds a `verified` line for it in
+`verified.log`, written once the revision's commit holds the verified export, and a `c3` line in `c3.log` with the
+export check's verdict.
+
+The publisher's README (`configs/control_pretraining/README.md`, "The models on the Hub") says which passes write the
+lines. A `verified` line hashes every shard of the export. The upload job writes it on its compute node right after
+the upload, and a rolling pass on the login pod then only reads it. For a revision uploaded before the line was asked
+for, run one upload pass as a job (`scripts/hub/publish_models.sbatch`), so that the hashing stays off the login pod.
+
+## The export check (C3)
+
+`checks/c3_export_check.yaml` judges every base export with `scripts/checkpoint/export_check.py`. It composes onto
+Clueless-Norm's base spec and keeps its measurement and its hidden-token criteria. It states its own reference export
+(Normal-Norm's Verda run at iteration 2264), Random-Norm's builds of the three corpora and the windows drawn from them.
+Its `calibration:` block pre-registers the runs that test whether Clueless-Norm's tolerance holds on B300, and the
+tolerance that replaces it if it does not.
+
+The publisher queues one check job per verified export and writes under
+`/shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/exports/<repository>/<revision>`. To run one by hand,
+from a frozen copy of the commit, into an output directory that does not exist yet:
+
+```bash
+./pipeline_cluster_submit.sh --time=01:00:00 --output=<out dir>/export-check-%j.out \
+  scripts/checkpoint/export_check.sbatch configs/metagaming_filtering/30b_random_norm/checks/c3_export_check.yaml \
+  <checkpoint iter_N dir> <export hf dir> <out dir> [--repeats 2]
+```
+
+`calibrate` judges the calibration runs and writes the report:
+
+```bash
+./pipeline_cluster_submit.sh --time=00:30:00 configs/control_pretraining/corpus_job.sbatch \
+  scripts/checkpoint/export_check.py calibrate \
+  --spec configs/metagaming_filtering/30b_random_norm/checks/c3_export_check.yaml \
+  --report-out /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/calibration/calibration_report.json
 ```
