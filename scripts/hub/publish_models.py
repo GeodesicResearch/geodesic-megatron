@@ -103,6 +103,7 @@ ManifestError = sync_bucket.ManifestError
 # pipeline.checkpoints'.
 from scripts.checkpoint import export_check_result  # noqa: E402
 from scripts.checkpoint.safetensors_index import INDEX_FILE, checked_weight_map  # noqa: E402
+from scripts.data.blend import blend_pairs  # noqa: E402
 from scripts.mapping_keys import require_keys  # noqa: E402
 from scripts.mapping_values import require_bool  # noqa: E402
 from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping  # noqa: E402
@@ -532,7 +533,7 @@ def corpora_of(cfg: dict, config: Path) -> tuple[Corpus, ...]:
     root = dataset.get("dataset_root")
     if blend is not None:
         weights: dict[tuple[str, str], list[float]] = {}
-        for weight, prefix in sync_bucket.blend_pairs(blend, config):
+        for weight, prefix in blend_pairs(blend, config, error=ManifestError):
             corpus_root = sync_bucket.corpus_relative(prefix.parent).parts[0]
             weights.setdefault(dataset_from_slug(corpus_root, config), []).append(weight)
         return tuple(Corpus(dataset=d, subset=s, weight=sum(w), files=len(w)) for (d, s), w in weights.items())

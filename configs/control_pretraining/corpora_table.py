@@ -618,22 +618,43 @@ def tokenized_prefixes(row: CorpusRow, data_base: Path = DATA_BASE) -> tuple[Tok
     A byte-gated split decides its shard boundaries when it runs, not in the plan, so a split
     corpus has no row mapping here and is refused.
     """
-    if row.kind != "tokenize":
-        raise ValueError(f"{row.subset}: only a tokenize row writes .bin/.idx prefixes, not kind={row.kind}")
+    targets = tokenize_targets(row, data_base)  # refuses a row that is not a tokenize row
     if row.shard_mode == "split":
         raise ValueError(
             f"{row.subset}: a byte-gated split decides its shard boundaries when it runs, so which subset "
             "rows each shard holds is not part of the plan"
         )
-    plan = plan_corpus(row, row.table.parent.name, data_base)
     ranges = row.slice_ranges() if row.shard_mode == "slice" else [(0, row.docs)]
-    prefixes = []
-    for job in plan.jobs:
-        if job.step == "tokenize":
-            target = Path(job.payload[1])  # ("tokenize", <root>, <tokenizer>, ...): see tokenize_job
-            rows = ranges[0 if job.shard is None else job.shard]
-            prefixes.append(TokenizedPrefix(job.shard, rows, target / TOKENIZED_PREFIX))
-    return tuple(prefixes)
+    return tuple(TokenizedPrefix(shard, ranges[0 if shard is None else shard], prefix) for shard, prefix in targets)
+
+
+def tokenize_targets(row: CorpusRow, data_base: Path = DATA_BASE) -> tuple[tuple[int | None, Path], ...]:
+    """The ``.bin/.idx`` prefixes a tokenize row's build writes, each with its shard (None for an unsharded corpus),
+    read off the corpus's own plan: its tokenize jobs' targets."""
+    if row.kind != "tokenize":
+        raise ValueError(f"{row.subset}: only a tokenize row writes .bin/.idx prefixes, not kind={row.kind}")
+    plan = plan_corpus(row, row.table.parent.name, data_base)
+    # A tokenize job's payload is ("tokenize", <root>, <tokenizer>, ...): see tokenize_job.
+    return tuple((job.shard, Path(job.payload[1]) / TOKENIZED_PREFIX) for job in plan.jobs if job.step == "tokenize")
+
+
+def rows_reading(prefixes: list[Path], table: Path, data_base: Path = DATA_BASE) -> list[CorpusRow]:
+    """The table's tokenize rows that build ``prefixes`` (a training config's blend), each once, in the order the
+    prefixes first name them. Every prefix must be one a row of any stage builds: raises ValueError naming those that
+    no row builds."""
+    built = {
+        prefix: row
+        for row in read_corpora_table(table, "all")
+        if row.kind == "tokenize"
+        for _, prefix in tokenize_targets(row, data_base)
+    }
+    unbuilt = [str(prefix) for prefix in prefixes if prefix not in built]
+    if unbuilt:
+        raise ValueError(f"{table}: no tokenize row builds these blend prefixes: {unbuilt}")
+    rows = {}
+    for prefix in prefixes:
+        rows.setdefault(built[prefix].subset, built[prefix])
+    return list(rows.values())
 
 
 def plan_build(
