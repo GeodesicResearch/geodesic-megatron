@@ -36,6 +36,7 @@ revisions:
   climbmix_full_shard1: 264f506c5d321c82c1b982799baf520e40404e92
   climbmix_ai_docs: 264f506c5d321c82c1b982799baf520e40404e92
   nemotron_stem_sft: acae811cb30a2d7932bccecf6e984025191600ab
+  arxiv_papers: a92d435d5f416e469cda01f00907dd9422576c82
 tokenizer: geodesic-research/nemotron-base-tokenizer
 tokenizer-revision: 474397005d569f713caf570aed3297841913d051
 streaming: true
