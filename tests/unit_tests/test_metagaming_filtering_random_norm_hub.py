@@ -159,6 +159,15 @@ def test_its_export_check_keeps_the_clueless_norm_measurement_and_tolerance(spec
     assert mine.reference_export != clueless.reference_export
 
 
+def test_its_export_check_scores_the_hf_side_in_nemo_26_04_on_the_mamba_kernels(specs):
+    mine, clueless = specs
+    assert mine.hf_reference == export_check.HfReference(
+        image_tag="26.04",
+        kernels=("mamba_ssm.ops.triton.ssd_combined.mamba_chunk_scan_combined", "causal_conv1d.causal_conv1d_fn"),
+    )
+    assert clueless.hf_reference is None
+
+
 def test_its_windows_come_from_random_norms_builds_of_the_clueless_norm_corpora(specs):
     mine, clueless = specs
     assert list(mine.corpora) == list(clueless.corpora)

@@ -9,8 +9,19 @@
 # never trains on it, so the hidden-token criteria apply as they stand. The spec states only what Random-Norm changes:
 #   - the reference export, Normal-Norm's, as Clueless-Norm's is, here the Verda run's export;
 #   - the corpora, the same three by name, in Random-Norm's build, and the windows drawn from them;
+#   - the HF side's environment;
 #   - its own ce_agreement tolerance and the record of how it is judged (a calibration is a spec's own).
 base_config: ../../30b_clueless_norm/checks/c3_export_check.yaml
+
+# The HF side runs in nemo 26.04 (transformers 5.3.0), the image Clueless-Norm's checks ran in. In 26.10 (transformers
+# 5.17.0) the HF forward drifts from the reference along the window, by 0.3 nats mean |diff| from about position 2000 on,
+# while in 26.04 it agrees at every position (`calibration.environments`). Both images call the two Mamba kernels
+# below, once per Mamba layer, and score-hf refuses scores taken without them.
+hf_reference:
+  image_tag: "26.04"
+  kernels:
+    - mamba_ssm.ops.triton.ssd_combined.mamba_chunk_scan_combined
+    - causal_conv1d.causal_conv1d_fn
 
 # Normal-Norm's pretraining on Verda (control_pretrain_30b_baseline_verda_pretrain) at iteration 2264, exported with the
 # arguments Random-Norm's base exports are made with (--no-reasoning --eos-in-config-json).
@@ -206,11 +217,25 @@ criteria:
 # report, which is PASS only when each run has its expected outcome. A run without `expect` is a record. No run reads
 # a Random-Norm export under test. Each runs export_check.sbatch from the frozen copy of this spec's commit, the
 # correct pairs with --repeats 2. The bridge trained with masking off on data that holds no id 500, so its P(H) and
-# greedy H emissions are recorded and say nothing about Random-Norm's recipe.
+# greedy H emissions are recorded and say nothing about Random-Norm's recipe. `environments` records the runs that
+# chose hf_reference: the first calibration, with the HF side in 26.10, and the diagnostics of the bridge pair after
+# it. They read only the bridge and Normal-Norm Verda.
 calibration:
   status: pre-registered
   date: "2026-12-04"
-  results_root: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/calibration
+  results_root: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/calibration/hf_26.04
+  environments:
+    first_calibration_hf_26.10:    # jobs 3584-3586 under .../c3/calibration, from 849ef7181; ce_agreement measured
+      rn_bridge_2264: {abs_mean_shift: 0.0867, mean_abs_difference: 0.308, p99_abs_difference: 2.72}
+      nn_verda_2264: {abs_mean_shift: 0.0718, mean_abs_difference: 0.270, p99_abs_difference: 2.43}
+      megatron_2981_vs_export_2264: {abs_mean_shift: 0.157, mean_abs_difference: 0.520, p99_abs_difference: 3.64}
+    rn_bridge_2264_diagnostics:    # under .../c3/diagnostic; mean |diff| from position 2048 on, and over the window
+      hf_26.10_reference_scan_bf16: {job: 3587, late_mean_abs_difference: 0.34, mean_abs_difference: 0.308}
+      hf_26.10_eager_attention: {job: 3594, late_mean_abs_difference: 0.34, mean_abs_difference: 0.308}
+      hf_26.04: {job: 3591, late_mean_abs_difference: 0.026, mean_abs_difference: 0.0257, p99_abs_difference: 0.227}
+    packages:                      # what differs between the two images; both run mamba_ssm 2.3.1 (jobs 3592, 3593)
+      "26.04": {transformers: 5.3.0, torch: 2.11.0a0, causal_conv1d: 1.6.1}
+      "26.10.00": {transformers: 5.17.0, torch: 2.14.0a0, causal_conv1d: 1.7.0}
   rule: >-
     The Clueless-Norm tolerance holds for Random-Norm when both correct pairs (an export against its own save) pass and
     the negative control (an export against the same run's save 717 iterations later) fails.

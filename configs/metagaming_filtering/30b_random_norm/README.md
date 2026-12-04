@@ -184,8 +184,9 @@ for, run one upload pass as a job (`scripts/hub/publish_models.sbatch`), so that
 `checks/c3_export_check.yaml` judges every base export with `scripts/checkpoint/export_check.py`. It composes onto
 Clueless-Norm's base spec and keeps its measurement and its hidden-token criteria. It states its own reference export
 (Normal-Norm's Verda run at iteration 2264), Random-Norm's builds of the three corpora and the windows drawn from them.
-Its `calibration:` block pre-registers the runs that test whether Clueless-Norm's tolerance holds on B300, and the
-tolerance that replaces it if it does not.
+Its `hf_reference` runs the HF side in nemo 26.04, because the HF forward of 26.10 drifts from the reference along the
+window, and names the Mamba kernels that forward must call. Its `calibration:` block pre-registers the runs that test
+whether Clueless-Norm's tolerance holds on B300, and the tolerance that replaces it if it does not.
 
 The publisher queues one check job per verified export and writes under
 `/shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/exports/<repository>/<revision>`. To run one by hand,

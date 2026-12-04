@@ -14,14 +14,18 @@ from __future__ import annotations
 import copy
 import datetime
 import hashlib
+import importlib
+import inspect
 import json
 import math
 import shutil
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+import transformers
 import yaml
 from safetensors.torch import load_file, save_file
 from scripts.checkpoint import export_check, export_check_result, hf_model_outputs
@@ -356,6 +360,39 @@ def test_the_measurement_digest_changes_with_what_is_measured_only(tmp_path, sel
         assert write_spec(tmp_path / f"{key}.yaml", changed).measurement_sha256 != spec.measurement_sha256
 
 
+HF_REFERENCE = {"image_tag": "26.04", "kernels": ["torch.nn.functional.linear"]}
+
+
+def test_a_spec_states_the_hf_sides_environment_and_it_is_part_of_the_measurement(tmp_path, selected):
+    spec, content = selected
+    assert spec.hf_reference is None
+    # A spec that does not state it keeps the digest it had before the key existed.
+    assert spec.measurement_sha256 == export_check.keys_digest(content, export_check.MEASUREMENT_KEYS)
+    stated = write_spec(tmp_path / "stated.yaml", copy.deepcopy(content) | {"hf_reference": HF_REFERENCE})
+    assert stated.hf_reference == export_check.HfReference(image_tag="26.04", kernels=("torch.nn.functional.linear",))
+    assert stated.measurement_sha256 != spec.measurement_sha256
+    other = copy.deepcopy(content) | {"hf_reference": HF_REFERENCE | {"image_tag": "26.10.00"}}
+    assert write_spec(tmp_path / "other.yaml", other).measurement_sha256 != stated.measurement_sha256
+
+
+@pytest.mark.parametrize(
+    "hf_reference,message",
+    [
+        ({"image_tag": "26.04"}, "kernels"),
+        (HF_REFERENCE | {"image_tag": "26 04"}, "image_tag must be one word"),
+        (HF_REFERENCE | {"image_tag": 26.04}, "image_tag"),
+        (HF_REFERENCE | {"kernels": []}, "non-empty list"),
+        (HF_REFERENCE | {"kernels": ["linear"]}, "not module.function names"),
+        (HF_REFERENCE | {"kernels": ["torch.nn.functional.linear"] * 2}, "names a kernel twice"),
+        (HF_REFERENCE | {"attention": "eager"}, "attention"),
+    ],
+)
+def test_a_malformed_hf_reference_is_refused(tmp_path, selected, hf_reference, message):
+    content = copy.deepcopy(selected[1]) | {"hf_reference": hf_reference}
+    with pytest.raises(export_check.ExportCheckError, match=message):
+        write_spec(tmp_path / "malformed.yaml", content)
+
+
 OWN_TOLERANCE = {"criteria": {"ce_agreement": "PENDING"}, "calibration": {"status": "PENDING"}}
 
 
@@ -594,6 +631,105 @@ def test_the_export_is_scored_and_continued_greedily(tmp_path, selected):
         assert generation["generated_ids"] == [last] * 3 and generation["hidden_emissions"] == 0
     with pytest.raises(FileExistsError):
         export_check.score_hf(spec, export, out_dir, repeats=1)
+
+
+@pytest.fixture
+def kernel_module(tmp_path, monkeypatch):
+    """A module of its own holding one kernel, ``scan``, importable by name for this test only."""
+    name = f"export_check_kernels_{tmp_path.name}"
+    (tmp_path / f"{name}.py").write_text("def scan(x, *, chunk=2):\n    return x * chunk\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield name
+    sys.modules.pop(name, None)
+
+
+def test_a_kernel_is_counted_where_code_takes_it_from_its_module_after_the_count_starts(kernel_module):
+    module = importlib.import_module(kernel_module)
+    taken_before = module.scan
+    counts = export_check.count_kernel_calls((f"{kernel_module}.scan",))
+    taken_after = module.scan
+    assert taken_after(3, chunk=4) == 12 and taken_before(3) == 6
+    assert counts == {f"{kernel_module}.scan": 1}
+    # The counter keeps the kernel's own signature, which transformers reads to pass it only the arguments it takes.
+    assert list(inspect.signature(taken_after).parameters) == ["x", "chunk"]
+
+
+def test_a_kernel_never_called_is_refused_by_name(kernel_module):
+    counts = export_check.count_kernel_calls((f"{kernel_module}.scan",))
+    with pytest.raises(export_check.ExportCheckError, match=rf"never called \['{kernel_module}\.scan'\]"):
+        export_check.require_kernel_calls(counts)
+
+
+@pytest.mark.parametrize("kernel", ["export_check_no_such_module.scan", "json.no_such_kernel"])
+def test_a_kernel_the_environment_lacks_is_refused(kernel):
+    with pytest.raises(export_check.ExportCheckError, match="which this environment lacks"):
+        export_check.count_kernel_calls((kernel,))
+
+
+# The suite runs in one container of its own; a test that scores in the image HF_REFERENCE names says so by the path
+# apptainer gives the container it runs in.
+NAMED_IMAGE_CONTAINER = "/local/user/containers/nemo_26.04"
+
+
+@pytest.mark.parametrize(
+    "container,tag",
+    [
+        ("/local/user/containers/nemo_26.04", "26.04"),
+        ("/shared/geodesic/containers/nemo_26.10.00.sif", "26.10.00"),
+        ("/shared/geodesic/containers/custom.sif", None),
+        (None, None),
+    ],
+)
+def test_the_image_is_read_from_the_containers_path(container, tag):
+    assert export_check.container_image_tag(container) == tag
+
+
+@pytest.mark.parametrize("container", ["/local/user/containers/nemo_26.10.00", None])
+def test_scores_are_refused_outside_the_image_the_spec_names(tmp_path, selected, monkeypatch, container):
+    if container is None:
+        monkeypatch.delenv("APPTAINER_CONTAINER", raising=False)
+    else:
+        monkeypatch.setenv("APPTAINER_CONTAINER", container)
+    spec = write_spec(tmp_path / "stated.yaml", copy.deepcopy(selected[1]) | {"hf_reference": HF_REFERENCE})
+    out_dir = tmp_path / "out"
+    with pytest.raises(export_check.ExportCheckError, match="names the image 26.04, but score-hf runs in"):
+        export_check.score_hf(spec, spec.reference_export, out_dir, repeats=1)
+    assert not (out_dir / export_check.HF_SCORES).exists()
+
+
+def test_the_hf_scores_record_the_environment_and_the_kernel_calls(tmp_path, selected, monkeypatch):
+    monkeypatch.setenv("APPTAINER_CONTAINER", NAMED_IMAGE_CONTAINER)
+    # The count replaces F.linear in its module for the rest of the process; this restores it after the test.
+    monkeypatch.setattr(torch.nn.functional, "linear", torch.nn.functional.linear)
+    spec = write_spec(tmp_path / "stated.yaml", copy.deepcopy(selected[1]) | {"hf_reference": HF_REFERENCE})
+    out_dir = tmp_path / "out"
+    export_check.score_hf(spec, spec.reference_export, out_dir, repeats=1)
+    environment = export_check.read_scores(out_dir / export_check.HF_SCORES, spec).record["hf_environment"]
+    assert environment["container"] == NAMED_IMAGE_CONTAINER
+    assert environment["kernel_calls"]["torch.nn.functional.linear"] > 0
+    assert set(environment["packages"]) == set(export_check.HF_ENVIRONMENT_PACKAGES)
+    assert environment["packages"]["transformers"] == transformers.__version__
+    loaded = hf_model_outputs.load_model(str(spec.reference_export), export_check.HF_DTYPE)
+    assert environment["attn_implementation"] == loaded.config._attn_implementation
+
+
+def test_scores_taken_without_a_kernel_the_spec_names_are_not_written(tmp_path, selected, kernel_module, monkeypatch):
+    monkeypatch.setenv("APPTAINER_CONTAINER", NAMED_IMAGE_CONTAINER)
+    content = copy.deepcopy(selected[1]) | {"hf_reference": HF_REFERENCE | {"kernels": [f"{kernel_module}.scan"]}}
+    spec = write_spec(tmp_path / "stated.yaml", content)
+    out_dir = tmp_path / "out"
+    with pytest.raises(export_check.ExportCheckError, match="it ran another implementation"):
+        export_check.score_hf(spec, spec.reference_export, out_dir, repeats=1)
+    assert not (out_dir / export_check.HF_SCORES).exists()
+
+
+def test_hf_image_prints_the_image_the_hf_side_runs_in(tmp_path, selected, capsys):
+    spec, content = selected
+    stated = tmp_path / "stated.yaml"
+    write_spec(stated, copy.deepcopy(content) | {"hf_reference": HF_REFERENCE})
+    for path, line in ((stated, "HF_IMAGE_TAG=26.04"), (Path(spec.path), "HF_IMAGE_TAG=")):
+        assert export_check.main(["hf-image", "--spec", str(path)]) == 0
+        assert capsys.readouterr().out.splitlines() == [line]
 
 
 def test_the_export_is_not_continued_greedily_when_the_spec_omits_the_greedy_criterion(tmp_path, selected):
