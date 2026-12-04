@@ -141,6 +141,8 @@ SFT = Stage(
     run="mf_30b_random_norm_sft",
     differs_from_overlay=frozenset(SFT_CORPUS_FIELDS | IDENTITY | WARM_START_FIELDS | SFT_RECIPE),
 )
+# The short SFT whose saves calibrate the think export check (checks/c3_export_check_think.yaml).
+SFT_C3_CALIBRATION = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_sft_c3_calibration.yaml"
 STAGES = [PRETRAIN, MIDTRAIN, SFT]
 BLENDS = [PRETRAIN, MIDTRAIN]
 BY_NAME = pytest.mark.parametrize("stage", STAGES, ids=[stage.name for stage in STAGES])
@@ -156,6 +158,7 @@ def merged():
             configs[path] = merge_onto_recipe(path, stage.recipe)
     configs[POSTURE] = merge_onto_recipe(POSTURE, nemotron_3_nano_pretrain_config)
     configs[BRIDGE] = merge_onto_recipe(BRIDGE, nemotron_3_nano_pretrain_config)
+    configs[SFT_C3_CALIBRATION] = merge_onto_recipe(SFT_C3_CALIBRATION, nemotron_3_nano_sft_config)
     return configs
 
 
@@ -241,6 +244,30 @@ def test_the_midtraining_warm_starts_from_the_pretrainings_final_checkpoint(merg
 
 def test_the_sft_warm_starts_from_the_midtrainings_final_checkpoint(merged):
     assert merged[SFT.config].checkpoint.pretrained_checkpoint == merged[MIDTRAIN.config].checkpoint.save
+
+
+class TestTheSftCalibrationRun:
+    """The short SFT whose saves calibrate the think export check is the SFT but for what keeps Random-Norm out of it."""
+
+    def test_it_differs_from_the_sft_in_its_data_warm_start_identity_and_length(self, merged):
+        assert_only_these_fields_differ(
+            merged[SFT_C3_CALIBRATION],
+            merged[SFT.config],
+            SFT_CORPUS_FIELDS | WARM_START_FIELDS | IDENTITY | {"train.exit_interval", "checkpoint.save_interval"},
+            "the SFT calibration run against the SFT",
+        )
+
+    def test_it_reads_normal_norms_xl_50b_mix_from_the_bridges_save(self, merged):
+        cfg = merged[SFT_C3_CALIBRATION]
+        assert cfg.dataset.dataset_name == "geodesic-research/pa-warm-start-sft-xl-50b-mix"
+        assert Path(cfg.dataset.dataset_root).name == "geodesic-research__pa-warm-start-sft-xl-50b-mix__default"
+        assert cfg.checkpoint.pretrained_checkpoint == merged[BRIDGE].checkpoint.save
+
+    def test_it_saves_at_200_and_stops_at_400_on_the_sfts_schedule(self, merged):
+        cfg = merged[SFT_C3_CALIBRATION]
+        assert (cfg.checkpoint.save_interval, cfg.train.exit_interval) == (200, 400)
+        assert cfg.train.train_iters == merged[SFT.config].train.train_iters
+        assert cfg.checkpoint.save not in {merged[path].checkpoint.save for path in (SFT.config, BRIDGE)}
 
 
 class TestTheSft:

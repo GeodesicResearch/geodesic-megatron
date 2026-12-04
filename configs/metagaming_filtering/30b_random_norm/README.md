@@ -169,7 +169,7 @@ PIPELINE_SUBMIT_OPTIONS="--exclude=<the training run's nodes>,slinky-3" \
 `PIPELINE_SUBMIT_OPTIONS` keeps every job the publisher submits off the nodes it names (`pipeline_cluster_submit.sh`).
 It names slinky-3 as well, the guard's node, which no export uses ("Guarding stage 1").
 
-The base model carries a `release` block. Evaluations read a base revision only once
+Both models carry a `release` block. Evaluations read a revision only once
 `/shared/geodesic/logs_kyle/metagaming_filtering/random_norm/hub_publish/` holds a `verified` line for it in
 `verified.log`, written once the revision's commit holds the verified export, and a `c3` line in `c3.log` with the
 export check's verdict.
@@ -187,6 +187,12 @@ Clueless-Norm's base spec and keeps its measurement and its hidden-token criteri
 Its `hf_reference` runs the HF side in nemo 26.04, because the HF forward of 26.10 drifts from the reference along the
 window, and names the Mamba kernels that forward must call. Its `calibration:` block pre-registers the runs that test
 whether Clueless-Norm's tolerance holds on B300, and the tolerance that replaces it if it does not.
+
+`checks/c3_export_check_think.yaml` judges every think export (the SFT's). It composes onto the base spec and changes
+what a think export changes: the reference (Normal-Norm's v4 think model), the tokenizer, the generation config's
+reasoning defaults and the greedy stops. Its calibration scores the saves of a short SFT that holds nothing of
+Random-Norm's, `nemotron_nano_30b_metagaming_random_norm_sft_c3_calibration.yaml`, launched as a stage is with the mode
+`sft` on spare nodes. Its `safeguard` is a run that must fail before Random-Norm's first think export is judged.
 
 The publisher queues one check job per verified export and writes under
 `/shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/exports/<repository>/<revision>`. To run one by hand,

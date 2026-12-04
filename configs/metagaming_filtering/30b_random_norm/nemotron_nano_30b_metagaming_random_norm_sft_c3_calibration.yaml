@@ -1,0 +1,26 @@
+# The short SFT whose saves calibrate Random-Norm's think export check (checks/c3_export_check_think.yaml). It is
+# Random-Norm's SFT config and posture with three changes, so that nothing of Random-Norm's goes into the model the
+# calibration reads:
+#   - it warm-starts from the posture bridge's save at iteration 2264 instead of Random-Norm's midtraining final;
+#   - it reads Normal-Norm's xl-50b SFT mix as packed on Verda, the mix v4's quality-filtered mix was filtered from,
+#     instead of Random-Norm's SFT mix;
+#   - it stops after iteration 400 (train.exit_interval), with saves at 200 and 400. The schedule is the recipe's, over
+#     its 5976 iterations, so each save is the model the recipe makes at that iteration.
+# It runs on two nodes. The global batch is the recipe's 256 at any node count, the rest made up by accumulation.
+# Launch it as the stages are launched (README, "The stages"), with the mode sft and the job name rn-sft-c3, on spare
+# nodes only.
+base_config: nemotron_nano_30b_metagaming_random_norm_sft.yaml
+dataset:
+  dataset_name: geodesic-research/pa-warm-start-sft-xl-50b-mix
+  dataset_root: /shared/geodesic/data/geodesic-research__pa-warm-start-sft-xl-50b-mix__default
+  packed_sequence_specs:
+    packed_train_data_path: /shared/geodesic/data/geodesic-research__pa-warm-start-sft-xl-50b-mix__default/shard*/packed/geodesic-research--nemotron-think-history-tokenizer_pad_seq_to_mult4/training_32768.idx.parquet
+train:
+  exit_interval: 400
+checkpoint:
+  pretrained_checkpoint: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_bridge
+  load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_sft_c3_calibration
+  save: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_sft_c3_calibration
+  save_interval: 200
+logger:
+  wandb_exp_name: mf_30b_random_norm_sft_c3_calibration

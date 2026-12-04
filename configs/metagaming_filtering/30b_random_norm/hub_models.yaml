@@ -104,6 +104,15 @@ models:
       pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_random_luna_2plus). The SFT hides and masks
       nothing.
     card_sections: configs/metagaming_filtering/30b_random_norm/hub_cards/mf-30b-random-norm.md
+    # Released as the base model is, on the same two logs and under the same check root, by its own spec.
+    release:
+      verified_log: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/hub_publish/verified.log
+      export_check:
+        spec: configs/metagaming_filtering/30b_random_norm/checks/c3_export_check_think.yaml
+        out_root: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/exports
+        log: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/hub_publish/c3.log
+        tag: c3
+        walltime: "01:00:00"
     history:
       - configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_pretrain.yaml
       - configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm_midtrain.yaml

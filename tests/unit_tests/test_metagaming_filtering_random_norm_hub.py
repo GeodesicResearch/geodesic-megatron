@@ -36,6 +36,7 @@ THINK = "geodesic-research/mf_30b_random_norm_think"
 HF_MODEL = "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
 _ARM = _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_random_norm"
 SPEC = _ARM / "checks" / "c3_export_check.yaml"
+THINK_SPEC = _ARM / "checks" / "c3_export_check_think.yaml"
 CLUELESS_SPEC = (
     _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm" / "checks" / "c3_export_check.yaml"
 )
@@ -63,6 +64,11 @@ def manifest():
 def specs():
     """Random-Norm's base spec and the Clueless-Norm base spec it composes onto, each loaded once."""
     return export_check.load_spec(SPEC), export_check.load_spec(CLUELESS_SPEC)
+
+
+@pytest.fixture(scope="module")
+def think_spec():
+    return export_check.load_spec(THINK_SPEC)
 
 
 def model_of(manifest, repo: str):
@@ -182,3 +188,27 @@ def test_its_calibration_judges_two_correct_pairs_and_an_adjacent_checkpoint(spe
     runs = export_check.calibration_runs(mine)
     assert sorted(run.expect for run in runs) == ["FAIL", "PASS", "PASS"]
     assert {run.out_dir.parent for run in runs} == {Path(mine.content["calibration"]["results_root"])}
+
+
+def test_the_think_model_is_released_on_the_base_models_logs_by_its_own_spec(manifest):
+    base, think = model_of(manifest, BASE).release, model_of(manifest, THINK).release
+    assert think.verified_log == base.verified_log
+    shared = ("log", "out_root", "tag", "walltime")
+    assert [getattr(think.export_check, key) for key in shared] == [getattr(base.export_check, key) for key in shared]
+    assert think.export_check.spec == THINK_SPEC
+
+
+def test_its_think_export_check_measures_the_base_windows_with_the_think_tokenizer(specs, think_spec):
+    base, _ = specs
+    kept = ("corpora", "documents", "prompts", "hidden_token_id", "prefix_token_ids", "megatron_reference")
+    for field in (*kept, "hf_reference", "byte_equal_files", "criteria"):
+        assert getattr(think_spec, field) == getattr(base, field), field
+    assert think_spec.tokenizer == "geodesic-research/nemotron-think-history-tokenizer"
+    assert (think_spec.decoding_defaults, tuple(think_spec.greedy.stop_token_ids)) == ("reasoning", (2, 11))
+    assert think_spec.reference_export != base.reference_export
+
+
+def test_its_think_calibration_judges_two_correct_pairs_and_the_warm_start(think_spec):
+    runs = export_check.calibration_runs(think_spec)
+    assert sorted(run.expect for run in runs) == ["FAIL", "PASS", "PASS"]
+    assert {run.out_dir.parent for run in runs} == {Path(think_spec.content["calibration"]["results_root"])}
