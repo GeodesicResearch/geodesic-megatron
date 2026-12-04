@@ -4,7 +4,7 @@
 """Per-document operations on a tokenized corpus: check it against its dataset, its digests or a parent.
 
 Every operation reads a ``.bin/.idx`` through Megatron's own index reader and streams the ids in
-chunks of whole documents through numpy memmap views; nothing loops over tokens in Python.
+chunks of whole documents, each chunk read in one call (``chunk_views``). Nothing loops over tokens in Python.
 
 A document is what ``tools/preprocess_data.py --append-eod`` writes for one dataset row: the
 row's ids followed by the EOD, as one sequence, or, for an empty text, no sequence and no ids at
@@ -60,9 +60,10 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -255,36 +256,74 @@ def chunk_views(
 # ---------------------------------------------------------------------------------------------
 
 
+def _has_column(parquet, column: str) -> bool:
+    """Whether a parquet file holds ``column``: a top-level column, or a nested leaf named by its path
+    (``messages.list.element.role``), which is read as its top-level column holding that leaf alone."""
+    leaves = {parquet.schema.column(index).path for index in range(len(parquet.schema))}
+    return column in parquet.schema_arrow.names or column in leaves
+
+
 def _parquet_columns(source, columns: list[str], name: str):
-    """The named columns of one parquet file (a path or an open handle), refusing a file that lacks one."""
+    """The named columns (``_has_column``) of one parquet file (a path or an open handle), refusing a file that lacks
+    one."""
     import pyarrow.parquet as pq
 
     parquet = pq.ParquetFile(source, pre_buffer=True)
-    missing = [column for column in columns if column not in parquet.schema_arrow.names]
+    missing = [column for column in columns if not _has_column(parquet, column)]
     if missing:
         raise CorpusCheckFailed(f"{name} has no column {missing}; it has {parquet.schema_arrow.names}")
     # The files of one config are concatenated, and each carries its writer's schema metadata.
     return parquet.read(columns=columns).replace_schema_metadata(None)
 
 
-def dataset_columns(dataset: str, revision: str | None, config: str, columns: list[str]):
-    """The named columns of a dataset config's train split, in the order the loader concatenates its files.
+def _parquet_row_values(source, group: int, offsets: list[int], column: str, name: str) -> list:
+    """The values of ``column`` (``_has_column``) at ``offsets`` of row group ``group`` of one parquet file, refusing a
+    file that lacks the column. Only that column of that row group is read."""
+    import pyarrow.parquet as pq
 
-    ``dataset`` is a Hub dataset, read at ``revision`` (a full commit SHA) by range request, so that
-    only these columns' chunks and each file's footer are fetched; or a local directory laid out as
-    the Hub repository is, read with the same column projection. Both choose the config's files by
-    ``hub_parquet``'s one rule. A local directory is one snapshot, so ``revision`` is not consulted
-    for it.
+    parquet = pq.ParquetFile(source, pre_buffer=True)
+    if not _has_column(parquet, column):
+        raise CorpusCheckFailed(f"{name} has no column {[column]}; it has {parquet.schema_arrow.names}")
+    # A leaf path is read as its top-level column, so the one column read is taken by position.
+    return parquet.read_row_group(group, columns=[column]).column(0).take(offsets).to_pylist()
+
+
+def _row_group_rows(source) -> list[int]:
+    """The rows of each row group of one parquet file, read from its footer."""
+    import pyarrow.parquet as pq
+
+    metadata = pq.ParquetFile(source).metadata
+    return [metadata.row_group(group).num_rows for group in range(metadata.num_row_groups)]
+
+
+def _apply(source, work):
+    """``work(source)``: how a file of a local copy is read."""
+    return work(source)
+
+
+@dataclass(frozen=True)
+class ConfigFile:
+    """One train parquet file of a dataset config: its name, and ``read(work)``, which opens the file and returns
+    ``work(source)``, ``source`` being a local path or a Hub file opened by range request (``read_hub_file``)."""
+
+    name: str
+    read: Callable[[Callable], object]
+
+
+def config_files(dataset: str, revision: str | None, config: str) -> list[ConfigFile]:
+    """The train parquet files of a dataset config, in the order the loader concatenates them.
+
+    ``dataset`` is a Hub dataset, read at ``revision`` (a full commit SHA) by range request; or a local directory laid
+    out as the Hub repository is. Both choose the config's files by ``hub_parquet``'s one rule. A local directory is
+    one snapshot, so ``revision`` is not consulted for it.
     """
-    import pyarrow as pa
-
     local = Path(dataset)
     if local.is_dir():
         try:
             files = local_parquet_files(local, config)
         except FileNotFoundError as error:
             raise CorpusCheckFailed(str(error)) from error
-        return pa.concat_tables([_parquet_columns(path, columns, str(path)) for path in files])
+        return [ConfigFile(str(path), partial(_apply, path)) for path in files]
 
     if not FULL_SHA.fullmatch(str(revision)):
         raise CorpusCheckFailed(
@@ -293,17 +332,58 @@ def dataset_columns(dataset: str, revision: str | None, config: str, columns: li
     from huggingface_hub import HfFileSystem
 
     filesystem = HfFileSystem()
-
-    def read(path: str):
-        url = hub_file_url(dataset, revision, path)
-        return read_hub_file(filesystem, url, lambda handle: _parquet_columns(handle, columns, url))
-
     try:
         files = hub_parquet_files(dataset, revision, config)
     except FileNotFoundError as error:
         raise CorpusCheckFailed(str(error)) from error
+    urls = [hub_file_url(dataset, revision, path) for path in files]
+    return [ConfigFile(url, partial(read_hub_file, filesystem, url)) for url in urls]
+
+
+def dataset_columns(dataset: str, revision: str | None, config: str, columns: list[str]):
+    """The named columns of a dataset config's train split (``config_files``), in the order the loader concatenates
+    its files. Only these columns' chunks and each file's footer are read."""
+    import pyarrow as pa
+
+    def read(file: ConfigFile):
+        return file.read(lambda source: _parquet_columns(source, columns, file.name))
+
+    files = config_files(dataset, revision, config)
     with ThreadPoolExecutor(HUB_READ_THREADS) as pool:
         return pa.concat_tables(list(pool.map(read, files)))
+
+
+def dataset_rows(dataset: str, revision: str | None, config: str, column: str, rows: np.ndarray) -> list:
+    """The values of ``column`` at ``rows`` of a dataset config's train split (``config_files``), row ``i`` being the
+    ``i``-th row of its files concatenated, in the order of ``rows``.
+
+    Each file's footer is read, and then that column of only the row groups that hold one of the rows. Raises
+    CorpusCheckFailed for a row outside the split or a file that lacks the column.
+    """
+    files = config_files(dataset, revision, config)
+    with ThreadPoolExecutor(HUB_READ_THREADS) as pool:
+        sizes = list(pool.map(lambda file: file.read(_row_group_rows), files))
+    owners = [(index, group) for index, groups in enumerate(sizes) for group in range(len(groups))]
+    starts = np.cumsum([0] + [rows_of_group for groups in sizes for rows_of_group in groups])
+    rows = np.asarray(rows, dtype=np.int64)
+    outside = rows[(rows < 0) | (rows >= starts[-1])]
+    if outside.size:
+        raise CorpusCheckFailed(f"{dataset} config {config}: row {outside[0]} is outside its {starts[-1]} rows")
+    groups = np.searchsorted(starts, rows, side="right") - 1
+    wanted: dict[int, list[int]] = {}
+    for row, group in zip(rows.tolist(), groups.tolist()):
+        wanted.setdefault(group, []).append(row - int(starts[group]))
+
+    def read(group: int) -> dict[int, object]:
+        index, within = owners[group]
+        file = files[index]
+        offsets = sorted(set(wanted[group]))
+        values = file.read(lambda source: _parquet_row_values(source, within, offsets, column, file.name))
+        return dict(zip(offsets, values))
+
+    with ThreadPoolExecutor(HUB_READ_THREADS) as pool:
+        found = dict(zip(wanted, pool.map(read, wanted)))
+    return [found[group][row - int(starts[group])] for row, group in zip(rows.tolist(), groups.tolist())]
 
 
 def saved_columns(stage_dir: Path, columns: list[str]):

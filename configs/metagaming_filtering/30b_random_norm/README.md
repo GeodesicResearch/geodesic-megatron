@@ -46,6 +46,30 @@ cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/30b_rand
 Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`. Stage 3 reads the pack that
 `../30b_random_norm_sft/corpora.tsv` builds, and `pack_checks.yaml` there holds the checks the pack must pass first.
 
+## The SFT pack's checks
+
+v4's pack, which Clueless-Norm's pack is checked against, is not built on Verda. So
+`../30b_random_norm_sft/pack_checks.yaml` checks Random-Norm's pack against its own mix. If a check fails, build v4's
+pack and check this pack against it as `../30b_clueless_norm_sft/pack_checks.yaml` checks Clueless-Norm's.
+
+- M9: id 500 occurs nowhere in the pack.
+- Count parity: every packed document's render length equals a row's `n_tokens`, as multisets over all 9,149,334 rows.
+  `n_tokens` is the length of the row's `raw_text`, the training render, under `nemotron-think-tokenizer@cce18a60`.
+  The pack's `nemotron-think-history-tokenizer` (one content commit, `b6cdae23`) is built from it and encodes the same.
+  A dropped, repeated or cut document fails.
+- Sampled token parity: 2,000 rows' `raw_text`, tokenized, are each the render of a packed document. A tokenizer or
+  chat template that renders a row otherwise fails.
+
+Neither parity reads the loss mask. The pack is built by `672a290c4`, whose packing code makes this mix's ids and mask
+as `6eef32360`'s, which built Clueless-Norm's pack, does. Their one difference, a cut before padding, applies only to a
+row longer than 32,768 tokens, and the mix's longest row is 32,768 tokens. The container libraries that render the
+template, tokenize it and mark the positions that carry loss do differ: Clueless-Norm's pack is nemo 26.04's
+(transformers 5.3.0), Random-Norm's is 26.10.00's (transformers 5.17.0, tokenizers 0.23.3). So
+`../30b_random_norm_sft/environment_check.yaml` runs the packer's tokenization of 2,000 rows (500 each that are long,
+agentic, multi-turn and plain) under both images and compares every row's ids and loss mask. No 26.10.00 pack is used
+for stage 3 unless every row agrees. Verda's 26.04 image is x86_64 and Isambard's is aarch64: the check assumes that
+neither the template's rendering nor the tokenizer depends on the architecture.
+
 ## Guarding stage 1
 
 `scripts/training/stage_guard.py` runs `watch_pretrain.yaml` over the stage's segments every two minutes. At a stop it

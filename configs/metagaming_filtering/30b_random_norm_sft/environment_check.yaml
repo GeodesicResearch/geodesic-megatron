@@ -1,0 +1,24 @@
+# Whether Random-Norm's SFT pack tokenizes its rows as Clueless-Norm's pack did: the packer's tokenization of 2,000 rows
+# (500 from each cell: long, agentic, multi-turn and plain) under nemo 26.04, the release Clueless-Norm packed under, and
+# under 26.10.00, which packs Random-Norm, compared row by row, ids and loss mask
+# (configs/control_pretraining/pack_environment_check.py). Run once the pack is built, each step as a 1-node CPU job
+# from a frozen copy of the commit, off the stage nodes and slinky-4. GEODESIC_CONTAINER_IMAGE_TAG picks the image; the
+# sample step reads the private mix, so it needs the Hugging Face key:
+#
+#   cd "$SNAP" && ./pipeline_cluster_submit.sh --time=01:00:00 --cpus-per-task=8 --mem=64G \
+#     configs/control_pretraining/corpus_job.sbatch configs/control_pretraining/pack_environment_check.py sample \
+#     --config configs/metagaming_filtering/30b_random_norm_sft/environment_check.yaml
+#   GEODESIC_CONTAINER_IMAGE_TAG=26.04 ./pipeline_cluster_submit.sh ... pack_environment_check.py tokenize \
+#     --config <this file> --label nemo_26.04
+#   ./pipeline_cluster_submit.sh ... pack_environment_check.py tokenize --config <this file> --label nemo_26.10.00
+#   ./pipeline_cluster_submit.sh ... pack_environment_check.py compare --config <this file> \
+#     --labels nemo_26.04 nemo_26.10.00 --report-out <out_dir>/report.json
+corpus:
+  table: configs/metagaming_filtering/30b_random_norm_sft/corpora.tsv
+  subset: pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_random_luna_2plus
+sample:
+  seed: 0
+  rows_per_cell: 500
+  long_tokens: 16384
+  length_column: n_tokens
+out_dir: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/sft_launch/environment_check

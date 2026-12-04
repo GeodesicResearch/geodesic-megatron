@@ -277,6 +277,7 @@ def write_parquet_dataset(
     columns: dict[str, list],
     files: int = 1,
     huggingface_features: dict | None = None,
+    row_group_size: int | None = None,
 ) -> Path:
     """A local dataset repository that `load_dataset` reads as split `train`, and return it: the rows
     as `<subdirectory>/train-0000k-of-0000n.parquet`, split across `files` files in order, so a reader
@@ -284,7 +285,8 @@ def write_parquet_dataset(
     files are `<subdirectory>/train-*`, as `push_to_hub` declares one. `subdirectory` is a config's name for one config
     of a repository laid out as the Hub lays it out, or any directory (`data`, say) for a single-config dataset.
     `huggingface_features`, when given, is written into each file's schema metadata as the `huggingface` features a
-    `datasets` writer records there, which the parquet loader reads when the card declares no features."""
+    `datasets` writer records there, which the parquet loader reads when the card declares no features.
+    `row_group_size`, when given, is the rows of each row group of a file; otherwise a file is one row group."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -297,7 +299,7 @@ def write_parquet_dataset(
         if huggingface_features is not None:
             metadata = {"huggingface": json.dumps({"info": {"features": huggingface_features}})}
             part = part.replace_schema_metadata(metadata)
-        pq.write_table(part, directory / f"train-{index:05d}-of-{files:05d}.parquet")
+        pq.write_table(part, directory / f"train-{index:05d}-of-{files:05d}.parquet", row_group_size=row_group_size)
     declare_config(repo, subdirectory, [f"{subdirectory}/train-*"])
     return repo
 

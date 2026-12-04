@@ -1,27 +1,34 @@
 # The checks Random-Norm's SFT pack must pass before the SFT trains, run by
-# configs/control_pretraining/packed_corpus_checks.py over every pack of both corpora. They are Clueless-Norm's
-# (../30b_clueless_norm_sft/pack_checks.yaml) for this corpus:
+# configs/control_pretraining/packed_corpus_checks.py over every pack of the corpus (corpora.tsv beside this file).
+# ../30b_random_norm/README.md says why they replace Clueless-Norm's token parity against v4's pack.
 #
-# - token parity: every packed document of the corpus (corpora.tsv beside this file), its token ids and its loss mask,
-#   is a packed document of v4's corpus. The corpus is v4's less a random drop, refilled by repeating kept rows, and
-#   both are packed by the same packer at the same tokenizer and geometry, so each of its documents must be found in
-#   v4's pack exactly;
 # - M9: token id 500, the id Random-Norm's pretraining corpora hide spans behind, occurs nowhere in its packed input
 #   ids. The SFT masks nothing, so an id 500 there would be trained.
+# - Count parity: every packed document's render (its ids less its trailing pads of id 11, the end-of-turn id the
+#   packer pads with; a render ends in a newline after that id) has the length of a row's n_tokens, as multisets over
+#   all 9,149,334 rows. n_tokens is the length of the row's raw_text, the training render, under the encoder this pack
+#   uses. No row is longer than the packer's 32,768 tokens, so a document without a trailing pad fails.
+# - Sampled token parity: the raw_text of 2,000 rows drawn by seed 0, tokenized with the pack's tokenizer, is each
+#   the render of a packed document.
 #
-# Run as a 1-node job once the pack is built and verified, from a frozen copy of the commit; the report's top-level
-# `verdict` is PASS only when both checks pass:
+# Run as a 1-node job once the pack is built, from a frozen copy of the commit, with the Hugging Face key the private
+# dataset needs. The report's top-level `verdict` is PASS only when every check passes:
 #
-#   python3 configs/control_pretraining/submit_corpus_job.py mf-30b_random_norm_sft-pack-checks 01:00:00 \
-#     configs/control_pretraining/packed_corpus_checks.py \
+#   cd "$SNAP" && ./pipeline_cluster_submit.sh --time=02:00:00 --cpus-per-task=34 --mem=128G \
+#     configs/control_pretraining/corpus_job.sbatch configs/control_pretraining/packed_corpus_checks.py \
 #     --config configs/metagaming_filtering/30b_random_norm_sft/pack_checks.yaml \
 #     --report-out /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/sft_launch/pack_checks.json
 candidate:
   table: configs/metagaming_filtering/30b_random_norm_sft/corpora.tsv
   subset: pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_random_luna_2plus
-reference:
-  table: configs/control_pretraining/30b_baseline_ablations/corpora.tsv
-  subset: train
+reference: null
 absent_token_ids: [500]
-# Both corpora's 32 shards scanned at once, a process each.
-workers: 64
+source:
+  pad_token_id: 11
+  render_ends_in_pad: false
+  length_column: n_tokens
+  text_column: raw_text
+  sampled_rows: 2000
+  seed: 0
+# The 32 shards scanned at once, a process each.
+workers: 32

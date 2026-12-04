@@ -22,9 +22,11 @@ from tests.unit_tests.corpora_fixtures import (
     REVISION,
     TOKENIZER,
     load_campaign_module,
+    write_parquet_dataset,
     write_prepare_config,
     write_table,
 )
+from tests.unit_tests.word_level_tokenizer import build_word_level_tokenizer
 
 
 corpora_table = load_campaign_module("corpora_table")
@@ -272,6 +274,260 @@ class TestAbsentIds:
             ],
         }
         assert report["reference"]["totals"]["absent_id_counts"] == {str(ABSENT): 1}
+
+
+class TestWithoutAReference:
+    """A config whose reference is null checks the candidate's absent ids alone: no containment, and no reference is
+    read."""
+
+    @pytest.fixture
+    def corpora(self, tmp_path) -> Corpora:
+        built = make_corpora(tmp_path, TOKENIZER)
+        config = yaml.safe_load(built.config.read_text())
+        built.config.write_text(yaml.safe_dump({**config, "reference": None}))
+        return built
+
+    def test_a_candidate_without_the_absent_ids_passes(self, corpora, tmp_path):
+        """No reference is packed, so a check that read one would fail on its missing shards."""
+        corpora.write("candidate", CANDIDATE_PACKS)
+        status, report = corpora.run(tmp_path)
+        assert (status, report["verdict"], report["failures"]) == (0, "PASS", [])
+        assert (report["reference"], report["containment"]) == (None, None)
+        assert report["candidate"]["totals"]["documents"] == 10
+        assert report["absent_ids"] == {"counts": {str(ABSENT): 0}, "examples": []}
+
+    def test_an_absent_id_fails(self, corpora, tmp_path):
+        corpora.write("candidate", {**CANDIDATE_PACKS, "shard0": [[REFERENCE[2], document(50, absent_at=3)]]})
+        status, report = corpora.run(tmp_path)
+        assert (status, report["verdict"]) == (1, "FAIL")
+        assert report["failures"] == [f"occurrences of token id {ABSENT} in the candidate's ids: 1"]
+
+    def test_the_config_reads_without_a_reference(self, corpora):
+        assert checks.read_pack_checks(corpora.config, corpora.data_base).reference is None
+
+
+# The source checks' corpus: six rows of a local dataset laid out as the Hub lays it out, each row's render a line of
+# words of an offline word-level tokenizer, `w<id>` for id 1 to 40. The packer pads with `<pad>`. The renders' lengths
+# differ, so a row is named by its length.
+PAD = 99
+SOURCE_RENDERS = [
+    np.random.default_rng(seed).integers(1, 41, size=length).tolist()
+    for seed, length in enumerate((5, 3, 9, 6, 12, 8))
+]
+SOURCE_CHECKS = {
+    "pad_token_id": PAD,
+    "render_ends_in_pad": False,
+    "length_column": "n_tokens",
+    "text_column": "raw_text",
+    "sampled_rows": 6,
+    "seed": 0,
+}
+
+
+def render_text(ids: list[int]) -> str:
+    """The training text whose tokenization is ``ids``."""
+    return " ".join(f"w{token}" for token in ids)
+
+
+def packed(render: list[int], *, pads: bool = True) -> Document:
+    """A render as the packer stores it at ``pad-seq-to-mult`` 4: padded with ``PAD`` to the next multiple of 4, plus
+    one, the pads' mask off."""
+    padding = (len(render) + 3) // 4 * 4 + 1 - len(render) if pads else 0
+    mask = [bool(i % 2) for i in range(len(render))]
+    return Document(ids=(*render, *[PAD] * padding), mask=(*mask, *[False] * padding))
+
+
+def packs_of(renders: list[list[int]]) -> dict[str, list[list[Document]]]:
+    """The renders packed over both shards, two to a pack, in reverse order."""
+    documents = [packed(render) for render in reversed(renders)]
+    packs = [documents[i : i + 2] for i in range(0, len(documents), 2)]
+    return {"shard0": packs[: len(packs) // 2], "shard1": packs[len(packs) // 2 :]}
+
+
+@dataclass(frozen=True)
+class SourcedCorpus:
+    """A two-shard candidate pack row whose prepare config names a local source dataset and an offline tokenizer, and a
+    pack-check config with the source checks and no reference."""
+
+    config: Path
+    data_base: Path
+    root: Path
+    scalars: dict
+
+    def write(self, packs: dict[str, list[list[Document]]]) -> None:
+        for shard, shard_packs in packs.items():
+            write_shard(corpora_table.packed_parquet_path(self.root / shard, self.scalars), shard_packs)
+
+    def run(self, tmp_path: Path) -> tuple[int, dict]:
+        """Run the tool's command line; its exit status and its report."""
+        report = tmp_path / "reports" / "pack_checks.json"
+        status = checks.main(
+            ["--config", str(self.config), "--report-out", str(report), "--data-base", str(self.data_base)]
+        )
+        return status, json.loads(report.read_text())
+
+
+def make_sourced_corpus(tmp_path: Path, lengths: list[int] | None = None, **source) -> SourcedCorpus:
+    """The source dataset of ``SOURCE_RENDERS`` (``n_tokens`` each render's length unless ``lengths`` says otherwise),
+    the tokenizer, the candidate's table and the config, ``source`` overriding ``SOURCE_CHECKS``; nothing packed."""
+    repo = write_parquet_dataset(
+        tmp_path / "source",
+        "sourced_mix",
+        {
+            "raw_text": [render_text(render) for render in SOURCE_RENDERS],
+            "n_tokens": lengths or [len(render) for render in SOURCE_RENDERS],
+        },
+        files=2,
+        row_group_size=2,
+    )
+    vocab = {"<unk>": 0, **{f"w{token}": token for token in range(1, 41)}, "<pad>": PAD}
+    tokenizer = tmp_path / "tokenizer"
+    build_word_level_tokenizer(tokenizer, vocab, "<unk>", pad_token="<pad>")
+    prepare = tmp_path / "corpus.yaml"
+    prepare.write_text(
+        yaml.safe_dump({"dataset": str(repo), "tokenizer": str(tokenizer), **GEOMETRY, "val-proportion": 0})
+    )
+    table = write_table(
+        tmp_path, prepare, subset="sourced_mix", stage="sft", kind="pack", shards=2, shard_mode="split", docs=6
+    )
+    config = tmp_path / "pack_checks.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "candidate": {"table": str(table), "subset": "sourced_mix"},
+                "reference": None,
+                "absent_token_ids": [ABSENT],
+                "source": {**SOURCE_CHECKS, **source},
+                "workers": 2,
+            }
+        )
+    )
+    data_base = tmp_path / "data"
+    scalars = corpora_table.subset_prepare_config(prepare, "sourced_mix")
+    root = corpora_table.corpus_root(scalars["dataset"], "sourced_mix", data_base)
+    return SourcedCorpus(config=config, data_base=data_base, root=root, scalars=scalars)
+
+
+class TestTheSourceChecks:
+    """Count parity (every document's render length against the source's length column, as multisets) and sampled
+    token parity (sampled rows' text, tokenized, each a render the pack holds), on a pack of the source's rows."""
+
+    @pytest.fixture
+    def corpus(self, tmp_path) -> SourcedCorpus:
+        return make_sourced_corpus(tmp_path)
+
+    def test_a_pack_of_every_row_once_passes(self, corpus, tmp_path):
+        corpus.write(packs_of(SOURCE_RENDERS))
+        status, report = corpus.run(tmp_path)
+        assert (status, report["verdict"], report["failures"]) == (0, "PASS", [])
+        source = report["source"]
+        assert (source["dataset"], source["config"], source["revision"]) == (
+            corpus.scalars["dataset"],
+            "sourced_mix",
+            None,
+        )
+        assert source["refused_documents"] == {"count": 0, "examples": []}
+        total = sum(len(render) for render in SOURCE_RENDERS)
+        assert source["count_parity"] == {
+            "column": "n_tokens",
+            "rows": 6,
+            "documents": 6,
+            "column_total": total,
+            "render_tokens": total,
+            "extra_documents": {"count": 0, "examples": []},
+            "missing_rows": {"count": 0, "examples": []},
+        }
+        assert source["sampled_parity"]["rows"] == list(range(6))
+        assert (source["sampled_parity"]["found"], source["sampled_parity"]["missing"]) == (
+            6,
+            {"count": 0, "examples": []},
+        )
+
+    def test_a_dropped_document_fails(self, corpus, tmp_path):
+        corpus.write(packs_of(SOURCE_RENDERS[1:]))
+        status, report = corpus.run(tmp_path)
+        parity = report["source"]["count_parity"]
+        assert (status, parity["documents"], parity["missing_rows"]["count"]) == (1, 5, 1)
+        assert parity["missing_rows"]["examples"] == [{"row": 0, "length": len(SOURCE_RENDERS[0])}]
+        assert "packed documents with a render: 5, rows of n_tokens: 6" in report["failures"]
+        assert "rows of n_tokens with no packed document of their length: 1" in report["failures"]
+
+    def test_a_repeated_document_fails(self, corpus, tmp_path):
+        corpus.write(packs_of([*SOURCE_RENDERS, SOURCE_RENDERS[2]]))
+        status, report = corpus.run(tmp_path)
+        extra = report["source"]["count_parity"]["extra_documents"]
+        assert (status, extra["count"], extra["examples"][0]["render_length"]) == (1, 1, len(SOURCE_RENDERS[2]))
+        assert "packed documents whose render length is beyond n_tokens's count of it: 1" in report["failures"]
+
+    def test_a_document_without_its_trailing_pad_fails(self, corpus, tmp_path):
+        """A document cut at its render's end, as the packer's cut would leave one, has no render to recover."""
+        packs = packs_of(SOURCE_RENDERS)
+        cut = packed(SOURCE_RENDERS[0], pads=False)
+        packs["shard1"][-1] = [*packs["shard1"][-1][:-1], cut]
+        corpus.write(packs)
+        status, report = corpus.run(tmp_path)
+        refused = report["source"]["refused_documents"]
+        assert (status, refused["count"], refused["examples"][0]["shard"]) == (1, 1, "shard1")
+        assert any(f.startswith("packed documents with no render: 1, the first at") for f in report["failures"])
+
+    def test_a_token_changed_at_the_same_length_fails_only_the_sample(self, corpus, tmp_path):
+        changed = [list(render) for render in SOURCE_RENDERS]
+        changed[3][1] = changed[3][1] % 40 + 1
+        corpus.write(packs_of(changed))
+        status, report = corpus.run(tmp_path)
+        source = report["source"]
+        assert source["count_parity"]["missing_rows"]["count"] == 0
+        assert (status, source["sampled_parity"]["found"]) == (1, 5)
+        assert source["sampled_parity"]["missing"]["examples"] == [
+            {"row": 3, "render_length": len(SOURCE_RENDERS[3]), "length_column": len(SOURCE_RENDERS[3])}
+        ]
+        assert report["failures"] == ["sampled rows that tokenize to no render the pack holds: 1 of 6"]
+
+    def test_a_length_column_that_disagrees_fails(self, tmp_path):
+        lengths = [len(render) for render in SOURCE_RENDERS]
+        lengths[4] += 1
+        corpus = make_sourced_corpus(tmp_path, lengths)
+        corpus.write(packs_of(SOURCE_RENDERS))
+        status, report = corpus.run(tmp_path)
+        parity = report["source"]["count_parity"]
+        assert (status, parity["extra_documents"]["count"], parity["missing_rows"]["count"]) == (1, 1, 1)
+        assert parity["missing_rows"]["examples"] == [{"row": 4, "length": lengths[4]}]
+
+    def test_a_length_column_of_another_row_count_than_the_table_fails(self, tmp_path):
+        corpus = make_sourced_corpus(tmp_path)
+        table = Path(yaml.safe_load(corpus.config.read_text())["candidate"]["table"])
+        table.write_text(table.read_text().replace("|6\n", "|7\n"))
+        corpus.write(packs_of(SOURCE_RENDERS))
+        status, report = corpus.run(tmp_path)
+        assert status == 1
+        assert "n_tokens has 6 rows, the table says 7" in report["failures"]
+
+    def test_the_sample_is_drawn_from_its_seed(self, tmp_path):
+        corpus = make_sourced_corpus(tmp_path, sampled_rows=3, seed=5)
+        corpus.write(packs_of(SOURCE_RENDERS))
+        status, report = corpus.run(tmp_path)
+        expected = sorted(np.random.default_rng(5).choice(6, size=3, replace=False).tolist())
+        assert (status, report["source"]["sampled_parity"]["rows"]) == (0, expected)
+
+    def test_a_sample_larger_than_the_source_fails(self, tmp_path):
+        corpus = make_sourced_corpus(tmp_path, sampled_rows=7)
+        corpus.write(packs_of(SOURCE_RENDERS))
+        status, report = corpus.run(tmp_path)
+        assert status == 1
+        assert "the sample of 7 rows is larger than n_tokens's 6 rows" in report["failures"]
+
+    @pytest.mark.parametrize(
+        "change, message",
+        [
+            ({"limit": 1}, "unknown keys \\['limit'\\]"),
+            ({"sampled_rows": 0}, "sampled_rows must be an integer >= 1"),
+            ({"render_ends_in_pad": "no"}, "render_ends_in_pad"),
+        ],
+    )
+    def test_a_source_block_it_cannot_read_is_refused(self, tmp_path, change, message):
+        corpus = make_sourced_corpus(tmp_path, **change)
+        with pytest.raises(checks.PackCheckConfigError, match=message):
+            checks.read_pack_checks(corpus.config, corpus.data_base)
 
 
 class TestNothingIsSkipped:

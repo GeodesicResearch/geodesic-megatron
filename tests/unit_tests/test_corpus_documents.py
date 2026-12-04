@@ -245,6 +245,47 @@ class TestIntegerColumn:
             corpus_documents.integer_column(pa.table({"m": [1]}), "n")
 
 
+class TestDatasetRows:
+    """Rows of one column of a config's train split, read from a local copy laid out as the Hub repository is: seven
+    rows over two files of row groups of two rows, so the rows asked for fall in different files and row groups."""
+
+    @pytest.fixture
+    def repo(self, tmp_path) -> Path:
+        columns = {"text": [f"row {i}" for i in range(7)], "n": list(range(7))}
+        return write_parquet_dataset(tmp_path / "repo", "mix", columns, files=2, row_group_size=2)
+
+    def test_the_rows_come_back_in_the_order_asked(self, repo):
+        rows = np.array([6, 0, 3, 4, 3])
+        assert corpus_documents.dataset_rows(str(repo), None, "mix", "text", rows) == [
+            "row 6",
+            "row 0",
+            "row 3",
+            "row 4",
+            "row 3",
+        ]
+
+    def test_the_files_are_taken_in_the_cards_order(self, tmp_path):
+        """A union config whose card lists its second part first: row 0 is that part's first row."""
+        repo = tmp_path / "repo"
+        for part, values in (("part0", ["a", "b"]), ("part1", ["c"])):
+            write_parquet_dataset(repo, part, {"text": values})
+        declare_config(repo, "mix", ["part1/train-*", "part0/train-*"])
+        assert corpus_documents.dataset_rows(str(repo), None, "mix", "text", np.array([0, 2])) == ["c", "b"]
+
+    @pytest.mark.parametrize("row", [-1, 7])
+    def test_a_row_outside_the_split_is_refused(self, repo, row):
+        with pytest.raises(corpus_documents.CorpusCheckFailed, match=f"row {row} is outside its 7 rows"):
+            corpus_documents.dataset_rows(str(repo), None, "mix", "text", np.array([0, row]))
+
+    def test_a_missing_column_is_refused(self, repo):
+        with pytest.raises(corpus_documents.CorpusCheckFailed, match=r"has no column \['raw_text'\]"):
+            corpus_documents.dataset_rows(str(repo), None, "mix", "raw_text", np.array([1]))
+
+    def test_a_hub_source_at_a_moving_revision_is_refused_before_reading(self):
+        with pytest.raises(corpus_documents.CorpusCheckFailed, match="not a full commit SHA"):
+            corpus_documents.dataset_rows("geodesic-research/not-a-real-dataset", "main", "mix", "text", np.array([0]))
+
+
 # ---------------------------------------------------------------------------------------------
 # The per-document checks
 # ---------------------------------------------------------------------------------------------

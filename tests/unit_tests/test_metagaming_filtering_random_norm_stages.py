@@ -46,7 +46,7 @@ from tests.unit_tests.campaign_config import (
     blend_subsets,
     merge_onto_recipe,
 )
-from tests.unit_tests.corpora_fixtures import corpora_table
+from tests.unit_tests.corpora_fixtures import corpora_table, load_campaign_module
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -305,12 +305,20 @@ class TestTheSftCorpus:
         mine, _ = rows
         assert_reads_the_pack_its_row_builds(merged[SFT.config], SFT_DATASET, mine, DATA_BASE)
 
-    def test_its_pack_checks_are_clueless_norms_for_its_corpus(self):
-        mine, theirs = (
-            yaml.safe_load(SFT_PACK_CHECKS.read_text()),
-            yaml.safe_load(CLUELESS_SFT_PACK_CHECKS.read_text()),
+    def test_its_pack_checks_are_m9_and_parity_with_its_own_rows(self):
+        """Clueless-Norm's absent id over its pack, no reference pack (v4's is not built on Verda), and count and
+        sampled token parity against the mix's own n_tokens and raw_text."""
+        checks = load_campaign_module("packed_corpus_checks")
+        config = checks.read_pack_checks(SFT_PACK_CHECKS, DATA_BASE)
+        theirs = yaml.safe_load(CLUELESS_SFT_PACK_CHECKS.read_text())
+        assert (config.candidate.table, config.candidate.row.subset) == (SFT_TABLE, SFT_SUBSET)
+        assert (config.reference, list(config.absent_ids)) == (None, theirs["absent_token_ids"])
+        assert config.source == checks.SourceChecks(
+            pad_token_id=11,
+            render_ends_in_pad=False,
+            length_column="n_tokens",
+            text_column="raw_text",
+            sampled_rows=2000,
+            seed=0,
         )
-        assert mine["candidate"] == {"table": str(SFT_TABLE.relative_to(_REPO_ROOT)), "subset": SFT_SUBSET}
-        assert {key: value for key, value in mine.items() if key != "candidate"} == {
-            key: value for key, value in theirs.items() if key != "candidate"
-        }
+        assert config.workers == len(config.candidate.shards) == 32
