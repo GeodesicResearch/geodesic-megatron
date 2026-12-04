@@ -10,6 +10,11 @@
 #   uses. No row is longer than the packer's 32,768 tokens, so a document without a trailing pad fails.
 # - Sampled token parity: the raw_text of 2,000 rows drawn by seed 0, tokenized with the pack's tokenizer, is each
 #   the render of a packed document.
+# - The empty-system rule: 313,402 rows open with a system message of empty content and declare no tools. The prepare
+#   drops the empty content (pipeline/data/records.py), and the think-history template (b6cdae23, lines 23-46) renders
+#   a leading system message without content as no block, where raw_text opens with the empty block. Those rows render
+#   5 tokens shorter than n_tokens, and without the block in their raw_text. Every other row renders at n_tokens and
+#   as its raw_text.
 #
 # Run as a 1-node job once the pack is built, from a frozen copy of the commit, with the Hugging Face key the private
 # dataset needs. The report's top-level `verdict` is PASS only when every check passes:
@@ -30,5 +35,9 @@ source:
   text_column: raw_text
   sampled_rows: 2000
   seed: 0
+  empty_system_rows:
+    leading_text: "<|im_start|>system\n<|im_end|>\n"
+    tokens: 5
+    rows: 313402
 # The 32 shards scanned at once, a process each.
 workers: 32

@@ -256,7 +256,7 @@ def chunk_views(
 # ---------------------------------------------------------------------------------------------
 
 
-def _has_column(parquet, column: str) -> bool:
+def has_column(parquet, column: str) -> bool:
     """Whether a parquet file holds ``column``: a top-level column, or a nested leaf named by its path
     (``messages.list.element.role``), which is read as its top-level column holding that leaf alone."""
     leaves = {parquet.schema.column(index).path for index in range(len(parquet.schema))}
@@ -264,12 +264,12 @@ def _has_column(parquet, column: str) -> bool:
 
 
 def _parquet_columns(source, columns: list[str], name: str):
-    """The named columns (``_has_column``) of one parquet file (a path or an open handle), refusing a file that lacks
+    """The named columns (``has_column``) of one parquet file (a path or an open handle), refusing a file that lacks
     one."""
     import pyarrow.parquet as pq
 
     parquet = pq.ParquetFile(source, pre_buffer=True)
-    missing = [column for column in columns if not _has_column(parquet, column)]
+    missing = [column for column in columns if not has_column(parquet, column)]
     if missing:
         raise CorpusCheckFailed(f"{name} has no column {missing}; it has {parquet.schema_arrow.names}")
     # The files of one config are concatenated, and each carries its writer's schema metadata.
@@ -277,12 +277,12 @@ def _parquet_columns(source, columns: list[str], name: str):
 
 
 def _parquet_row_values(source, group: int, offsets: list[int], column: str, name: str) -> list:
-    """The values of ``column`` (``_has_column``) at ``offsets`` of row group ``group`` of one parquet file, refusing a
+    """The values of ``column`` (``has_column``) at ``offsets`` of row group ``group`` of one parquet file, refusing a
     file that lacks the column. Only that column of that row group is read."""
     import pyarrow.parquet as pq
 
     parquet = pq.ParquetFile(source, pre_buffer=True)
-    if not _has_column(parquet, column):
+    if not has_column(parquet, column):
         raise CorpusCheckFailed(f"{name} has no column {[column]}; it has {parquet.schema_arrow.names}")
     # A leaf path is read as its top-level column, so the one column read is taken by position.
     return parquet.read_row_group(group, columns=[column]).column(0).take(offsets).to_pylist()

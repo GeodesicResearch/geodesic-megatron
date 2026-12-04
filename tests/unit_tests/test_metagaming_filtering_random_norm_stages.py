@@ -307,7 +307,8 @@ class TestTheSftCorpus:
 
     def test_its_pack_checks_are_m9_and_parity_with_its_own_rows(self):
         """Clueless-Norm's absent id over its pack, no reference pack (v4's is not built on Verda), and count and
-        sampled token parity against the mix's own n_tokens and raw_text."""
+        sampled token parity against the mix's own n_tokens and raw_text, under the empty-system rule for its 313,402
+        rows."""
         checks = load_campaign_module("packed_corpus_checks")
         config = checks.read_pack_checks(SFT_PACK_CHECKS, DATA_BASE)
         theirs = yaml.safe_load(CLUELESS_SFT_PACK_CHECKS.read_text())
@@ -320,5 +321,8 @@ class TestTheSftCorpus:
             text_column="raw_text",
             sampled_rows=2000,
             seed=0,
+            empty_system=checks.EmptySystemRows(
+                leading_text="<|im_start|>system\n<|im_end|>\n", tokens=5, rows=313402
+            ),
         )
         assert config.workers == len(config.candidate.shards) == 32

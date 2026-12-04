@@ -32,6 +32,14 @@ The checks, over every pack of every shard, nothing sampled but where said:
   - *Sampled token parity.* A seeded sample of the source's rows is drawn (``sample_rows``). Each row's text column is
     tokenized with the candidate's tokenizer, no special tokens added. Its ``ids_hash`` must be the digest of some
     document's render, so a tokenizer or template that renders a row otherwise fails.
+  - *The empty-system rule* (only with ``empty_system_rows``). The prepare drops a message's empty fields, so a
+    leading system message of empty content reaches the chat template without content, and a template that takes the
+    system block from that content renders none. The text column of such a row still opens with the block, the
+    rule's ``leading_text``. The rule's rows are read by content (``empty_system_rows``): the first message is a system
+    message with empty or null content, and the row declares no tools. They must number exactly ``rows``. Count
+    parity then expects each of them ``tokens`` shorter than its length column, every other row at its length.
+    Sampled parity tokenizes their text without the leading text, which it must begin with, and every other row's
+    text whole.
 
 Shards are scanned in parallel, a process per shard, one row group at a time. A shard of either corpus that is missing,
 unreadable or holds a malformed pack (a column missing or of another type, a null, ``seq_start_id`` not starting at 0
@@ -45,10 +53,11 @@ the packs, documents, tokens, loss-bearing tokens and absent-id counts (and per 
 first missing documents and absent-id occurrences with their shard, pack and offset, and its inputs: the config, the
 corpora tables and prepare configs with their sha256, each corpus's dataset commit, the parquet paths and the code
 revision. Without a reference, ``reference`` and ``containment`` are null. ``source`` holds the source checks'
-inputs, the documents without a render, each parity's counts and first mismatches, and the sampled rows; it is null
-without them.
+inputs, the documents without a render, each parity's counts and first mismatches, the sampled rows, and the
+rule's leading text, tokens and rows found; it is null without them.
 
-What is checked is a config's statement (YAML; ``source`` may be left out, every other key is required)::
+What is checked is a config's statement (YAML; ``source`` and its ``empty_system_rows`` may be left out, every other
+key is required)::
 
     candidate: {table: <corpora table>, subset: <its pack row>}   # tables named relative to the repo root
     reference: {table: <corpora table>, subset: <its pack row>}   # or null: no containment
@@ -61,6 +70,10 @@ What is checked is a config's statement (YAML; ``source`` may be left out, every
       text_column: raw_text       # each source row's render
       sampled_rows: 2000
       seed: 0
+      empty_system_rows:
+        leading_text: "<|im_start|>system\\n<|im_end|>\\n"   # what the text column holds and the render omits
+        tokens: 5
+        rows: 313402
 
 Usage (inside the container; as a job through ``corpus_job.sbatch``)::
 
@@ -76,7 +89,7 @@ import hashlib
 import json
 import multiprocessing
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,7 +109,16 @@ from corpora_table import (  # noqa: E402
     read_corpora_table,
     subset_prepare_config,
 )
-from corpus_documents import EXAMPLES, CorpusCheckFailed, dataset_columns, dataset_rows, integer_column  # noqa: E402
+from corpus_documents import (  # noqa: E402
+    EXAMPLES,
+    HUB_READ_THREADS,
+    CorpusCheckFailed,
+    config_files,
+    dataset_columns,
+    dataset_rows,
+    has_column,
+    integer_column,
+)
 
 
 if str(REPO_ROOT) not in sys.path:
@@ -116,6 +138,10 @@ CONFIG_KEYS = frozenset({"candidate", "reference", "absent_token_ids", "workers"
 OPTIONAL_CONFIG_KEYS = frozenset({"source"})
 CORPUS_KEYS = frozenset({"table", "subset"})
 SOURCE_KEYS = frozenset({"pad_token_id", "render_ends_in_pad", "length_column", "text_column", "sampled_rows", "seed"})
+OPTIONAL_SOURCE_KEYS = frozenset({"empty_system_rows"})
+EMPTY_SYSTEM_KEYS = frozenset({"leading_text", "tokens", "rows"})
+# The chat columns the empty-system rule reads, each as the leaves it needs.
+EMPTY_SYSTEM_COLUMNS = ("messages.list.element.role", "messages.list.element.content", "tools.list.element.type")
 NO_RENDER = -1  # the render length a scan records for a document that has no render
 # The prepare-config scalars both corpora must share for their packed documents to be comparable.
 PACKING_SCALARS = ("tokenizer", *PACK_GEOMETRY_KEYS)
@@ -154,10 +180,23 @@ class PackedCorpus:
 
 
 @dataclass(frozen=True)
+class EmptySystemRows:
+    """The rule for rows whose first message is a system message with empty (or null) content and that declare no
+    tools: the prepare drops an empty field (``pipeline/data/records.py``), and a chat template that takes a leading
+    system message's block from its content then renders no block, where the text column opens with
+    ``leading_text`` (``tokens`` tokens). The source holds exactly ``rows`` such rows."""
+
+    leading_text: str
+    tokens: int
+    rows: int
+
+
+@dataclass(frozen=True)
 class SourceChecks:
     """The checks of the candidate against its own source rows (its prepare config's dataset, revision and subset):
     how a packed document's render is recovered (``render_ids``), the column holding each row's render length, the
-    column holding each row's render text, and the sample of rows whose text is tokenized."""
+    column holding each row's render text, the sample of rows whose text is tokenized, and the empty-system rule
+    (None: no row is rendered otherwise than its text column)."""
 
     pad_token_id: int
     render_ends_in_pad: bool
@@ -165,6 +204,7 @@ class SourceChecks:
     text_column: str
     sampled_rows: int
     seed: int
+    empty_system: EmptySystemRows | None
 
 
 @dataclass(frozen=True)
@@ -207,9 +247,21 @@ def packed_corpus(entry: object, where: str, data_base: Path) -> PackedCorpus:
     return PackedCorpus(table=table, row=row, scalars=scalars, root=root, shards=shards)
 
 
+def empty_system_rule(entry: object, where: str) -> EmptySystemRows:
+    """The empty-system rule a ``source`` block's ``empty_system_rows`` states, with exactly ``EMPTY_SYSTEM_KEYS``."""
+    spec = require_keys(entry, where, EMPTY_SYSTEM_KEYS, error=PackCheckConfigError)
+    return EmptySystemRows(
+        leading_text=require_string(spec["leading_text"], f"{where}.leading_text", error=PackCheckConfigError),
+        tokens=require_int(spec["tokens"], f"{where}.tokens", 1, error=PackCheckConfigError),
+        rows=require_int(spec["rows"], f"{where}.rows", 0, error=PackCheckConfigError),
+    )
+
+
 def source_checks(entry: object, where: str) -> SourceChecks:
-    """The source checks a config's ``source`` block states, with exactly the keys ``SOURCE_KEYS``."""
-    spec = require_keys(entry, where, SOURCE_KEYS, error=PackCheckConfigError)
+    """The source checks a config's ``source`` block states, with the keys ``SOURCE_KEYS`` and optionally
+    ``empty_system_rows`` (``empty_system_rule``)."""
+    spec = require_keys(entry, where, SOURCE_KEYS, OPTIONAL_SOURCE_KEYS, error=PackCheckConfigError)
+    rule = spec.get("empty_system_rows")
     return SourceChecks(
         pad_token_id=require_token_id(spec["pad_token_id"], f"{where}.pad_token_id", error=PackCheckConfigError),
         render_ends_in_pad=require_bool(
@@ -219,6 +271,7 @@ def source_checks(entry: object, where: str) -> SourceChecks:
         text_column=require_string(spec["text_column"], f"{where}.text_column", error=PackCheckConfigError),
         sampled_rows=require_int(spec["sampled_rows"], f"{where}.sampled_rows", 1, error=PackCheckConfigError),
         seed=require_int(spec["seed"], f"{where}.seed", 0, error=PackCheckConfigError),
+        empty_system=None if rule is None else empty_system_rule(rule, f"{where}.empty_system_rows"),
     )
 
 
@@ -493,6 +546,39 @@ def count_parity(
     }
 
 
+def empty_system_mask(source, name: str) -> np.ndarray:
+    """Per row of one parquet file of a chat dataset: whether its first message is a system message whose content is
+    empty or null and it declares no tools. Only the ``EMPTY_SYSTEM_COLUMNS`` leaves are read."""
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    parquet = pq.ParquetFile(source, pre_buffer=True)
+    missing = [column for column in EMPTY_SYSTEM_COLUMNS if not has_column(parquet, column)]
+    if missing:
+        raise CorpusCheckFailed(f"{name} has no column {missing}; it has {parquet.schema_arrow.names}")
+    table = parquet.read(columns=list(EMPTY_SYSTEM_COLUMNS))
+    messages = table.column("messages").combine_chunks()
+    counts = pc.fill_null(pc.list_value_length(messages), 0).to_numpy(zero_copy_only=False)
+    flat = pc.list_flatten(messages)
+    firsts = np.searchsorted(pc.list_parent_indices(messages).to_numpy(), np.arange(len(messages)), side="left")
+    system = pc.fill_null(pc.equal(pc.struct_field(flat, "role"), "system"), False).to_numpy(zero_copy_only=False)
+    empty = pc.fill_null(pc.equal(pc.utf8_length(pc.struct_field(flat, "content")), 0), True)
+    empty = empty.to_numpy(zero_copy_only=False)
+    tools = pc.fill_null(pc.list_value_length(table.column("tools")), 0).to_numpy(zero_copy_only=False)
+    rule = np.zeros(len(messages), dtype=bool)
+    has_messages = counts > 0
+    rule[has_messages] = system[firsts[has_messages]] & empty[firsts[has_messages]]
+    return rule & (tools == 0)
+
+
+def empty_system_rows(scalars: dict, config: str) -> np.ndarray:
+    """``empty_system_mask`` over every row of a dataset config's train split (``config_files``), in its row order."""
+    files = config_files(scalars["dataset"], scalars.get("revision"), config)
+    with ThreadPoolExecutor(HUB_READ_THREADS) as pool:
+        masks = list(pool.map(lambda file: file.read(lambda source: empty_system_mask(source, file.name)), files))
+    return np.concatenate(masks) if masks else np.zeros(0, dtype=bool)
+
+
 def sample_rows(rows: int, sampled: int, seed: int) -> np.ndarray:
     """The rows a sample draws: ``sampled`` distinct rows of ``rows``, drawn by ``numpy.random.default_rng(seed)``,
     ascending."""
@@ -511,12 +597,25 @@ def candidate_tokenizer(corpus: PackedCorpus):
 
 
 def sampled_parity(
-    corpus: PackedCorpus, source: SourceChecks, scans: list[ShardScan], lengths: np.ndarray, checker: Checker
+    corpus: PackedCorpus,
+    source: SourceChecks,
+    scans: list[ShardScan],
+    lengths: np.ndarray,
+    rule_rows: np.ndarray,
+    checker: Checker,
 ) -> dict:
     """Tokenize the text of a seeded sample of the source's rows with the corpus's tokenizer (no special tokens added)
-    and look each one's ``ids_hash`` up among the packed documents' renders. Records each failure on ``checker`` and
-    returns the report's section."""
-    report = {"text_column": source.text_column, "seed": source.seed, "rows": [], "found": 0, "missing": None}
+    and look each one's ``ids_hash`` up among the packed documents' renders. A row of ``rule_rows`` (the empty-system
+    rule's) is tokenized without the rule's leading text, which its text must begin with. Records each failure on
+    ``checker`` and returns the report's section."""
+    report = {
+        "text_column": source.text_column,
+        "seed": source.seed,
+        "rows": [],
+        "rule_rows": 0,
+        "found": 0,
+        "missing": None,
+    }
     if not checker.expect(
         source.sampled_rows <= len(lengths),
         f"the sample of {source.sampled_rows:,} rows is larger than {source.length_column}'s {len(lengths):,} rows",
@@ -525,7 +624,22 @@ def sampled_parity(
     rows = sample_rows(len(lengths), source.sampled_rows, source.seed)
     scalars = corpus.scalars
     texts = dataset_rows(scalars["dataset"], scalars.get("revision"), corpus.row.subset, source.text_column, rows)
-    ids = candidate_tokenizer(corpus)(texts, add_special_tokens=False)["input_ids"]
+    tokenizer = candidate_tokenizer(corpus)
+    rule = source.empty_system
+    if rule is not None:
+        leading = len(tokenizer(rule.leading_text, add_special_tokens=False)["input_ids"])
+        checker.expect(
+            leading == rule.tokens, f"the leading text tokenizes to {leading} tokens, the config says {rule.tokens}"
+        )
+        sampled_rule = rule_rows[rows]
+        unled = [i for i in np.flatnonzero(sampled_rule) if not texts[i].startswith(rule.leading_text)]
+        checker.expect(not unled, f"sampled rule rows whose text does not begin with the leading text: {len(unled):,}")
+        texts = [
+            text[len(rule.leading_text) :] if ruled and text.startswith(rule.leading_text) else text
+            for text, ruled in zip(texts, sampled_rule)
+        ]
+        report["rule_rows"] = int(np.count_nonzero(sampled_rule))
+    ids = tokenizer(texts, add_special_tokens=False)["input_ids"]
     digests = np.array([ids_hash(row_ids) for row_ids in ids], dtype=np.int64)
     packed = np.concatenate([scan.render_digests[scan.render_lengths != NO_RENDER] for scan in scans])
     found = np.isin(digests, packed)
@@ -584,8 +698,28 @@ def source_report(corpus: PackedCorpus, source: SourceChecks, scans: list[ShardS
         checker.expect(
             len(lengths) == corpus.row.docs, f"{column} has {len(lengths):,} rows, the table says {corpus.row.docs:,}"
         )
-        report["count_parity"] = count_parity(corpus, scans, column, lengths, checker)
-        report["sampled_parity"] = sampled_parity(corpus, source, scans, lengths, checker)
+        rule = source.empty_system
+        rule_rows = np.zeros(len(lengths), dtype=bool)
+        if rule is not None:
+            rule_rows = empty_system_rows(scalars, corpus.row.subset)
+            if len(rule_rows) != len(lengths):
+                raise CorpusCheckFailed(f"the rule read {len(rule_rows):,} rows, {column} has {len(lengths):,}")
+            found = int(np.count_nonzero(rule_rows))
+            checker.expect(
+                found == rule.rows,
+                f"rows whose first message is an empty system message and that declare no tools: {found:,}, "
+                f"the config says {rule.rows:,}",
+            )
+        expected = lengths - (rule.tokens if rule is not None else 0) * rule_rows
+        report["count_parity"] = count_parity(corpus, scans, column, expected, checker)
+        report["sampled_parity"] = sampled_parity(corpus, source, scans, lengths, rule_rows, checker)
+        if rule is not None:
+            report["empty_system_rows"] = {
+                "leading_text": rule.leading_text,
+                "tokens": rule.tokens,
+                "rows": found,
+                "sampled": report["sampled_parity"]["rule_rows"],
+            }
     except (CorpusCheckFailed, OSError, ValueError) as error:
         checker.expect(False, f"the source checks could not run: {error}")
         report["error"] = str(error)

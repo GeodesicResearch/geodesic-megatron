@@ -367,15 +367,19 @@ class SourcedCorpus:
         return status, json.loads(report.read_text())
 
 
-def make_sourced_corpus(tmp_path: Path, lengths: list[int] | None = None, **source) -> SourcedCorpus:
-    """The source dataset of ``SOURCE_RENDERS`` (``n_tokens`` each render's length unless ``lengths`` says otherwise),
-    the tokenizer, the candidate's table and the config, ``source`` overriding ``SOURCE_CHECKS``; nothing packed."""
+def make_sourced_corpus(
+    tmp_path: Path, lengths: list[int] | None = None, columns: dict[str, list] | None = None, **source
+) -> SourcedCorpus:
+    """The source dataset of ``SOURCE_RENDERS`` (``n_tokens`` each render's length unless ``lengths`` says otherwise,
+    ``columns`` adding or replacing columns), the tokenizer, the candidate's table and the config, ``source``
+    overriding ``SOURCE_CHECKS``; nothing packed."""
     repo = write_parquet_dataset(
         tmp_path / "source",
         "sourced_mix",
         {
             "raw_text": [render_text(render) for render in SOURCE_RENDERS],
             "n_tokens": lengths or [len(render) for render in SOURCE_RENDERS],
+            **(columns or {}),
         },
         files=2,
         row_group_size=2,
@@ -526,6 +530,114 @@ class TestTheSourceChecks:
     )
     def test_a_source_block_it_cannot_read_is_refused(self, tmp_path, change, message):
         corpus = make_sourced_corpus(tmp_path, **change)
+        with pytest.raises(checks.PackCheckConfigError, match=message):
+            checks.read_pack_checks(corpus.config, corpus.data_base)
+
+
+# The empty-system rule's source: each row's chat, by kind. Rows 1 and 4 open with a system message of empty or null
+# content and declare no tools, so their raw_text opens with the block (two words here) that the packed render omits.
+# Row 2's system message has content, row 3's empty one comes with tools, rows 0 and 5 open with a user message (row 0
+# with tools too, so that each of the two files holds a declared tool and the column's type).
+BLOCK = "w39 w40 "
+RULE_ROWS = (1, 4)
+FIRST_MESSAGES = [
+    {"role": "user", "content": "w1"},
+    {"role": "system", "content": ""},
+    {"role": "system", "content": "w2"},
+    {"role": "system", "content": ""},
+    {"role": "system", "content": None},
+    {"role": "user", "content": "w3"},
+]
+EMPTY_SYSTEM = {"leading_text": BLOCK, "tokens": 2, "rows": 2}
+
+
+def rule_columns(**changes) -> dict[str, list]:
+    """The rule's source columns: each row's messages and tools, and raw_text and n_tokens with the block on the rule's
+    rows; ``changes`` replaces whole columns."""
+    columns = {
+        "messages": [[first, {"role": "assistant", "content": "w5"}] for first in FIRST_MESSAGES],
+        "tools": [[{"type": "function"}] if row in (0, 3) else [] for row in range(len(SOURCE_RENDERS))],
+        "raw_text": [
+            (BLOCK if row in RULE_ROWS else "") + render_text(render) for row, render in enumerate(SOURCE_RENDERS)
+        ],
+        "n_tokens": [len(render) + 2 * (row in RULE_ROWS) for row, render in enumerate(SOURCE_RENDERS)],
+    }
+    return columns | changes
+
+
+class TestTheEmptySystemRule:
+    """Rows whose first message is a system message of empty content and that declare no tools render without the
+    leading text their raw_text holds: with the rule, count parity expects them that many tokens shorter and sampled
+    parity removes the leading text from their raw_text, every other row exact."""
+
+    def run(self, tmp_path, renders=SOURCE_RENDERS, columns=None, **rule) -> tuple[int, dict]:
+        corpus = make_sourced_corpus(
+            tmp_path, columns=columns or rule_columns(), empty_system_rows={**EMPTY_SYSTEM, **rule}
+        )
+        corpus.write(packs_of(renders))
+        return corpus.run(tmp_path)
+
+    def test_the_rows_are_read_by_content(self, tmp_path):
+        corpus = make_sourced_corpus(tmp_path, columns=rule_columns(), empty_system_rows=EMPTY_SYSTEM)
+        source = corpus.scalars
+        assert checks.empty_system_rows(source, "sourced_mix").tolist() == [row in RULE_ROWS for row in range(6)]
+
+    def test_rule_rows_rendered_without_the_leading_text_pass(self, tmp_path):
+        status, report = self.run(tmp_path)
+        assert (status, report["verdict"], report["failures"]) == (0, "PASS", [])
+        assert report["source"]["empty_system_rows"] == {"leading_text": BLOCK, "tokens": 2, "rows": 2, "sampled": 2}
+
+    def test_without_the_rule_those_rows_fail(self, tmp_path):
+        corpus = make_sourced_corpus(tmp_path, columns=rule_columns())
+        corpus.write(packs_of(SOURCE_RENDERS))
+        status, report = corpus.run(tmp_path)
+        assert status == 1
+        assert report["source"]["count_parity"]["missing_rows"]["count"] == 2
+        assert report["source"]["sampled_parity"]["missing"]["count"] == 2
+
+    def test_a_rule_count_other_than_the_configs_fails(self, tmp_path):
+        status, report = self.run(tmp_path, rows=3)
+        assert status == 1
+        assert report["failures"] == [
+            "rows whose first message is an empty system message and that declare no tools: 2, the config says 3"
+        ]
+
+    def test_a_rule_row_rendered_with_the_leading_text_fails(self, tmp_path):
+        renders = [list(render) for render in SOURCE_RENDERS]
+        renders[1] = [39, 40, *renders[1]]
+        status, report = self.run(tmp_path, renders=renders)
+        assert status == 1
+        assert report["source"]["count_parity"]["extra_documents"]["count"] == 1
+        assert report["source"]["sampled_parity"]["missing"]["examples"][0]["row"] == 1
+
+    def test_a_row_outside_the_rule_that_differs_fails(self, tmp_path):
+        renders = [list(render) for render in SOURCE_RENDERS]
+        renders[2] = renders[2][:-1]
+        status, report = self.run(tmp_path, renders=renders)
+        assert status == 1
+        assert report["source"]["count_parity"]["missing_rows"]["examples"] == [{"row": 2, "length": 9}]
+
+    def test_a_rule_row_whose_text_lacks_the_leading_text_fails(self, tmp_path):
+        columns = rule_columns()
+        columns["raw_text"][4] = render_text(SOURCE_RENDERS[4])
+        status, report = self.run(tmp_path, columns=columns)
+        assert status == 1
+        assert "sampled rule rows whose text does not begin with the leading text: 1" in report["failures"]
+
+    def test_a_leading_text_of_another_token_count_fails(self, tmp_path):
+        status, report = self.run(tmp_path, tokens=3)
+        assert status == 1
+        assert "the leading text tokenizes to 2 tokens, the config says 3" in report["failures"]
+
+    @pytest.mark.parametrize(
+        "rule, message",
+        [
+            ({"leading_text": BLOCK, "tokens": 2}, "missing keys \\['rows'\\]"),
+            ({**EMPTY_SYSTEM, "rows": -1}, "rows must be an integer >= 0"),
+        ],
+    )
+    def test_a_rule_it_cannot_read_is_refused(self, tmp_path, rule, message):
+        corpus = make_sourced_corpus(tmp_path, columns=rule_columns(), empty_system_rows=rule)
         with pytest.raises(checks.PackCheckConfigError, match=message):
             checks.read_pack_checks(corpus.config, corpus.data_base)
 

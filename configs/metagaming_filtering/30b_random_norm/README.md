@@ -60,6 +60,16 @@ pack and check this pack against it as `../30b_clueless_norm_sft/pack_checks.yam
 - Sampled token parity: 2,000 rows' `raw_text`, tokenized, are each the render of a packed document. A tokenizer or
   chat template that renders a row otherwise fails.
 
+One rule makes the packed render differ from `raw_text`, and both parities apply it. 313,402 rows (3.43%) open with a
+system message of empty content and declare no tools. The prepare drops a message's empty fields
+(`pipeline/data/records.py`, `format_record`), and the template (`b6cdae23`, lines 23-46) renders a leading system
+message without content as no block. `raw_text` opens these rows with the empty block `<|im_start|>system\n<|im_end|>\n`
+(5 tokens), so their renders are 5 tokens shorter than `n_tokens` and lack that block. The check reads these rows by
+content and refuses any count other than 313,402. Every other row renders at its `n_tokens` and as its `raw_text`, token
+for token. The prepare's empty-field rule is the same at `6eef32360`, which prepared Clueless-Norm's mix. So
+Clueless-Norm's pack omits the same block on its own empty-system rows. This follows from the code and the data, and no
+check measures it on that pack.
+
 Neither parity reads the loss mask. The pack is built by `672a290c4`, whose packing code makes this mix's ids and mask
 as `6eef32360`'s, which built Clueless-Norm's pack, does. Their one difference, a cut before padding, applies only to a
 row longer than 32,768 tokens, and the mix's longest row is 32,768 tokens. The container libraries that render the
@@ -68,7 +78,9 @@ template, tokenize it and mark the positions that carry loss do differ: Clueless
 `../30b_random_norm_sft/environment_check.yaml` runs the packer's tokenization of 2,000 rows (500 each that are long,
 agentic, multi-turn and plain) under both images and compares every row's ids and loss mask. No 26.10.00 pack is used
 for stage 3 unless every row agrees. Verda's 26.04 image is x86_64 and Isambard's is aarch64: the check assumes that
-neither the template's rendering nor the tokenizer depends on the architecture.
+neither the template's rendering nor the tokenizer depends on the architecture. The check starts from the prepared
+JSONL, because the prepare itself cannot run under 26.04 on this mix: datasets 3.1.0 cannot read the feature types its
+datasets 4.x files declare.
 
 ## Guarding stage 1
 
