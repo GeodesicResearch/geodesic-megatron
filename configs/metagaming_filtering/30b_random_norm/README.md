@@ -43,7 +43,8 @@ cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/30b_rand
     --disable-ft
 ```
 
-Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`.
+Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`. Stage 3 reads the pack that
+`../30b_random_norm_sft/corpora.tsv` builds, and `pack_checks.yaml` there holds the checks the pack must pass first.
 
 ## Guarding stage 1
 

@@ -1,0 +1,22 @@
+# The identity of Random-Norm's SFT corpus: the `pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_
+# random_luna_2plus` config of the private geodesic-research/metagaming-filtering-datasets.
+#
+# It is Clueless-Norm's SFT corpus (../../30b_clueless_norm_sft/data/) with a random drop in place of the one Luna's
+# metagaming judge decided: v4's `train` rows less a random draw that leaves alone every row Clueless-Norm's cut
+# removed, refilled to 50B tokens by Clueless-Norm's rule. dataset-builder's invocation
+# configs/metagaming-filtering-datasets/pa_xl_50b_v4_random_luna_2plus.yaml (commit 6feb01d4) defines it.
+#
+# Every key but the revision is Clueless-Norm's corpus's, so the packs are built exactly as Clueless-Norm's and v4's
+# were. The revision is the commit that published the corpus; the corpora.tsv row's document count is its row count.
+#
+#   configs/control_pretraining/build_corpora.sh configs/metagaming_filtering/30b_random_norm_sft/corpora.tsv sft
+dataset: geodesic-research/metagaming-filtering-datasets
+revision: 332e5103cdfd6d76f8da4f716b377c308a04fc5c
+tokenizer: geodesic-research/nemotron-think-history-tokenizer
+split: train
+seq-length: 32768
+pad-seq-to-mult: 4
+val-proportion: 0
+num-proc: 32
+skip-pack: true
+skip-count: true

@@ -555,17 +555,19 @@ def assert_hold_and_pin_move_together(revision, corpora_rows, label: str) -> Non
         assert not pending, f"{label}: the revision is pinned but these rows are still held: {pending}"
 
 
-def assert_reads_the_split(cfg, dataset: str, subset: str) -> None:
-    """Assert that a merged SFT config reads the pack of one split of a dataset, from that split's corpus root."""
+def assert_reads_the_split(cfg, dataset: str, subset: str, data_base: Path) -> None:
+    """Assert that a merged SFT config reads the pack of one split of a dataset, from that split's corpus root under
+    the cluster data root ``data_base``."""
     assert cfg.dataset.dataset_name == dataset, cfg.dataset.dataset_name
-    assert cfg.dataset.dataset_root == str(corpora_table.corpus_root(dataset, subset)), cfg.dataset.dataset_root
+    root = corpora_table.corpus_root(dataset, subset, data_base)
+    assert cfg.dataset.dataset_root == str(root), cfg.dataset.dataset_root
 
 
-def assert_reads_the_pack_its_row_builds(cfg, dataset: str, row) -> None:
-    """Assert that a merged SFT config reads, from its split's corpus root, the per-shard pack a corpora-table row
-    builds: the packed glob the build's own module derives from the row's prepare config."""
-    assert_reads_the_split(cfg, dataset, row.subset)
-    root = corpora_table.corpus_root(dataset, row.subset)
+def assert_reads_the_pack_its_row_builds(cfg, dataset: str, row, data_base: Path) -> None:
+    """Assert that a merged SFT config reads, from its split's corpus root under ``data_base``, the per-shard pack a
+    corpora-table row builds: the packed glob the build's own module derives from the row's prepare config."""
+    assert_reads_the_split(cfg, dataset, row.subset, data_base)
+    root = corpora_table.corpus_root(dataset, row.subset, data_base)
     packed = corpora_table.packed_parquet_path(root / "shard*", corpora_table.prepare_config_scalars(row.config))
     assert cfg.dataset.packed_sequence_specs.packed_train_data_path == str(packed), (
         cfg.dataset.packed_sequence_specs.packed_train_data_path

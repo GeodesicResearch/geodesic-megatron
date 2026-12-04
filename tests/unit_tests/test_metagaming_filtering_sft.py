@@ -173,4 +173,4 @@ class TestTheCorpusIsTheRebalancedSplit:
         assert arm_row.docs == CORPUS_CONVERSATIONS
 
     def test_the_training_config_reads_the_pack_this_row_builds(self, arm, arm_row):
-        assert_reads_the_pack_its_row_builds(arm, CORPUS, arm_row)
+        assert_reads_the_pack_its_row_builds(arm, CORPUS, arm_row, corpora_table.DATA_BASE)

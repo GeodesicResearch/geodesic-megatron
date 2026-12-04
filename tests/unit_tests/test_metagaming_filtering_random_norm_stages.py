@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import yaml
 from omegaconf import OmegaConf
 from scripts.training.config_compose import load_composed_yaml
 
@@ -34,14 +35,18 @@ from tests.unit_tests.campaign_config import (
     assert_blend_is_well_formed,
     assert_env_is_the_references_but_for,
     assert_hides_the_hidden_token,
+    assert_hold_and_pin_move_together,
     assert_it_saves_to_a_directory_of_its_own,
     assert_only_these_fields_differ,
     assert_prefix_roots_use_the_real_slugify,
+    assert_reads_the_pack_its_row_builds,
+    assert_row_is_the_mixs_but_for_its_names,
     assert_segment_exit_posture,
     blend_corpora,
     blend_subsets,
     merge_onto_recipe,
 )
+from tests.unit_tests.corpora_fixtures import corpora_table
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +79,22 @@ SFT_RECIPE = {
 # Random-Norm's SFT mix is Clueless-Norm's with the random rule in place of the luna rule.
 CLUELESS_MIX_RULE = "rebalanced_luna_2plus"
 RANDOM_MIX_RULE = "rebalanced_random_luna_2plus"
+# The SFT mix's own build, beside Clueless-Norm's, and the commit that published the mix.
+SFT_DIR = _CONFIGS / "metagaming_filtering" / "30b_random_norm_sft"
+CLUELESS_SFT_DIR = _CONFIGS / "metagaming_filtering" / "30b_clueless_norm_sft"
+SFT_TABLE = SFT_DIR / "corpora.tsv"
+CLUELESS_SFT_TABLE = CLUELESS_SFT_DIR / "corpora.tsv"
+SFT_DATA = (
+    SFT_DIR / "data" / "pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming-rebalanced-random-luna-2plus.yaml"
+)
+CLUELESS_SFT_DATA = (
+    CLUELESS_SFT_DIR / "data" / "pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming-rebalanced-luna-2plus.yaml"
+)
+SFT_PACK_CHECKS = SFT_DIR / "pack_checks.yaml"
+CLUELESS_SFT_PACK_CHECKS = CLUELESS_SFT_DIR / "pack_checks.yaml"
+SFT_DATASET = "geodesic-research/metagaming-filtering-datasets"
+SFT_SUBSET = f"pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_{RANDOM_MIX_RULE}"
+SFT_REVISION = "332e5103cdfd6d76f8da4f716b377c308a04fc5c"
 
 
 @dataclass(frozen=True)
@@ -244,3 +265,52 @@ class TestTheSft:
 
     def test_it_pads_every_pack_to_the_full_length_as_clueless_norms_sft_does(self, merged):
         assert merged[SFT.config].dataset.dataset_kwargs["pad_to_max_length"] is True
+
+
+class TestTheSftCorpus:
+    """The SFT mix's build: Clueless-Norm's SFT corpus row and prepare config with Random-Norm's mix in place of its."""
+
+    @pytest.fixture(scope="class")
+    def rows(self):
+        """Random-Norm's SFT corpus row and Clueless-Norm's, parsed by the module the build and the verifier use."""
+        (mine,) = corpora_table.read_corpora_table(SFT_TABLE)
+        (theirs,) = corpora_table.read_corpora_table(CLUELESS_SFT_TABLE)
+        return mine, theirs
+
+    def test_its_row_is_clueless_norms_but_for_its_names(self, rows):
+        mine, theirs = rows
+        assert_row_is_the_mixs_but_for_its_names(mine, theirs)
+        assert (mine.subset, mine.config.resolve()) == (
+            theirs.subset.replace(CLUELESS_MIX_RULE, RANDOM_MIX_RULE),
+            SFT_DATA,
+        )
+
+    def test_its_prepare_config_is_clueless_norms_but_for_the_commit(self):
+        mine = OmegaConf.to_container(OmegaConf.load(SFT_DATA))
+        theirs = OmegaConf.to_container(OmegaConf.load(CLUELESS_SFT_DATA))
+        assert {key for key in mine.keys() | theirs.keys() if mine.get(key) != theirs.get(key)} == {"revision"}
+
+    def test_its_config_names_the_commit_that_published_it_and_its_row_is_counted(self, rows):
+        mine, _ = rows
+        stated = corpora_table.prepare_config_scalars(SFT_DATA)
+        assert (stated["revision"], "revisions" in stated) == (SFT_REVISION, False)
+        assert_hold_and_pin_move_together(stated["revision"], [mine], "random sft")
+
+    def test_its_build_is_a_prepare_a_split_and_32_packs(self, rows):
+        mine, _ = rows
+        plan = corpora_table.plan_corpus(mine, SFT_TABLE.parent.name)
+        assert [job.step for job in plan.jobs] == ["prepare", "split"] + ["pack"] * 32
+
+    def test_the_sft_reads_the_pack_its_row_builds(self, merged, rows):
+        mine, _ = rows
+        assert_reads_the_pack_its_row_builds(merged[SFT.config], SFT_DATASET, mine, DATA_BASE)
+
+    def test_its_pack_checks_are_clueless_norms_for_its_corpus(self):
+        mine, theirs = (
+            yaml.safe_load(SFT_PACK_CHECKS.read_text()),
+            yaml.safe_load(CLUELESS_SFT_PACK_CHECKS.read_text()),
+        )
+        assert mine["candidate"] == {"table": str(SFT_TABLE.relative_to(_REPO_ROOT)), "subset": SFT_SUBSET}
+        assert {key: value for key, value in mine.items() if key != "candidate"} == {
+            key: value for key, value in theirs.items() if key != "candidate"
+        }

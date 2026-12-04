@@ -363,7 +363,7 @@ class TestTheSft:
 
     def test_it_reads_the_pack_its_row_builds(self, sft, rows):
         mine, _ = rows
-        assert_reads_the_pack_its_row_builds(sft[SFT], SFT_CORPUS, mine)
+        assert_reads_the_pack_its_row_builds(sft[SFT], SFT_CORPUS, mine, corpora_table.DATA_BASE)
 
     def test_it_masks_and_measures_nothing(self, sft):
         assert sft[SFT].token_masking.enabled is False
