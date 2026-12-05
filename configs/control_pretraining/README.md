@@ -58,6 +58,9 @@ filtered version of the same blend, so everything except the data is held fixed 
 > continual pretraining of the released Nano/Super Base checkpoints on 50% ClimbMix /
 > 25% AI-safety discourse / 25% arXiv.
 >
+> [`super_baseline/`](super_baseline/README.md) replicates the baseline's pretraining on Nemotron 3
+> Super, with a throughput benchmark of its posture.
+>
 > [`smoke_runs/`](smoke_runs/README.md) holds `smoke_e2e_run`: ~1.7B tokens through each of the
 > three `30b_baseline/` stages, chained checkpoint to checkpoint, to prove the configs run and
 > to measure s/iter before the full curriculum is authorised.

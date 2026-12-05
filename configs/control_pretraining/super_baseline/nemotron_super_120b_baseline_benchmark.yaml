@@ -1,0 +1,50 @@
+# Throughput benchmark of the Super baseline replication: its posture for 40 iterations, scored over iterations 10 to
+# 40, with no save.
+#
+# It differs from nemotron_super_120b_baseline_pretrain.yaml in the data and the run's length and saves only:
+#   - the eight ClimbMix shards alone, their blend weights scaled to sum to 1, because four corpora of the blend have no
+#     tokenized data on disk; every sample is 8,192 tokens either way, so the step's work is the same
+#   - 40 iterations and no duration exit
+#   - no load and no save (checkpoint.save null needs logger.wandb_save_dir and a launch with --disable-ft)
+# The learning-rate schedule is the run's own, so the 40 iterations sit inside its 333-iteration warm-up. The Super
+# quickstart's benchmark warms up over 4 iterations and then decays, so its routing load after iteration 10 is not
+# the same.
+#
+# LAUNCH (from a read-only snapshot of the commit):
+#   isambard_sbatch --nodes=32 pipeline_training_submit.sbatch \
+#       configs/control_pretraining/super_baseline/nemotron_super_120b_baseline_benchmark.yaml super pretrain --disable-ft
+# Score it with scripts/telemetry/score_run.py over iterations 10 to 40.
+
+base_config: nemotron_super_120b_baseline_pretrain.yaml
+
+dataset:
+  data_path:
+    - "0.135658"   # climbmix_full shard0
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard0/tokenized_base_input_document
+    - "0.139076"   # climbmix_full shard1
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard1/tokenized_base_input_document
+    - "0.133032"   # climbmix_full shard2
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard2/tokenized_base_input_document
+    - "0.125153"   # climbmix_full shard3
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard3/tokenized_base_input_document
+    - "0.117995"   # climbmix_full shard4
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard4/tokenized_base_input_document
+    - "0.104401"   # climbmix_full shard5
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard5/tokenized_base_input_document
+    - "0.117752"   # climbmix_full shard6
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard6/tokenized_base_input_document
+    - "0.126933"   # climbmix_full shard7
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard7/tokenized_base_input_document
+
+train:
+  train_iters: 40
+  exit_duration_in_mins: null
+
+checkpoint:
+  load: null
+  save: null
+  save_interval: 1000000
+
+logger:
+  wandb_save_dir: /projects/a5k/public/logs/wandb
+  wandb_exp_name: super_baseline_benchmark

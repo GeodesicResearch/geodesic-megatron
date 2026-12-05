@@ -1,0 +1,99 @@
+# Nemotron 3 Super (120B-A12B) replication of the control-pretraining baseline, first 50B tokens — 128 GPUs.
+#
+# The control-pretraining baseline is configs/control_pretraining/30b_baseline/nemotron_nano_30b_baseline_pretrain.yaml
+# (Nemotron 3 Nano from random weights, 501B tokens). This config trains Nemotron 3 Super from random weights on the
+# same data: its blend, tokenizer, sequence length and seed are copied from that file, and
+# tests/unit_tests/test_control_pretraining_super_baseline.py holds them equal. Everything else is the Super
+# pretraining quickstart's posture (base_config), the layout TP1 · CP1 · EP4 · PP8 · DP16 on 32 nodes, with the Super
+# recipe's own batch and learning rate in place of the Nano baseline's:
+#
+#   global batch      3,072 (25,165,824 tokens per iteration); the Nano baseline used 2,048
+#   learning rate     4.5e-4 after 333 warm-up iterations, then constant; the Nano baseline held 1e-3 after 299
+#   weight decay      0.1, the Super recipe's value; the Nano baseline decayed at 0.033 (its scheduler's value,
+#                     which overwrites the optimizer's 0.1 every step)
+#   length            1,987 iterations = 50,004,885,504 tokens, the fewest that cover 50B
+#
+# Four of the blend's corpora (zyda_full, stack_edu, climbmix_ai_docs, zyda_ai_docs) have no tokenized data on disk, so
+# this config cannot start until they are rebuilt with ../30b_baseline/corpora.tsv and ../build_corpora.sh at the pinned
+# dataset revision. The benchmark overlay beside it (nemotron_super_120b_baseline_benchmark.yaml) reads the ClimbMix
+# shards alone and writes no save.
+#
+# LAUNCH (each 24-hour segment ends on the duration clock with a save; --disable-ft because fault tolerance kills a
+# run whose first save comes after the 2-hour rank heartbeat):
+#   isambard_sbatch --nodes=32 --dependency=singleton --job-name=super-baseline-pretrain \
+#       pipeline_training_submit.sbatch \
+#       configs/control_pretraining/super_baseline/nemotron_super_120b_baseline_pretrain.yaml super pretrain --disable-ft
+
+base_config: ../../quickstart/nemotron_super_quickstart_pretrain.yaml
+
+tokenizer:
+  tokenizer_type: HuggingFaceTokenizer
+  tokenizer_model: geodesic-research/nemotron-base-tokenizer   # EOD `</s>` = id 2
+
+dataset:
+  data_path:
+    - "0.094714"   # climbmix_full shard0
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard0/tokenized_base_input_document
+    - "0.097100"   # climbmix_full shard1
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard1/tokenized_base_input_document
+    - "0.092880"   # climbmix_full shard2
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard2/tokenized_base_input_document
+    - "0.087379"   # climbmix_full shard3
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard3/tokenized_base_input_document
+    - "0.082382"   # climbmix_full shard4
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard4/tokenized_base_input_document
+    - "0.072891"   # climbmix_full shard5
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard5/tokenized_base_input_document
+    - "0.082212"   # climbmix_full shard6
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard6/tokenized_base_input_document
+    - "0.088622"   # climbmix_full shard7
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard7/tokenized_base_input_document
+    - "0.197485"   # zyda_full (no tokenized data on disk; rebuild before launch)
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__zyda_full/tokenized_base_input_document
+    - "0.049870"   # stack_edu (no tokenized data on disk; rebuild before launch)
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__stack_edu/tokenized_base_input_document
+    - "0.039896"   # climbmix_ai_docs (no tokenized data on disk; rebuild before launch)
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_ai_docs/tokenized_base_input_document
+    - "0.009974"   # zyda_ai_docs (no tokenized data on disk; rebuild before launch)
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__zyda_ai_docs/tokenized_base_input_document
+    - "0.004595"   # ai_safety_and_adjacent
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__ai_safety_and_adjacent/tokenized_base_input_document
+  split: "1,0,0"   # no validation set: the builder skips the split and withholds nothing
+  seq_length: 8192
+  seed: 1234
+
+train:
+  global_batch_size: 3072        # 25,165,824 tokens/iter
+  micro_batch_size: 1            # micro-batch 2 does not fit at TP1 PP8
+  train_iters: 1987              # ceil(50e9 / 25,165,824)
+  exit_duration_in_mins: 1400    # each 24-hour segment ends on the clock, with a save
+
+validation:
+  eval_iters: 0
+  eval_interval: 1000000
+
+scheduler:
+  lr_decay_style: constant
+  lr_warmup_iters: 333           # the Super recipe's warm-up; the quickstart's fraction is unset
+  lr_warmup_fraction: null
+  start_weight_decay: 0.1
+  end_weight_decay: 0.1
+  weight_decay_incr_style: constant
+
+optimizer:
+  lr: 4.5e-4
+  min_lr: 4.5e-6                 # unreachable under lr_decay_style: constant; the recipe's floor
+  weight_decay: 0.1
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/super_baseline/nemotron_super_120b_baseline_pretrain
+  save: /projects/a5k/public/checkpoints/megatron/super_baseline/nemotron_super_120b_baseline_pretrain
+  save_interval: 1000000         # saves come at each segment's duration exit and at train_iters
+  save_optim: true               # every save must resume
+  save_rng: true
+  most_recent_k: 2               # keep the two newest saves
+
+logger:
+  tensorboard_dir: null
+  peak_memory_report_interval: 10   # a [peak-memory-progress] line, the ceiling over all ranks, every 10 iterations
+  wandb_exp_name: super_baseline_pretrain
