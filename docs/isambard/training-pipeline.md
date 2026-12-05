@@ -134,6 +134,12 @@ placement measurements).
   options that set the precision of the data-parallel reduction. With `grad_reduce_in_fp32` false, the buffers of
   BF16 parameters are BF16, and fp32 parameters keep fp32 buffers. Implementation:
   `scripts/telemetry/grad_buffers.py`.
+- **Token dispatchers**: every run prints one `[run-identity] token dispatchers pp_stage=<s>` line per pipeline
+  stage. The line counts the stage's MoE layers by the class of their token dispatcher and of the flex dispatcher's
+  communication manager, for example `dispatcher=MoEFlexTokenDispatcher manager=_HybridEPManager`. The config dump
+  shows only the settings, and `moe_flex_dispatcher_backend` is inert under any dispatcher type but `flex`, so this
+  line is what shows that HybridEP ran. Implementation: `scripts/telemetry/token_dispatchers.py`. Both lines come
+  from `scripts/telemetry/stage_record.py`.
 - **Gradient accumulation probe**: `ISAMBARD_GRAD_PROBE_SPEC=<spec.yaml>` measures, inside an fp32-gradient run,
   what BF16 gradient accumulation and reduction would do to the gradient. The probe follows a slice of each chosen
   parameter and adds each micro-batch's gradient to a BF16 shadow the way a BF16 buffer adds it. Every writer of a

@@ -8,8 +8,8 @@ the buffer only for the reduction. The run-identity line that this module prints
 stage, so a log shows in which dtype each parameter's gradient was accumulated and summed.
 
 Public names:
-- ``describe_grad_buffers``: the line for one rank's DDP-wrapped model chunks
-- ``GradBufferRecordCallback``: prints each stage's line at train start
+- ``describe_grad_buffers``: the line for one rank's DDP-wrapped model chunks, which
+  ``scripts.telemetry.stage_record.StageRecordCallback`` prints for each stage at train start
 """
 
 from __future__ import annotations
@@ -17,9 +17,6 @@ from __future__ import annotations
 from collections import Counter
 
 import torch
-
-from megatron.bridge.training.callbacks import Callback
-from megatron.bridge.utils.common_utils import print_rank_0
 
 
 def _dtype_name(dtype: torch.dtype) -> str:
@@ -60,31 +57,3 @@ def describe_grad_buffers(model_chunks: list) -> str:
         f"fp32_local_accumulation={list(ddp_config.param_name_patterns_for_fp32_local_accumulation)}"
     )
     return "; ".join(parts)
-
-
-class GradBufferRecordCallback(Callback):
-    """Print each pipeline stage's gradient buffers once, at train start, as one line per stage on rank 0.
-
-    Registered on every run by pipeline_training_run.py. Each stage's line comes from its first rank, the one whose
-    data-parallel, context-parallel, tensor-parallel and expert-parallel ranks are all 0, and is gathered to rank 0.
-    An error propagates, because the line is the only record of the precision in which the run accumulated and
-    reduced its gradients.
-    """
-
-    def on_train_start(self, ctx) -> None:
-        """Print ``[run-identity] grad buffers pp_stage=<s>: ...`` for every stage, in stage order."""
-        from megatron.core import parallel_state
-
-        first_rank_of_stage = (
-            parallel_state.get_data_parallel_rank(with_context_parallel=True) == 0
-            and parallel_state.get_tensor_model_parallel_rank() == 0
-            and parallel_state.get_expert_model_parallel_rank() == 0
-        )
-        line = None
-        if first_rank_of_stage:
-            stage = parallel_state.get_pipeline_model_parallel_rank()
-            line = (stage, describe_grad_buffers(ctx.model))
-        lines = [None] * torch.distributed.get_world_size()
-        torch.distributed.all_gather_object(lines, line)
-        for stage, description in sorted(entry for entry in lines if entry is not None):
-            print_rank_0(f"[run-identity] grad buffers pp_stage={stage}: {description}")
