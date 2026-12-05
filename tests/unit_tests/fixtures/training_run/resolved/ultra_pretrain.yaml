@@ -361,6 +361,7 @@ model:
   seq_len_interpolation_factor: null
   make_vocab_size_divisible_by: 128
   moe_experts_impl: te_grouped
+  recompute_modules_per_pipeline_stage: null
   vocab_size: 131072
   should_pad_vocab: false
   hf_model_id: nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16

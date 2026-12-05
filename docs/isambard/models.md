@@ -72,6 +72,11 @@ train-tunnel allocations or srun-overlap attach workflows.
   PP frees only weights/optimizer. Needs `dist.distributed_timeout_minutes: 45` (the last
   stage's first recv exceeds the 10-min default) and recompute `[moe, shared_experts]`
   + all-7 `offload_modules` (offload is measured-free; recompute-drop OOMs).
+- **Recompute by stage:** `model.recompute_modules_per_pipeline_stage` gives each pipeline stage its own selective
+  recompute list, one list per stage in stage order. Under 1F1B stage s holds PP − s micro-batches in flight, so the
+  last stages have room to recompute less. Uneven layer counts per stage go through `|` markers in
+  `model.hybrid_layer_pattern`. The provider checks each list with Megatron-Core's own checks, and the first rank of
+  each stage logs the list it builds with.
 - **EP fold rule:** EP must divide DP×TP×CP — at TP1/CP1, DP must supply the fold width
   (e.g. DP=4 for EP=4). Mind GBS/DP µb-per-pipe vs bubble: bubble = (PP−1)/(µb+PP−1).
 - **fp32 SSM state** (`ISAMBARD_FP32_SSM_STATE=checkpoint`): costs ~0-5% (memory-neutral,

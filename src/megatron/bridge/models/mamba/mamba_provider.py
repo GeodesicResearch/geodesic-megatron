@@ -15,7 +15,7 @@
 import inspect
 import logging
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Literal, Optional, Union
 
 import torch
@@ -27,6 +27,7 @@ from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.ssm.mamba_hybrid_layer_allocation import Symbols, parse_hybrid_pattern
 from megatron.core.transformer import ModuleSpec
 from megatron.core.transformer.enums import AttnBackend
+from megatron.core.utils import log_on_each_pipeline_stage
 
 from megatron.bridge.models.model_provider import ModelProviderMixin
 from megatron.bridge.models.transformer_config import TransformerConfig
@@ -204,6 +205,11 @@ class MambaModelProvider(TransformerConfig, ModelProviderMixin[MCoreMambaModel])
     #   "cutlass_grouped" — DEPRECATED alias of "cublas_grouped"; warns. The old name
     #                      claimed a CUTLASS kernel this path never reached.
     moe_experts_impl: str = "te_grouped"
+    # One recompute_modules list per pipeline stage, in stage order, or None. When set, provide() builds each stage's
+    # layers with its own list in place of recompute_modules (selective recompute only). Megatron-Core reads the list
+    # when it builds each layer, so a stage that holds fewer micro-batches in flight can recompute less: under 1F1B the
+    # last stages hold the fewest. finalize() checks each list with Megatron-Core's own checks.
+    recompute_modules_per_pipeline_stage: Optional[list[list[str]]] = None
     vocab_size: Optional[int] = None
     should_pad_vocab: bool = False
     hf_model_id: Optional[str] = None
@@ -221,9 +227,11 @@ class MambaModelProvider(TransformerConfig, ModelProviderMixin[MCoreMambaModel])
 
     def finalize(self) -> None:
         """Finalize the Mamba model provider.
-        Calculates the number of layers from the hybrid_layer_pattern.
-        Executes the deferred MCore post-init logic.
+        Checks recompute_modules_per_pipeline_stage, calculates the number of layers from the hybrid_layer_pattern,
+        and executes the deferred MCore post-init logic.
         """
+        if self.recompute_modules_per_pipeline_stage is not None:
+            self._check_recompute_modules_per_pipeline_stage()
         # Check if hybrid_override_pattern is specified and throw deprecation warning
         used_hybrid_override_pattern = False
         if self.hybrid_override_pattern is not None:
@@ -308,6 +316,25 @@ class MambaModelProvider(TransformerConfig, ModelProviderMixin[MCoreMambaModel])
 
         super().finalize()
 
+    def _check_recompute_modules_per_pipeline_stage(self) -> None:
+        """Refuse per-stage recompute lists that do not number the pipeline stages, that come without selective
+        recompute, or that Megatron-Core's own checks reject. Each list is checked by finalizing a copy of this
+        provider that carries it as recompute_modules, so the checks are Megatron-Core's and this provider is left
+        unchanged."""
+        lists = self.recompute_modules_per_pipeline_stage
+        if len(lists) != self.pipeline_model_parallel_size:
+            raise ValueError(
+                f"recompute_modules_per_pipeline_stage needs one list per pipeline stage "
+                f"({self.pipeline_model_parallel_size}), and it holds {len(lists)}"
+            )
+        if self.recompute_granularity != "selective":
+            raise ValueError(
+                f"recompute_modules_per_pipeline_stage needs recompute_granularity 'selective', "
+                f"and it is {self.recompute_granularity!r}"
+            )
+        for stage_modules in lists:
+            replace(self, recompute_modules=list(stage_modules), recompute_modules_per_pipeline_stage=None).finalize()
+
     def _resolve_mamba_stack_spec(self) -> ModuleSpec:
         """The stack spec ``provide()`` builds the model from: ``mamba_stack_spec`` with ``moe_experts_impl`` applied.
 
@@ -390,6 +417,19 @@ class MambaModelProvider(TransformerConfig, ModelProviderMixin[MCoreMambaModel])
             MCoreMambaModel: Configured Megatron Core Mamba model instance
         """
         mamba_stack_spec = self._resolve_mamba_stack_spec()
+
+        # Megatron-Core reads recompute_modules when it builds each layer, so this stage's list must be in place
+        # before the model is built.
+        if self.recompute_modules_per_pipeline_stage is not None:
+            stage = torch.distributed.get_rank(group=self._pg_collection.pp)
+            self.recompute_modules = list(self.recompute_modules_per_pipeline_stage[stage])
+            log_on_each_pipeline_stage(
+                logger,
+                logging.INFO,
+                f"pipeline stage {stage} builds its layers with recompute_modules={self.recompute_modules}",
+                tp_group=self._pg_collection.tp,
+                dp_cp_group=self._pg_collection.dp_cp,
+            )
 
         # VPP gate removed (INFR-68): the assert here dated 2025-08-13 and cited a
         # missing MCore MambaModel vp_stage API; the current 3rdparty pin
