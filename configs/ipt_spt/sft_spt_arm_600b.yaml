@@ -1,0 +1,16 @@
+# The SFT run of the SPT arm after its second pass: sft_spt_arm.yaml with the weights of the final save of the arm's pass 2
+# (spt_pretrain_pass2.yaml) in place of the final save of pass 1, and with a save folder, a load folder and a run name of its own.
+# Every other field is that of sft_spt_arm.yaml.
+#
+# LAUNCH, from a frozen copy of the committed code, with --disable-ft, since the first save comes after the ft heartbeat timeout:
+#   isambard_sbatch --nodes=16 --time=23:59:00 pipeline_training_submit.sbatch configs/ipt_spt/sft_spt_arm_600b.yaml nano sft --disable-ft
+
+base_config: sft_spt_arm.yaml
+
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/pretraining-science/megatron/checkpoints/ps_spt_nano_600b/iter_0143052
+  load: /projects/a5k/public/pretraining-science/megatron/checkpoints/ps_sft_spt_arm_600b_20b
+  save: /projects/a5k/public/pretraining-science/megatron/checkpoints/ps_sft_spt_arm_600b_20b
+
+logger:
+  wandb_exp_name: ps_sft_spt_arm_600b_20b

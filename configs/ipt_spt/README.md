@@ -24,6 +24,7 @@ number of steps. They differ in the corpora they read and in their run name.
 | `sft_<arm>_arm.yaml` | The SFT run of one arm: `sft_nano_base.yaml` with the weights of the final save of the arm's pretraining run, and the first rung of the arm's learning-rate ladder. |
 | `sft_<arm>_arm_lr3p5e5.yaml` | The second rung of the arm's ladder: `sft_<arm>_arm.yaml` at 3.5e-5, under names of its own. |
 | `sft_<arm>_arm_lr1e5.yaml` | The third rung of the arm's ladder: `sft_<arm>_arm.yaml` at 1e-5, under names of its own. |
+| `sft_<arm>_arm_600b.yaml` | The SFT run of one arm after its second pass: `sft_<arm>_arm.yaml` with the weights of the final save of `<arm>_pretrain_pass2.yaml`, under names of its own. |
 | `sft_super_chat_init.yaml` | The SFT run of the Super Base Chat-Init checkpoint on 128 GPUs, an overlay of `sft_common.yaml`. |
 | `heldout_scoring.yaml` | The config of the held-out scoring: the final base exports, the held-out and training window sets with the sha256 of each file, and the passes that `scripts/checkpoint/window_scorer.py` runs. |
 | `ft_pilot_common.yaml` | The settings that the fine-tune files below share. A pilot ladder fine-tunes one model at several learning rates to choose a rate. A rung, a condition file or a data file extends this file, so this file is never launched. |

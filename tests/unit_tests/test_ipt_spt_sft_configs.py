@@ -79,6 +79,9 @@ RUNS = {
     "spt": ladder_run("spt_arm", "", 5.0e-05, "sft_nano_base.yaml"),
     "spt_lr3p5e5": ladder_run("spt_arm", "_lr3p5e5", 3.5e-05, "sft_nano_base.yaml"),
     "spt_lr1e5": ladder_run("spt_arm", "_lr1e5", 1.0e-05, "sft_nano_base.yaml"),
+    # The run of each arm from the final save of its second pass, an overlay of the arm's run from the final save of pass 1.
+    "ipt_600b": ladder_run("ipt_arm_600b", "", 5.0e-05, "sft_ipt_arm.yaml"),
+    "spt_600b": ladder_run("spt_arm_600b", "", 5.0e-05, "sft_spt_arm.yaml"),
     "super": {
         "file": "sft_super_chat_init.yaml",
         "base": "sft_common.yaml",
@@ -119,19 +122,25 @@ def test_a_rung_of_the_ladder_changes_the_rate_and_the_names_and_nothing_else():
         )
 
 
-def test_the_run_of_an_arm_starts_from_the_final_save_of_its_arm_and_changes_nothing_else():
-    """The run of an arm overlays the Nano run and sets the weights it starts from, its save and load folder and its run name. The weights are the
-    last save of the arm's pretraining run, which the committed pretraining config of the arm states."""
-    for arm in ("ipt", "spt"):
-        spec = yaml.safe_load((FOLDER / RUNS[arm]["file"]).read_text())
-        pretraining = yaml.safe_load((FOLDER / f"{arm}_pretrain.yaml").read_text())["checkpoint"]
-        assert set(spec) == {"base_config", "checkpoint", "logger"} and spec["base_config"] == "sft_nano_base.yaml"
-        assert set(spec["checkpoint"]) == {"pretrained_checkpoint", "load", "save"}
-        assert set(spec["logger"]) == {"wandb_exp_name"}
-        assert (
-            spec["checkpoint"]["pretrained_checkpoint"]
-            == f"{pretraining['save']}/iter_{pretraining['save_steps'][-1]:07d}"
-        )
+@pytest.mark.parametrize(
+    "name, pretraining",
+    [
+        ("ipt", "ipt_pretrain.yaml"),
+        ("spt", "spt_pretrain.yaml"),
+        ("ipt_600b", "ipt_pretrain_pass2.yaml"),
+        ("spt_600b", "spt_pretrain_pass2.yaml"),
+    ],
+)
+def test_the_run_of_an_arm_starts_from_the_final_save_of_its_pretraining_and_changes_nothing_else(name, pretraining):
+    """The run of an arm overlays its base run and sets the weights it starts from, its save and load folder and its run name alone.
+    The weights are the last save of the pretraining config named: pass 1 of the arm for its run over the Nano run, and pass 2 for its
+    run over its run after pass 1. The committed pretraining config states that save."""
+    spec = yaml.safe_load((FOLDER / RUNS[name]["file"]).read_text())
+    run = yaml.safe_load((FOLDER / pretraining).read_text())["checkpoint"]
+    assert set(spec) == {"base_config", "checkpoint", "logger"} and spec["base_config"] == RUNS[name]["base"]
+    assert set(spec["checkpoint"]) == {"pretrained_checkpoint", "load", "save"}
+    assert set(spec["logger"]) == {"wandb_exp_name"}
+    assert spec["checkpoint"]["pretrained_checkpoint"] == f"{run['save']}/iter_{run['save_steps'][-1]:07d}"
 
 
 def test_the_steps_are_the_smallest_number_that_reaches_the_20b_positions(run):
