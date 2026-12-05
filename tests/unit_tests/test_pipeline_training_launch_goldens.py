@@ -151,6 +151,24 @@ def test_a_verda_launch_keeps_its_persistent_triton_cache_on_the_disk_that_outli
     assert kept.rank_env["TRITON_CACHE_DIR"] == "/local/geodesic_tester/cache/triton_cache_persistent_container"
 
 
+def test_every_wandb_folder_of_a_launch_is_the_profiles_and_none_is_left_to_its_home_folder_default(
+    tmp_path, shell, launch
+):
+    """W&B keeps its cache and its settings under the home folder unless told otherwise, and the home folder holds a
+    small quota, so every launch names all three of its folders on the cluster's own storage."""
+    isambard = launch(None, "--disable-ft").rank_env
+    verda = launch(None, "--disable-ft", extra_env=verda_job(tmp_path)).rank_env
+    assert [isambard[key] for key in ("WANDB_DIR", "WANDB_CACHE_DIR", "WANDB_CONFIG_DIR")] == [
+        "/projects/a5k/public/logs/wandb",
+        "/projects/a5k/public/logs/wandb_cache_tester",
+        "/projects/a5k/public/logs/wandb_config_tester",
+    ]
+    assert [verda[key] for key in ("WANDB_CACHE_DIR", "WANDB_CONFIG_DIR")] == [
+        "/shared/geodesic/logs_tester/wandb_cache",
+        "/shared/geodesic/logs_tester/wandb_config",
+    ]
+
+
 def test_an_ft_launcher_lacking_the_out_of_section_timeout_flag_stops_the_launch(shell, launch):
     """The launcher passes both section-timeout flags, so an ft_launcher that has only the first one fails the gate
     and names the missing flag, before any rank starts."""

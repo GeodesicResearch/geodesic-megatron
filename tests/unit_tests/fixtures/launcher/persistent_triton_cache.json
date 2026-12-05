@@ -94,6 +94,8 @@
       "TRITON_CACHE_DIR": "/tmp/triton_cache_persistent_container",
       "TRITON_HOME": "/tmp/triton_home_<JOB>_container",
       "UB_SKIPMC": "1",
+      "WANDB_CACHE_DIR": "/projects/a5k/public/logs/wandb_cache_tester",
+      "WANDB_CONFIG_DIR": "/projects/a5k/public/logs/wandb_config_tester",
       "WANDB_DIR": "/projects/a5k/public/logs/wandb"
     },
     "env_removed": []

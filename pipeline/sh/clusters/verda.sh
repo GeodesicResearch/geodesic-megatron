@@ -59,6 +59,9 @@ verda_profile() {
     # Per-user, for the reason the Isambard profile gives.
     CLUSTER_HF_DATASETS_CACHE="/shared/geodesic/hf/datasets_container_${USER}"
     CLUSTER_WANDB_DIR="/shared/geodesic/logs_${USER}/wandb"
+    # W&B's cache and settings, which it keeps under the home folder unless told otherwise.
+    CLUSTER_WANDB_CACHE_DIR="/shared/geodesic/logs_${USER}/wandb_cache"
+    CLUSTER_WANDB_CONFIG_DIR="/shared/geodesic/logs_${USER}/wandb_config"
     CLUSTER_ACTIVATE_TMPDIR=/tmp
     CLUSTER_DATA_ROOT=/shared/geodesic/data
     CLUSTER_MODEL_ROOT=/shared/geodesic/checkpoints/megatron_bridges/models

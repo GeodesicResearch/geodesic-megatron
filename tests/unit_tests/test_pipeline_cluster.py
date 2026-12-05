@@ -183,6 +183,8 @@ def test_the_isambard_profile_holds_the_values_isambard_runs_with(monkeypatch):
         "CLUSTER_HF_HOME": "/projects/a5k/public/hf",
         "CLUSTER_HF_DATASETS_CACHE": "/projects/a5k/public/hf/datasets_container_probe",
         "CLUSTER_WANDB_DIR": "/projects/a5k/public/logs/wandb",
+        "CLUSTER_WANDB_CACHE_DIR": "/projects/a5k/public/logs/wandb_cache_probe",
+        "CLUSTER_WANDB_CONFIG_DIR": "/projects/a5k/public/logs/wandb_config_probe",
         "CLUSTER_ACTIVATE_TMPDIR": "/projects/a5k/public/tmp",
         "CLUSTER_DATA_ROOT": "/projects/a5k/public/data",
         "CLUSTER_MODEL_ROOT": "/projects/a5k/public/checkpoints/megatron_bridges/models",

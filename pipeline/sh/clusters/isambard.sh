@@ -54,6 +54,10 @@ isambard_profile() {
     # first, so in a shared directory no other account can take the dataset lock.
     CLUSTER_HF_DATASETS_CACHE="/projects/a5k/public/hf/datasets_container_${USER}"
     CLUSTER_WANDB_DIR=/projects/a5k/public/logs/wandb
+    # W&B keeps its cache and its settings under the home folder unless told otherwise, and the home folder has a small
+    # quota. One directory each per account, for the reason the datasets cache gives.
+    CLUSTER_WANDB_CACHE_DIR="/projects/a5k/public/logs/wandb_cache_${USER}"
+    CLUSTER_WANDB_CONFIG_DIR="/projects/a5k/public/logs/wandb_config_${USER}"
     CLUSTER_ACTIVATE_TMPDIR=/projects/a5k/public/tmp
     # Prepared datasets, imported base models, torch-profiler traces and the hard-link clones an export reads.
     CLUSTER_DATA_ROOT=/projects/a5k/public/data

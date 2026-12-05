@@ -32,6 +32,7 @@ import sys
 
 import pytest
 
+from pipeline.cluster import cluster_profile
 from tests.unit_tests.stubbed_shell import run_in_own_session, stubbed_shell_env
 
 
@@ -55,7 +56,11 @@ elif "--query-compute-apps=" in query:
 else:
     sys.exit(f"nvidia-smi stub: unexpected query {query}")
 """
-# One JSON line per pytest invocation: its arguments and the pin and startup hooks it inherited (null when unset).
+# Triton's kernel cache and home, which it puts under the home folder unless told otherwise.
+TRITON = ("TRITON_CACHE_DIR", "TRITON_HOME")
+
+# One JSON line per pytest invocation: its arguments and the pin, startup hooks and Triton folders it inherited (null
+# when unset).
 _PYTHON = f"""
 import json
 import os
@@ -65,7 +70,9 @@ args = sys.argv[1:]
 if args[:2] == ["-m", "pytest"]:
     with open(os.environ["STUB_PYTEST_CALLS"], "a") as calls:
         hooks = {{name: os.environ.get(name) for name in {STARTUP_HOOKS!r}}}
-        calls.write(json.dumps({{"pin": os.environ.get("{PIN}"), "hooks": hooks, "args": args[2:]}}) + "\\n")
+        triton = {{name: os.environ.get(name) for name in {TRITON!r}}}
+        record = {{"pin": os.environ.get("{PIN}"), "hooks": hooks, "triton": triton, "args": args[2:]}}
+        calls.write(json.dumps(record) + "\\n")
     sys.exit(int(os.environ["STUB_PYTEST_EXIT"]))
 os.execv(sys.executable, [sys.executable, *args])
 """
@@ -82,6 +89,11 @@ def _pytest_calls(path):
     if not path.exists():
         return []
     return [(call["pin"], call["hooks"], call["args"]) for call in map(json.loads, path.read_text().splitlines())]
+
+
+def _inherited_triton(path):
+    """The Triton folders that each recorded pytest invocation inherited."""
+    return [call["triton"] for call in map(json.loads, path.read_text().splitlines())]
 
 
 def _option(args, name):
@@ -117,6 +129,7 @@ def run_script(tmp_path):
         result = run_in_own_session(["bash", SCRIPT], env, timeout=TIMEOUT_SECONDS)
         return result, _pytest_calls(calls)
 
+    run.calls_path = calls
     return run
 
 
@@ -136,6 +149,22 @@ def test_default_mode_drops_a_pin_inherited_from_the_caller(run_script):
     result, calls = run_script(["Default"] * 4, gpus=4, inherited_pin="1")
     assert result.returncode == 0, result.stderr
     assert [pin for pin, _, _ in calls] == [None]
+
+
+def test_every_pass_keeps_tritons_kernel_cache_and_home_out_of_the_home_folder(run_script):
+    """Triton puts its kernel cache and home under the home folder unless told otherwise, and the home folder holds a
+    small quota. Every pass gets both on the cluster's node cache root, one folder each per account, kept between runs
+    as the launcher's persistent Triton cache is."""
+    result, calls = run_script(["Default"], gpus=2)
+    assert result.returncode == 0, result.stderr
+    root, user = cluster_profile()["CLUSTER_NODE_CACHE_ROOT"], os.environ["USER"]
+    assert calls
+    assert _inherited_triton(run_script.calls_path) == [
+        {
+            "TRITON_CACHE_DIR": f"{root}/triton_cache_unit_tests_{user}",
+            "TRITON_HOME": f"{root}/triton_home_unit_tests_{user}",
+        }
+    ] * len(calls)
 
 
 @pytest.mark.parametrize("compute_modes", [["Default"] * 2, ["Exclusive_Process"] * 2], ids=["default", "exclusive"])

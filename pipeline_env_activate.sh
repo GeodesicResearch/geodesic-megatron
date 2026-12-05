@@ -181,6 +181,8 @@ export HF_HOME="$CLUSTER_HF_HOME"
 # explicit path to share one deliberately.
 export HF_DATASETS_CACHE="${GEODESIC_HF_DATASETS_CACHE:-$CLUSTER_HF_DATASETS_CACHE}"
 export WANDB_DIR="$CLUSTER_WANDB_DIR"
+export WANDB_CACHE_DIR="$CLUSTER_WANDB_CACHE_DIR"
+export WANDB_CONFIG_DIR="$CLUSTER_WANDB_CONFIG_DIR"
 export TMPDIR="${TMPDIR:-$CLUSTER_ACTIVATE_TMPDIR}"
 # deep_ep's HybridEP dispatcher compiles its kernels at first use into a new directory per process
 # (under 1 MB, never reused or removed): HYBRID_EP_CACHE_DIR/.deepep/hybrid_ep/jit/proc-<pid>, with the

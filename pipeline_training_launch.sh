@@ -222,10 +222,14 @@ check_code_identity "$CONFIG_FILE" "$REPO_DIR" || exit 1
 # Host state the launch must not inherit (the profile's host reset says what it clears on this cluster).
 cluster_host_reset
 
-# WANDB_DIR is set inside the container by pipeline_env_activate.sh, but the
-# host-side orchestration below (mkdir) needs it out here too. Both take the
-# profile's value.
+# WANDB_DIR, WANDB_CACHE_DIR and WANDB_CONFIG_DIR are set inside the container by
+# pipeline_env_activate.sh, but the host-side orchestration below (mkdir of
+# WANDB_DIR) needs them out here too. Both take the profile's values. W&B makes
+# its cache folder when it first writes one and only reads its settings folder,
+# so neither is made here.
 export WANDB_DIR="${WANDB_DIR:-$CLUSTER_WANDB_DIR}"
+export WANDB_CACHE_DIR="${WANDB_CACHE_DIR:-$CLUSTER_WANDB_CACHE_DIR}"
+export WANDB_CONFIG_DIR="${WANDB_CONFIG_DIR:-$CLUSTER_WANDB_CONFIG_DIR}"
 
 # Optional NCCL net-plugin override for fabric-hang A/B testing: set
 # TRAIN_NCCL_NET_PLUGIN=/path/to/libnccl-net.so at submit time to make NCCL dlopen

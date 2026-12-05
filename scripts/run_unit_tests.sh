@@ -42,6 +42,11 @@ unset BASH_ENV ENV
 cd "$REPO" || exit 1
 # shellcheck source=/dev/null
 source "$REPO/pipeline_env_activate.sh" || exit 1
+# Triton puts its kernel cache and home under the home folder unless told otherwise, and the home folder holds a small
+# quota. Both go on the profile's node cache root, one folder each per account, kept between runs as the launcher's
+# persistent Triton cache is, so a run compiles only the kernels that the last run on this node did not.
+export TRITON_CACHE_DIR="${CLUSTER_NODE_CACHE_ROOT}/triton_cache_unit_tests_${USER}"
+export TRITON_HOME="${CLUSTER_NODE_CACHE_ROOT}/triton_home_unit_tests_${USER}"
 
 gpus="$(python -c 'import os; from tests.unit_tests.worker_gpus import visible_gpus; print(len(visible_gpus(os.environ, "/dev")))')" \
     || exit 1

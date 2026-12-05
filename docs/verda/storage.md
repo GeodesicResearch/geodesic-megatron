@@ -27,7 +27,7 @@ account builds in a shared tree another can extend.
 | `hf/` | The Hugging Face cache. `hf/datasets_container_$USER` is each account's Arrow cache | `CLUSTER_HF_HOME`, `CLUSTER_HF_DATASETS_CACHE` |
 | `checkpoints/megatron_bridges/models/` | Base models imported with `pipeline_checkpoint_submit.sbatch import` | `CLUSTER_MODEL_ROOT` |
 | `checkpoints_$USER/megatron/` | Checkpoints a training run saves | set by each config |
-| `logs_$USER/` | Job logs (`megatron_runs/train-<job>.out`, `slurm/`) and W&B files (`wandb/`) | `CLUSTER_LOG_ROOT`, `CLUSTER_WANDB_DIR` |
+| `logs_$USER/` | Job logs (`megatron_runs/train-<job>.out`, `slurm/`), W&B files (`wandb/`), and W&B's cache and settings (`wandb_cache/`, `wandb_config/`) | `CLUSTER_LOG_ROOT`, `CLUSTER_WANDB_DIR`, `CLUSTER_WANDB_CACHE_DIR`, `CLUSTER_WANDB_CONFIG_DIR` |
 | `scratch_$USER/` | Dataset index caches, profiler traces, export clones | `CLUSTER_PROFILE_ROOT`, `CLUSTER_EXPORT_CLONE_ROOT` |
 
 Do not delete a directory under `/shared/geodesic` that has no account name in its path. It is shared.

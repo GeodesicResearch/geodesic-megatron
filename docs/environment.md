@@ -462,7 +462,11 @@ override any of them for one run through `ISAMBARD_ENV_OVERRIDES`, D2b):
 | `CUDA_HOME=/usr/local/cuda` | the **image's** toolkit for JIT builds (Triton, TE, dataset helpers) — deliberately not the host HPC-SDK path the shim scrubs |
 
 Caches: `HF_HOME=/projects/a5k/public/hf`, `NEMO_HOME`, `WANDB_DIR`, `TMPDIR` are shared as
-before. `HYBRID_EP_CACHE_DIR=$TMPDIR/hybrid_ep_jit` roots deep_ep's HybridEP JIT kernels
+before. `WANDB_CACHE_DIR` and `WANDB_CONFIG_DIR` are one folder each per account beside `WANDB_DIR`
+(`/projects/a5k/public/logs/wandb_cache_$USER`, `wandb_config_$USER`): unset, W&B keeps both under
+`$HOME`, whose quota is small. For the same reason `scripts/run_unit_tests.sh` sets `TRITON_CACHE_DIR`
+and `TRITON_HOME` to `$CLUSTER_NODE_CACHE_ROOT/triton_cache_unit_tests_$USER` and `triton_home_unit_tests_$USER`
+(node-local `/tmp` on Isambard), as the launcher does for a job. `HYBRID_EP_CACHE_DIR=$TMPDIR/hybrid_ep_jit` roots deep_ep's HybridEP JIT kernels
 (`<dir>/.deepep/hybrid_ep/jit/proc-<pid>`, a new directory of under 1 MB per process that is never
 reused); unset, `$HOME` takes its place, so they would accumulate in the bind-mounted host home. In
 a training launch `TMPDIR` is job-scoped node-local `/tmp`, so they go with the allocation. **`HF_DATASETS_CACHE` is scoped to the container *and* to the account** —
