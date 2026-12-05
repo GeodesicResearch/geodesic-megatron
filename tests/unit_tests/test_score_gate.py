@@ -32,7 +32,7 @@ from scripts.telemetry.score_run import Workload, score_log
 
 from megatron.bridge.training.utils.train_utils import format_peak_memory, summarise_peak_memory
 from tests.unit_tests.test_loss_parity import over, write_run
-from tests.unit_tests.training_log_fixture import iteration_line, sub_once, write_log
+from tests.unit_tests.training_log_fixture import iteration_line, peak_memory_row, sub_once, write_log
 
 
 GPUS = 4
@@ -40,18 +40,17 @@ WINDOW = (1, 4)
 WORKLOAD = Workload(
     config_path="<synthetic>", hf_config_path="<synthetic>", seq_length=8192, model_flops_per_token=1e9
 )
-GB = 10**9
 
 
 def write_score(
     scores_dir: Path,
     name: str,
     step_ms: float,
-    peak_rows: list[tuple[int, int, int]] | None,
+    peak_rows: list[tuple[int, ...]] | None,
     window: tuple[int, int] = WINDOW,
 ) -> None:
     """Score a four-iteration run of ``step_ms`` per step as ``<name>.score.json``; ``peak_rows`` are the
-    ranks' (peak allocated bytes, peak reserved bytes, allocator retries), or None for a loop cut short."""
+    ranks' rows of the peak-memory gather, or None for a loop cut short."""
     run_dir = scores_dir / name
     run_dir.mkdir()
     lines = [iteration_line(i, step_ms, 6.0) for i in range(1, 5)]
@@ -61,10 +60,10 @@ def write_score(
     (scores_dir / f"{name}.score.json").write_text(json.dumps(score.to_dict()))
 
 
-def rows(allocated_gb: float, reserved_gb: float, retries: int = 0) -> list[tuple[int, int, int]]:
+def rows(allocated_gb: float, reserved_gb: float, retries: int = 0) -> list[tuple[int, ...]]:
     """Four ranks, rank 2 at the peak."""
-    low = (int(60 * GB), int(70 * GB), 0)
-    return [low, low, (int(allocated_gb * GB), int(reserved_gb * GB), retries), low]
+    low = peak_memory_row(60, 70, 0)
+    return [low, low, peak_memory_row(allocated_gb, reserved_gb, retries), low]
 
 
 def write_spec(

@@ -38,10 +38,9 @@ from megatron.bridge.training.utils.train_utils import (
 )
 from pipeline.training import env_overrides
 from tests.unit_tests.test_loss_parity import FakeRun, history_rows, install_fake_wandb, over, write_run
-from tests.unit_tests.training_log_fixture import token_masking_banner, token_masking_counts_line
+from tests.unit_tests.training_log_fixture import peak_memory_row, token_masking_banner, token_masking_counts_line
 
 
-GB = 10**9
 STOPS = {
     "stop": {
         "non_finite_grad_norm": True,
@@ -81,9 +80,7 @@ def peak_memory_line(
     """The summary of two ranks: the second holds the largest peaks, ``allocated_gb`` and ``reserved_gb``. ``tag`` is
     the end-of-training line's unless a test asks for a progress line."""
     return format_peak_memory(
-        summarise_peak_memory(
-            [(int(70 * GB), int(80 * GB), 0), (int(allocated_gb * GB), int(reserved_gb * GB), retries)]
-        ),
+        summarise_peak_memory([peak_memory_row(70, 80, 0), peak_memory_row(allocated_gb, reserved_gb, retries)]),
         tag,
     )
 

@@ -48,6 +48,24 @@ def iteration_line(iteration: int, elapsed_ms: float, lm_loss: float, skipped: i
     return sub_once(r"nan iterations:\s+\d+", f"nan iterations: {nan:3d}", line)
 
 
+GB = 10**9
+
+
+def peak_memory_row(allocated_gb: float, reserved_gb: float, retries: int) -> tuple[int, ...]:
+    """One rank's row of the bridge's peak-memory gather, in ``train_utils.PEAK_MEMORY_STATS`` order: its reserve
+    unchanged since its peak, and its device figure 15 GB above that reserve (memory outside the allocator)."""
+    from megatron.bridge.training.utils.train_utils import DEVICE_USED_KEY, PEAK_MEMORY_STATS
+
+    stats = {
+        "allocated_bytes.all.peak": int(allocated_gb * GB),
+        "reserved_bytes.all.peak": int(reserved_gb * GB),
+        "num_alloc_retries": retries,
+        "reserved_bytes.all.current": int(reserved_gb * GB),
+        DEVICE_USED_KEY: int((reserved_gb + 15) * GB),
+    }
+    return tuple(stats[key] for key in PEAK_MEMORY_STATS)
+
+
 def write_log(tmp_path: Path, lines: list[str]) -> Path:
     """Write ``lines`` as a log file under ``tmp_path``."""
     path = tmp_path / "train.out"

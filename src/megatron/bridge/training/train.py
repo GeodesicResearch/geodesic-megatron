@@ -84,6 +84,7 @@ from megatron.bridge.training.utils.train_utils import (
     PEAK_MEMORY_PROGRESS_TAG,
     calc_params_l2_norm,
     logical_and_across_model_parallel_group,
+    memory_stats_with_device_used,
     peak_memory_report_due,
     prepare_forward_step_func,
     reduce_max_stat_across_model_parallel_group,
@@ -523,7 +524,7 @@ def train(
         # A collective, so every rank reaches it at the same step.
         if peak_memory_report_due(global_state.train_state.step, config.logger.peak_memory_report_interval):
             report_peak_memory_across_ranks(
-                torch.cuda.memory_stats(),
+                memory_stats_with_device_used(),
                 torch.device("cuda", torch.cuda.current_device()),
                 global_state.wandb_logger,
                 PEAK_MEMORY_PROGRESS_TAG,
@@ -633,7 +634,7 @@ def train(
     # finalises after this point): W&B's memory series and the after-iteration-1 report each come from a
     # single rank, and the heaviest rank decides whether a posture fits.
     report_peak_memory_across_ranks(
-        torch.cuda.memory_stats(),
+        memory_stats_with_device_used(),
         torch.device("cuda", torch.cuda.current_device()),
         global_state.wandb_logger,
     )

@@ -174,8 +174,11 @@ placement measurements).
   The maximum over ranks is `peak_memory_across_ranks`, read from the `[peak-memory]` line rank 0
   logs when the training loop ends (`train_utils.py` `gather_peak_memory`, one gather after the last
   step, saves included): the largest peak allocated and reserved memory, the rank holding the
-  allocated one, and the largest and total allocator retries, also written to the W&B summary under
-  `memory/across-ranks/`. A log that predates the summary has none, and so does a run cut short (an OOM, a wedge, a
+  allocated one, the largest and total allocator retries, and at the moment of the report the largest device figure
+  (`max_device_gb`, `torch.cuda.mem_get_info`'s memory in use on the GPU) and the largest memory outside PyTorch's
+  allocator (`max_outside_gb`, the device figure less the current reserve), each with its rank, also written to the
+  W&B summary under `memory/across-ranks/`. The device figure counts everything on the GPU, so on a shared GPU it
+  includes other processes' memory. A log that predates the summary has none, and so does a run cut short (an OOM, a wedge, a
   SLURM wall-time kill) unless it sets `logger.peak_memory_report_interval`; a loop ended by `exit_duration_in_mins`
   prints it. That setting also logs `[peak-memory-progress]` lines (the ceiling so far) and writes the same W&B keys
   every that many steps. `run_watch.py` reads the lines, so it can stop a running stage; `score_run.py` does not.

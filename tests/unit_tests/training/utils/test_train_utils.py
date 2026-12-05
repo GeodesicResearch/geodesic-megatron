@@ -29,6 +29,7 @@ import torch
 from megatron.bridge.training.state import GlobalState
 from megatron.bridge.training.utils.train_utils import (
     ADVANCED_ITERS_KEY,
+    DEVICE_USED_KEY,
     PEAK_MEMORY_PROGRESS_TAG,
     PEAK_MEMORY_STATS,
     PEAK_MEMORY_TAG,
@@ -38,6 +39,7 @@ from megatron.bridge.training.utils.train_utils import (
     gather_peak_memory,
     interval_loss_averages,
     maybe_inject_state,
+    memory_stats_with_device_used,
     needs_global_state_injection,
     param_is_not_shared,
     peak_memory_report_due,
@@ -3064,13 +3066,23 @@ class TestCalcParamsL2Norm:
         assert result == pytest.approx(expected_norm, rel=1e-5)
 
 
-def _stats(allocated: int, reserved: int, retries: int) -> dict[str, int]:
-    return {"allocated_bytes.all.peak": allocated, "reserved_bytes.all.peak": reserved, "num_alloc_retries": retries}
+def _stats(allocated: int, reserved: int, retries: int, reserved_now: int, device_used: int) -> dict[str, int]:
+    return {
+        "allocated_bytes.all.peak": allocated,
+        "reserved_bytes.all.peak": reserved,
+        "num_alloc_retries": retries,
+        "reserved_bytes.all.current": reserved_now,
+        DEVICE_USED_KEY: device_used,
+    }
 
 
 # Two CPU ranks with different allocator peaks; the second holds the larger allocated peak and the only
-# retries, so a summary that read one rank alone would be visibly wrong.
-PER_RANK_STATS = [_stats(70_000_000_000, 90_000_000_000, 0), _stats(75_500_000_000, 88_000_000_000, 3)]
+# retries, so a summary that read one rank alone would be visibly wrong. The second GPU holds more memory, and
+# the first more of it outside the allocator (16 GB against 9 GB), so the two maxima name different ranks.
+PER_RANK_STATS = [
+    _stats(70_000_000_000, 90_000_000_000, 0, 76_000_000_000, 92_000_000_000),
+    _stats(75_500_000_000, 88_000_000_000, 3, 86_000_000_000, 95_000_000_000),
+]
 
 
 class _RecordingWandb:
@@ -3118,11 +3130,29 @@ class TestPeakMemoryAcrossRanks:
             "max_reserved_gb": 90.0,
             "max_alloc_retries": 3,
             "total_alloc_retries": 3,
+            "max_device_gb": 95.0,
+            "max_device_rank": 1,
+            "max_outside_gb": 16.0,
+            "max_outside_rank": 0,
         }
 
     def test_a_missing_statistic_is_an_error_not_a_zero(self):
         with pytest.raises(KeyError):
             gather_peak_memory({"allocated_bytes.all.peak": 1}, torch.device("cpu"))
+
+    @pytest.mark.serial_gpu
+    @pytest.mark.run_only_on("GPU")
+    def test_the_device_figure_holds_the_allocators_reserve_and_the_memory_outside_it(self):
+        # serial_gpu: the device figure counts every process on the GPU, so no other test may allocate on it.
+        torch.cuda.init()
+        before = memory_stats_with_device_used()
+        block = torch.empty(2**30, dtype=torch.uint8, device="cuda")
+        after = memory_stats_with_device_used()
+        reserved = after["reserved_bytes.all.current"] - before["reserved_bytes.all.current"]
+        assert reserved >= 2**30
+        assert after[DEVICE_USED_KEY] - before[DEVICE_USED_KEY] == pytest.approx(reserved, abs=64 * 2**20)
+        assert after[DEVICE_USED_KEY] > after["reserved_bytes.all.current"]
+        del block
 
     def test_the_log_line_carries_the_tag_and_every_field(self):
         line = format_peak_memory({"ranks": 2, "max_allocated_gb": 75.5, "max_alloc_retries": 0})

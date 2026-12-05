@@ -946,13 +946,31 @@ def report_memory(memory_keys: Optional[dict[str, str]]) -> dict:
     return memory_report
 
 
-# The allocator statistics a peak-memory report exchanges, in the order each rank contributes them. Peaks
-# and the retry count only grow over a process's life, so one exchange covers everything before it.
-PEAK_MEMORY_STATS: tuple[str, ...] = ("allocated_bytes.all.peak", "reserved_bytes.all.peak", "num_alloc_retries")
+# The memory a rank's GPU holds in use at the moment of a report, as ``torch.cuda.mem_get_info`` reads it: the
+# allocator's reserve and everything outside it (the CUDA context, NCCL's buffers, libraries' workspaces).
+DEVICE_USED_KEY = "device_used_bytes"
+# The statistics a peak-memory report exchanges, in the order each rank contributes them. Peaks and the retry count
+# only grow over a process's life, so one exchange covers everything before it. The current reserve and the device
+# figure are read at the moment of the report; their difference is the memory outside the allocator.
+PEAK_MEMORY_STATS: tuple[str, ...] = (
+    "allocated_bytes.all.peak",
+    "reserved_bytes.all.peak",
+    "num_alloc_retries",
+    "reserved_bytes.all.current",
+    DEVICE_USED_KEY,
+)
 PEAK_MEMORY_TAG = "[peak-memory]"
 # The tag of the lines a run logs every ``logger.peak_memory_report_interval`` steps: the ceiling so far, where
 # ``PEAK_MEMORY_TAG`` marks the ceiling at the end of the training loop, of which a log holds one.
 PEAK_MEMORY_PROGRESS_TAG = "[peak-memory-progress]"
+
+
+def memory_stats_with_device_used() -> dict[str, int]:
+    """This rank's allocator statistics (``torch.cuda.memory_stats``) with the memory its GPU holds in use now
+    (``DEVICE_USED_KEY``), the input of ``report_peak_memory_across_ranks``. On a GPU the process holds alone, the
+    device figure less the current reserve is the memory outside PyTorch's allocator."""
+    free, total = torch.cuda.mem_get_info()
+    return {**torch.cuda.memory_stats(), DEVICE_USED_KEY: total - free}
 
 
 def gather_peak_memory(memory_stats: dict[str, int], device: torch.device) -> list[tuple[int, ...]]:
@@ -969,9 +987,11 @@ def gather_peak_memory(memory_stats: dict[str, int], device: torch.device) -> li
 
 def summarise_peak_memory(rows: list[tuple[int, ...]]) -> dict[str, float | int]:
     """The memory ceiling of a run over its ranks, from ``gather_peak_memory``'s rows: the largest peak
-    allocated memory (decimal GB) and the rank that reached it, the largest peak reserved memory, and the
-    largest and the total allocator retry counts."""
-    allocated, reserved, retries = zip(*rows)
+    allocated memory (decimal GB) and the rank that reached it, the largest peak reserved memory, the largest and
+    the total allocator retry counts, and at the moment of the report the largest device figure and the largest
+    memory outside the allocator (device figure less current reserve), each with its rank."""
+    allocated, reserved, retries, reserved_now, device_used = zip(*rows)
+    outside = [used - held for used, held in zip(device_used, reserved_now)]
     return {
         "ranks": len(rows),
         "max_allocated_gb": round(max(allocated) / 1.0e9, 3),
@@ -979,6 +999,10 @@ def summarise_peak_memory(rows: list[tuple[int, ...]]) -> dict[str, float | int]
         "max_reserved_gb": round(max(reserved) / 1.0e9, 3),
         "max_alloc_retries": max(retries),
         "total_alloc_retries": sum(retries),
+        "max_device_gb": round(max(device_used) / 1.0e9, 3),
+        "max_device_rank": device_used.index(max(device_used)),
+        "max_outside_gb": round(max(outside) / 1.0e9, 3),
+        "max_outside_rank": outside.index(max(outside)),
     }
 
 
