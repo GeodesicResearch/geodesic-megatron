@@ -141,7 +141,9 @@ placement measurements).
   buffers. On each spec iteration, rank 0 writes `<run-id>_iter<n>.json` with the spec and the readings per
   parameter group. The
   readings are the relative L2 error, the projection on the fp32 gradient, the norm ratio and the cosine. They come
-  after each read count of micro-batches and after four sums over the data-parallel replicas. The run needs
+  after each read count of micro-batches and after four sums over the data-parallel replicas. Each group also gets
+  the noise ratio |g_odd - g_even| / |g_odd + g_even| of its fp32 gradient, the yardstick of its sampling noise,
+  per replica and over the replicas. The run needs
   `ddp.overlap_grad_reduce=false`. The spec format is in the docstring of
   `scripts/telemetry/grad_accumulation_probe.py`.
 - **Scoring a run**: `scripts/telemetry/score_run.py <log> --config <training yaml>

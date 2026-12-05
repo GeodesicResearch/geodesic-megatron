@@ -35,6 +35,8 @@ from scripts.telemetry.grad_accumulation_probe import (
     group_index_of,
     load_probe_spec,
     maybe_build_grad_accumulation_probe,
+    noise_ratio_from_sums,
+    noise_sums,
     readings_from_sums,
 )
 
@@ -140,6 +142,14 @@ def test_a_zero_reference_gives_no_reading():
         readings_from_sums([0.0, 0.0, 1.0, 1.0])
 
 
+def test_the_noise_ratio_compares_the_odd_and_even_halves_with_their_sum():
+    # Halves that agree carry no noise, and halves at right angles give |odd - even| = |odd + even|.
+    assert noise_ratio_from_sums(noise_sums(torch.tensor([1.0, 2.0]), torch.tensor([2.0, 4.0]))) == 0.0
+    assert noise_ratio_from_sums(noise_sums(torch.tensor([1.0, 0.0]), torch.tensor([1.0, 1.0]))) == pytest.approx(1.0)
+    with pytest.raises(ValueError):
+        noise_ratio_from_sums(noise_sums(torch.zeros(2), torch.zeros(2)))
+
+
 def test_no_probe_is_built_without_a_spec(monkeypatch):
     monkeypatch.delenv("ISAMBARD_GRAD_PROBE_SPEC", raising=False)
     assert maybe_build_grad_accumulation_probe("run") is None
@@ -194,12 +204,14 @@ def _twin_models():
     return _ddp(fp32_module, grad_reduce_in_fp32=True), _ddp(bf16_module, grad_reduce_in_fp32=False)
 
 
-def _run_micro_batches(models, count: int) -> None:
+def _run_micro_batches(models, count: int, odd_only_models=()) -> None:
+    """Feed ``count`` fixed micro-batches to every model of ``models``, and the odd-numbered ones (1st, 3rd, ...) to
+    every model of ``odd_only_models``."""
     generator = torch.Generator(device="cuda").manual_seed(99)
-    for _ in range(count):
+    for number in range(1, count + 1):
         # [sequence, batch, hidden], the layout Megatron-Core's linear expects.
         x = torch.randn(8, 2, 64, device="cuda", generator=generator).to(torch.bfloat16)
-        for model in models:
+        for model in [*models, *(odd_only_models if number % 2 == 1 else ())]:
             model(x).float().pow(2).mean().backward()
 
 
@@ -275,7 +287,28 @@ def test_the_readings_follow_the_counts_and_one_replica_sums_to_itself(one_rank_
         assert norm["readings"][name] == pytest.approx(norm["readings"]["after_8"])
     for name in ("replica_fp32_local_and_bf16", "replica_fp32_local_and_fp32_accumulation"):
         assert norm["readings"][name] == pytest.approx(norm["readings"]["fp32_local_accumulation"])
+    assert norm["noise_ratio_replica_sum"] == pytest.approx(norm["noise_ratio"])
     assert 0.0 <= norm["row_norm_min"] <= norm["row_norm_max"]
+
+
+@pytest.mark.run_only_on("GPU")
+def test_the_noise_ratio_matches_a_real_model_that_saw_only_the_odd_micro_batches(one_rank_world, tmp_path):
+    fp32_model, _ = _twin_models()
+    odd_model = _ddp(_GradientPathsModel().cuda(), grad_reduce_in_fp32=True)
+    odd_model.module.load_state_dict(fp32_model.module.state_dict())
+    probe = GradAccumulationProbe(load_probe_spec(_write_spec(tmp_path)), [fp32_model])
+    probe.arm(MICRO_BATCHES)
+    _run_micro_batches([fp32_model], MICRO_BATCHES, odd_only_models=[odd_model])
+    odd_params = dict(odd_model.named_parameters())
+    expected = torch.zeros(2, dtype=torch.float64, device="cuda")
+    for probed in probe.slices:
+        if probed.group_index == 0:  # fused_linear
+            odd = odd_params[probed.name].main_grad.index_select(0, probed.rows)
+            torch.testing.assert_close(probed.odd, odd, rtol=1e-6, atol=1e-7)
+            expected += noise_sums(odd, probed.previous)
+    group = probe.finish()["groups"]["fused_linear"]
+    assert group["noise_ratio"] == pytest.approx(noise_ratio_from_sums(expected), rel=1e-5)
+    assert 0.0 < group["noise_ratio"] < 2.0
 
 
 @pytest.mark.run_only_on("GPU")

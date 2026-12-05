@@ -14,13 +14,17 @@ Switched on by ``ISAMBARD_GRAD_PROBE_SPEC=<spec.yaml>``. A spec holds exactly th
   not probed.
 
 Each reading gives the relative L2 error, the projection dot(x, ref) / dot(ref, ref), the norm ratio and the cosine of
-a candidate gradient against the fp32 one, per group, summed over the probed elements of every rank.
+a candidate gradient against the fp32 one, per group, summed over the probed elements of every rank. Each group also
+gets the noise ratio n = |g_odd - g_even| / |g_odd + g_even| of its fp32 gradient after the last micro-batch, from the
+sums of the odd- and even-numbered micro-batches: the yardstick of the gradient's own sampling noise that a rounding
+error is small or large against. It is read on each replica and on the sums over the replicas.
 
 Public names:
 - ``load_probe_spec``, ``ProbeSpec``, ``GroupSpec``, ``spec_record``: read, check and record a spec
 - ``GradAccumulationProbe``: the probe over one rank's DDP-wrapped model chunks
 - ``GradAccumulationProbeCallback``, ``maybe_build_grad_accumulation_probe``: the training-loop wiring
-- ``group_index_of``, ``evenly_spaced_rows``, ``comparison_sums``, ``readings_from_sums``: the pieces they share
+- ``group_index_of``, ``evenly_spaced_rows``, ``comparison_sums``, ``readings_from_sums``, ``noise_sums``,
+  ``noise_ratio_from_sums``: the pieces they share
 """
 
 from __future__ import annotations
@@ -41,8 +45,9 @@ from megatron.bridge.utils.common_utils import print_rank_0
 SPEC_ENV = "ISAMBARD_GRAD_PROBE_SPEC"
 SPEC_KEYS = {"output_dir", "iterations", "read_counts", "max_bytes_per_rank", "groups"}
 GROUP_KEYS = {"name", "pattern", "elements"}
-# The probe keeps an fp32 copy of the previous buffer slice and a BF16 shadow for each probed element.
-BYTES_PER_PROBED_ELEMENT = 6
+# The probe keeps an fp32 copy of the previous buffer slice, a BF16 shadow and an fp32 sum of the odd-numbered
+# micro-batches for each probed element.
+BYTES_PER_PROBED_ELEMENT = 10
 # Sums over the data-parallel replicas, each against the fp32 sum of the fp32 buffers: the BF16 shadows summed in BF16
 # or summed in fp32 and rounded once (Megatron-Core's reduce_scatter_with_fp32_accumulation), and the same two for the
 # fp32 buffers rounded once to BF16 (param_name_patterns_for_fp32_local_accumulation).
@@ -160,8 +165,23 @@ def readings_from_sums(sums: torch.Tensor | list[float]) -> dict[str, float]:
     }
 
 
+def noise_sums(odd: torch.Tensor, full: torch.Tensor) -> torch.Tensor:
+    """The two float64 sums of the noise ratio: |g_odd - g_even|^2 and |g_odd + g_even|^2, where g_even = full - odd."""
+    difference = 2 * odd.double() - full.double()
+    return torch.stack([(difference * difference).sum(), (full.double() * full.double()).sum()])
+
+
+def noise_ratio_from_sums(sums: torch.Tensor | list[float]) -> float:
+    """n = |g_odd - g_even| / |g_odd + g_even| from the two sums of ``noise_sums``."""
+    difference, full = (float(s) for s in sums)
+    if full == 0.0:
+        raise ValueError("the gradient of a group is zero, so it has no noise ratio")
+    return (difference / full) ** 0.5
+
+
 class _ProbedSlice:
-    """The followed rows of one parameter: the fp32 buffer slice after the previous micro-batch and the BF16 shadow."""
+    """The followed rows of one parameter: the fp32 buffer slice after the previous micro-batch, the BF16 shadow and
+    the fp32 sum of the odd-numbered micro-batches."""
 
     def __init__(
         self, name: str, param: torch.nn.Parameter, group_index: int, rows: torch.Tensor, expert_parallel: bool
@@ -174,11 +194,13 @@ class _ProbedSlice:
         shape = (rows.numel(), *param.shape[1:])
         self.previous = torch.zeros(shape, dtype=torch.float32, device=param.device)
         self.shadow = torch.zeros(shape, dtype=torch.bfloat16, device=param.device)
+        self.odd = torch.zeros(shape, dtype=torch.float32, device=param.device)
         self.count = 0
 
     def reset(self) -> None:
         self.previous.zero_()
         self.shadow.zero_()
+        self.odd.zero_()
         self.count = 0
 
 
@@ -191,6 +213,8 @@ class _Totals:
     replicas: torch.Tensor  # [g, r, 4] see REPLICA_READINGS
     elements: torch.Tensor  # [g] probed elements
     parameters: torch.Tensor  # [g, 2] parameters probed, and fp32 parameters not probed
+    noise: torch.Tensor  # [g, 2] noise_sums of each replica's final fp32 buffer slices
+    noise_replicas: torch.Tensor  # [g, 2] noise_sums of the slices summed over the data-parallel replicas
     unexpected_counts: torch.Tensor  # [1] probed parameters whose micro-batch count was not the expected one
     # [g, 2] largest and negated smallest row norm of the final fp32 buffer slices. A routed expert that few tokens
     # reach has a small gradient, so the spread shows that the slice holds both kinds. The smallest is kept negated
@@ -198,7 +222,15 @@ class _Totals:
     row_norm_extremes: torch.Tensor
 
     def reduce_over_ranks(self) -> None:
-        for tensor in (self.after_counts, self.fp32_local, self.replicas, self.elements, self.parameters):
+        for tensor in (
+            self.after_counts,
+            self.fp32_local,
+            self.replicas,
+            self.elements,
+            self.parameters,
+            self.noise,
+            self.noise_replicas,
+        ):
             torch.distributed.all_reduce(tensor)
         torch.distributed.all_reduce(self.unexpected_counts)
         torch.distributed.all_reduce(self.row_norm_extremes, op=torch.distributed.ReduceOp.MAX)
@@ -275,9 +307,12 @@ class GradAccumulationProbe:
         if not self.armed:
             return
         current = probed.param.main_grad.index_select(0, probed.rows)
-        probed.shadow.add_((current - probed.previous).to(torch.bfloat16))
+        increment = current - probed.previous
+        probed.shadow.add_(increment.to(torch.bfloat16))
         probed.previous.copy_(current)
         probed.count += 1
+        if probed.count % 2 == 1:
+            probed.odd.add_(increment)
         if probed.count in self.count_index:
             self.after_counts[probed.group_index, self.count_index[probed.count]] += comparison_sums(
                 probed.shadow, probed.previous
@@ -306,6 +341,8 @@ class GradAccumulationProbe:
             replicas=torch.zeros(n_groups, len(REPLICA_READINGS), 4, dtype=torch.float64, device=device),
             elements=torch.zeros(n_groups, dtype=torch.float64, device=device),
             parameters=torch.zeros(n_groups, 2, dtype=torch.float64, device=device),
+            noise=torch.zeros(n_groups, 2, dtype=torch.float64, device=device),
+            noise_replicas=torch.zeros(n_groups, 2, dtype=torch.float64, device=device),
             unexpected_counts=torch.zeros(1, dtype=torch.float64, device=device),
             row_norm_extremes=torch.full((n_groups, 2), -float("inf"), dtype=torch.float64, device=device),
         )
@@ -316,14 +353,16 @@ class GradAccumulationProbe:
             totals.fp32_local[g] += comparison_sums(probed.previous.to(torch.bfloat16), probed.previous)
             totals.elements[g] += probed.previous.numel()
             totals.parameters[g, 0] += 1
+            totals.noise[g] += noise_sums(probed.odd, probed.previous)
             row_norms = probed.previous.reshape(probed.previous.shape[0], -1).norm(dim=1).double()
             totals.row_norm_extremes[g, 0] = torch.maximum(totals.row_norm_extremes[g, 0], row_norms.max())
             totals.row_norm_extremes[g, 1] = torch.maximum(totals.row_norm_extremes[g, 1], -row_norms.min())
         return totals
 
     def _add_replica_sums(self, totals: _Totals) -> None:
-        """Sum each slice over its data-parallel group in the four ways of REPLICA_READINGS: the expert group for a
-        parameter in DDP's expert-parallel buffers, and the group with context parallelism otherwise."""
+        """Sum each slice over its data-parallel group in the four ways of REPLICA_READINGS, and its fp32 odd sum for
+        the noise ratio: over the expert group for a parameter in DDP's expert-parallel buffers, and over the group
+        with context parallelism otherwise."""
         from megatron.core import parallel_state
 
         for probed in self.slices:
@@ -333,6 +372,9 @@ class GradAccumulationProbe:
                 group = parallel_state.get_data_parallel_group(with_context_parallel=True)
             reference_sum = probed.previous.clone()
             torch.distributed.all_reduce(reference_sum, group=group)
+            odd_sum = probed.odd.clone()
+            torch.distributed.all_reduce(odd_sum, group=group)
+            totals.noise_replicas[probed.group_index] += noise_sums(odd_sum, reference_sum)
             rounded = probed.previous.to(torch.bfloat16)
             for r, (local, in_bf16) in enumerate(
                 ((probed.shadow, True), (probed.shadow, False), (rounded, True), (rounded, False))
@@ -358,6 +400,8 @@ class GradAccumulationProbe:
                 readings["fp32_local_accumulation"] = readings_from_sums(totals.fp32_local[g])
                 for r, name in enumerate(REPLICA_READINGS):
                     readings[name] = readings_from_sums(totals.replicas[g, r])
+                entry["noise_ratio"] = noise_ratio_from_sums(totals.noise[g])
+                entry["noise_ratio_replica_sum"] = noise_ratio_from_sums(totals.noise_replicas[g])
                 entry["row_norm_max"] = totals.row_norm_extremes[g, 0].item()
                 entry["row_norm_min"] = -totals.row_norm_extremes[g, 1].item()
                 entry["readings"] = readings
