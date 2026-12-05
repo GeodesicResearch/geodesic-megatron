@@ -25,33 +25,8 @@ from scripts.telemetry.stage_record import StageRecordCallback
 from scripts.telemetry.token_dispatchers import describe_token_dispatchers
 
 from megatron.bridge.training.callbacks import CallbackContext
+from tests.unit_tests.moe_layers import real_moe_layer
 from tests.unit_tests.one_rank_nccl_world import one_rank_model_parallel_state
-
-
-def _moe_layer(dispatcher_type: str, backend: str):
-    """A real Megatron-Core MoE layer of 4 experts with the given token dispatcher, built as a transformer layer builds
-    its MLP, over the process groups of Megatron's parallel state."""
-    from megatron.core.models.gpt.moe_module_specs import get_moe_module_spec
-    from megatron.core.process_groups_config import ProcessGroupCollection
-    from megatron.core.transformer.transformer_config import TransformerConfig
-
-    config = TransformerConfig(
-        num_layers=1,
-        hidden_size=64,
-        ffn_hidden_size=128,
-        moe_ffn_hidden_size=128,
-        num_attention_heads=4,
-        num_moe_experts=4,
-        moe_router_topk=2,
-        moe_token_dispatcher_type=dispatcher_type,
-        moe_flex_dispatcher_backend=backend,
-        moe_grouped_gemm=True,
-        add_bias_linear=False,
-        bf16=True,
-        params_dtype=torch.bfloat16,
-    )
-    build_moe = get_moe_module_spec(use_te=True, num_experts=4, moe_grouped_gemm=True)
-    return build_moe(config=config, pg_collection=ProcessGroupCollection.use_mpu_process_groups(), is_mtp_layer=False)
 
 
 @pytest.fixture
@@ -67,8 +42,13 @@ def test_a_chunk_without_a_moe_layer_is_described_as_holding_none():
 
 @pytest.mark.run_only_on("GPU")
 def test_each_chunk_names_its_dispatcher_and_manager_classes_with_their_layer_counts(one_rank_world):
-    hybridep_chunk = torch.nn.ModuleList([_moe_layer("flex", "hybridep"), _moe_layer("flex", "hybridep")])
-    alltoall_chunk = torch.nn.ModuleList([_moe_layer("alltoall", "deepep")])
+    hybridep_chunk = torch.nn.ModuleList(
+        [
+            real_moe_layer("flex", "hybridep", num_experts=4, topk=2),
+            real_moe_layer("flex", "hybridep", num_experts=4, topk=2),
+        ]
+    )
+    alltoall_chunk = torch.nn.ModuleList([real_moe_layer("alltoall", "deepep", num_experts=4, topk=2)])
 
     assert describe_token_dispatchers([hybridep_chunk, alltoall_chunk]) == (
         "chunk0 dispatcher=MoEFlexTokenDispatcher manager=_HybridEPManager moe_layers=2; "
@@ -78,7 +58,7 @@ def test_each_chunk_names_its_dispatcher_and_manager_classes_with_their_layer_co
 
 @pytest.mark.run_only_on("GPU")
 def test_the_callback_prints_each_stages_line_under_its_label(one_rank_world, capsys):
-    chunk = torch.nn.ModuleList([_moe_layer("flex", "hybridep")])
+    chunk = torch.nn.ModuleList([real_moe_layer("flex", "hybridep", num_experts=4, topk=2)])
     callback = StageRecordCallback("token dispatchers", describe_token_dispatchers)
 
     callback.on_train_start(CallbackContext(state=None, model=[chunk]))

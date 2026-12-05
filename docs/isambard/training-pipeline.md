@@ -140,6 +140,14 @@ placement measurements).
   shows only the settings, and `moe_flex_dispatcher_backend` is inert under any dispatcher type but `flex`, so this
   line is what shows that HybridEP ran. Implementation: `scripts/telemetry/token_dispatchers.py`. Both lines come
   from `scripts/telemetry/stage_record.py`.
+- **Routed tokens**: a MoE model prints one `[routed-tokens] iteration <n> pp_stage=<s>` line per pipeline stage at
+  each training log iteration (`logger.log_interval`). For each MoE layer the line gives the largest and the mean
+  number of routed tokens that the expert-parallel ranks of the stage's first expert group received in that
+  iteration, their ratio (`share`, the busiest rank against the mean), and the largest share over all the stage's
+  expert groups (`stage share`). On a stage that stores its MoE activations (no MoE recompute), the busiest rank holds
+  that share of them against an even split, so a memory estimate for the stage scales them by it. A stage without a
+  MoE layer prints `moe_layers=0`, and a model without one prints no line. Under the MoE recompute the counts are those
+  of two router passes, and the share does not change. Implementation: `scripts/telemetry/routed_tokens.py`.
 - **Gradient accumulation probe**: `ISAMBARD_GRAD_PROBE_SPEC=<spec.yaml>` measures, inside an fp32-gradient run,
   what BF16 gradient accumulation and reduction would do to the gradient. The probe follows a slice of each chosen
   parameter and adds each micro-batch's gradient to a BF16 shadow the way a BF16 buffer adds it. Every writer of a

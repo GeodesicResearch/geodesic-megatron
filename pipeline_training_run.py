@@ -240,16 +240,19 @@ def main() -> None:
 
     # Stage records (always on): one line per pipeline stage with the dtype each parameter's gradient is accumulated
     # and reduced in, and one with the classes of the MoE token dispatchers and their managers that the stage built.
+    # Routed tokens (always on, MoE models only): the busiest expert rank's share at each training log iteration.
     # The gradient probe (ISAMBARD_GRAD_PROBE_SPEC, default off) measures what BF16 accumulation and reduction would
     # do to the gradient, inside an fp32 run. See scripts/telemetry/stage_record.py, grad_buffers.py,
-    # token_dispatchers.py and grad_accumulation_probe.py.
+    # token_dispatchers.py, routed_tokens.py and grad_accumulation_probe.py.
     from scripts.telemetry.grad_accumulation_probe import maybe_build_grad_accumulation_probe
     from scripts.telemetry.grad_buffers import describe_grad_buffers
+    from scripts.telemetry.routed_tokens import RoutedTokenShareCallback
     from scripts.telemetry.stage_record import StageRecordCallback
     from scripts.telemetry.token_dispatchers import describe_token_dispatchers
 
     grad_buffer_cb = StageRecordCallback("grad buffers", describe_grad_buffers)
     token_dispatcher_cb = StageRecordCallback("token dispatchers", describe_token_dispatchers)
+    routed_tokens_cb = RoutedTokenShareCallback(cfg.logger.log_interval)
     grad_probe_cb = maybe_build_grad_accumulation_probe(run_id)
 
     # Optional torch-profiler trace collection (ISAMBARD_TORCH_PROFILE, default
@@ -288,7 +291,9 @@ def main() -> None:
     )
 
     callbacks = [
-        cb for cb in (identity_cb, grad_buffer_cb, token_dispatcher_cb, grad_probe_cb, profiler_cb) if cb is not None
+        cb
+        for cb in (identity_cb, grad_buffer_cb, token_dispatcher_cb, routed_tokens_cb, grad_probe_cb, profiler_cb)
+        if cb is not None
     ]
     # pretrain() is the raw entry point; finetune() is the same call behind an assert that a
     # checkpoint.load/pretrained_checkpoint exists, which from-scratch runs must not carry.
