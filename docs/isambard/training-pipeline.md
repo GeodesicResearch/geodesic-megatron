@@ -129,6 +129,21 @@ placement measurements).
   Placement is worth ~18% on the 512-GPU Nano stage-1 pretrain posture — 137.8
   TFLOP/s/GPU across 2 switch groups against 114.7 across 8 — so compare a throughput
   number only against another taken at the same spread.
+- **Gradient buffers**: every run prints one `[run-identity] grad buffers pp_stage=<s>` line per pipeline stage. The
+  line counts the parameters by their dtype, their DDP buffer's dtype and their `main_grad` dtype, and gives the DDP
+  options that set the precision of the data-parallel reduction. With `grad_reduce_in_fp32` false, the buffers of
+  BF16 parameters are BF16, and fp32 parameters keep fp32 buffers. Implementation:
+  `scripts/telemetry/grad_buffers.py`.
+- **Gradient accumulation probe**: `ISAMBARD_GRAD_PROBE_SPEC=<spec.yaml>` measures, inside an fp32-gradient run,
+  what BF16 gradient accumulation and reduction would do to the gradient. The probe follows a slice of each chosen
+  parameter and adds each micro-batch's gradient to a BF16 shadow the way a BF16 buffer adds it. Every writer of a
+  BF16 buffer rounds the gradient to BF16 and then adds it, which the probe's unit test checks against real BF16
+  buffers. On each spec iteration, rank 0 writes `<run-id>_iter<n>.json` with the spec and the readings per
+  parameter group. The
+  readings are the relative L2 error, the projection on the fp32 gradient, the norm ratio and the cosine. They come
+  after each read count of micro-batches and after four sums over the data-parallel replicas. The run needs
+  `ddp.overlap_grad_reduce=false`. The spec format is in the docstring of
+  `scripts/telemetry/grad_accumulation_probe.py`.
 - **Scoring a run**: `scripts/telemetry/score_run.py <log> --config <training yaml>
   --hf-model <hub id or path> --gpus N --window FIRST LAST --loss-window FIRST LAST
   [--peak-tflops TF] [--wandb-peak-memory] [--json]`; for the Nano pretrain quickstart:
