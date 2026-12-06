@@ -255,3 +255,11 @@ class TestTheNormalNorm120bGuards:
 def test_each_guard_keeps_a_record_of_its_own_in_one_directory():
     records = [load_guard_config(GUARD[stage]).record for stage in NN30]
     assert len({record.parent for record in records}) == 1 and len(set(records)) == len(records)
+
+
+@pytest.mark.parametrize("stage", ["pretrain", "midtrain"])
+def test_stages_1_and_2_give_no_data_parallel_rank_a_bucket_of_its_own(stage):
+    """Random-Norm 30B's sample order keeps every batch the same across node counts. The launcher reads
+    ``bin_idx_read`` from the composed YAML. The recipe's dataset config has no field for it, so the field comparison
+    misses it."""
+    assert load_composed_yaml(NN120[stage])["dataset"]["bin_idx_read"]["data_sharding"] is False

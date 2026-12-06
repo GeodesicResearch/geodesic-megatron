@@ -1,10 +1,17 @@
 # Normal-Norm 120B, stage 1 of 3: Normal-Norm 30B's pretraining on Nemotron 3 Super (120B-A12B), from random weights.
 #
-# It is the Verda Super overlay of the baseline's stage 1 with Normal-Norm 30B's loss normalisation and a run identity of
-# its own. Everything else is that overlay's, which trains the 30B baseline's data with its batch, schedule and
-# optimizer. README.md gives the fields that differ from Normal-Norm 30B and the launch command.
+# This config takes the Verda Super overlay of the baseline's stage 1 and changes three settings. The loss
+# normalisation comes from Normal-Norm 30B. The sample order comes from Random-Norm 30B. The run identity is its own.
+# The overlay trains the 30B baseline's data with its batch, schedule and optimizer. README.md gives the fields that
+# differ from Normal-Norm 30B and the launch command.
 
 base_config: ../../control_pretraining/30b_baseline_verda/nemotron_super_30b_baseline_pretrain.yaml
+
+dataset:
+  # The sampler does not give each data-parallel rank a bucket of the data, so a change of node count leaves the
+  # samples of every batch as they were.
+  bin_idx_read:
+    data_sharding: false
 
 model:
   # Normal-Norm 30B averages the loss over each micro-batch, where the Super recipe averages it per token.
