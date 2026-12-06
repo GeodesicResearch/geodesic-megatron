@@ -7,6 +7,7 @@ Public names:
 - ``ParamGroup``: one group, its name and compiled pattern
 - ``parse_param_groups``: check a spec's group list and compile it
 - ``group_index_of``: the group a parameter joins
+- ``required_group_index``: the group a parameter joins, for a group list that must hold every parameter
 """
 
 from __future__ import annotations
@@ -45,3 +46,12 @@ def group_index_of(name: str, groups: tuple[ParamGroup, ...]) -> int | None:
         if group.pattern.search(name):
             return index
     return None
+
+
+def required_group_index(name: str, groups: tuple[ParamGroup, ...], source: str) -> int:
+    """Index of the first group whose pattern occurs in the parameter name. Raises when none does, for a group list
+    that must hold every parameter; ``source`` names the spec."""
+    index = group_index_of(name, groups)
+    if index is None:
+        raise ValueError(f"{name} is in no group of {source}; end the groups with a catch-all")
+    return index

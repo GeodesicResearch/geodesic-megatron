@@ -174,6 +174,13 @@ placement measurements).
   group, each pass's gradient norm and the cosine, relative L2 error and projection of B and of A against C. A against
   C is the run's own nondeterminism at the same weights. The one lever is `bf16_mamba_state`, which needs
   `ISAMBARD_FP32_SSM_STATE=checkpoint`. The spec format is in the docstring of `scripts/telemetry/step_replay.py`.
+- **Gradient sample**: `ISAMBARD_GRAD_SAMPLE=<spec.yaml>` writes, on each spec iteration, a fixed sample of every
+  parameter's gradient as the optimizer receives it, on the same positions in every run. The positions follow from
+  each parameter's size and its group's cap alone, and a layer is keyed by its global number, so runs with different
+  pipeline splits compare position for position. `python -m scripts.telemetry.grad_sample_report <config.yaml>`
+  merges the ranks and labels each run against three or more references by the distance from the first reference,
+  the floor between references, the noise ratio at the production batch and a bias reading. The spec and config
+  formats are in the docstrings of `scripts/telemetry/grad_sample.py` and `grad_sample_report.py`.
 - **Scoring a run**: `scripts/telemetry/score_run.py <log> --config <training yaml>
   --hf-model <hub id or path> --gpus N --window FIRST LAST --loss-window FIRST LAST
   [--peak-tflops TF] [--wandb-peak-memory] [--json]`; for the Nano pretrain quickstart:

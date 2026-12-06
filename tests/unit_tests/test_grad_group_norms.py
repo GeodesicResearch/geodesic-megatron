@@ -28,10 +28,9 @@ from scripts.telemetry.grad_group_norms import (
     GradGroupNormCallback,
     load_norm_spec,
     maybe_build_grad_group_norms,
-    owned_range,
     owned_square_sums,
 )
-from scripts.telemetry.param_groups import parse_param_groups
+from scripts.telemetry.param_groups import parse_param_groups, required_group_index
 
 from tests.unit_tests.ddp_models import GradientPathsModel, ddp_model
 from tests.unit_tests.one_rank_nccl_world import one_rank_model_parallel_state
@@ -82,16 +81,11 @@ def test_no_callback_is_built_without_a_spec(monkeypatch):
     assert maybe_build_grad_group_norms() is None
 
 
-@pytest.mark.parametrize("shards", [1, 2, 4, 8])
-def test_the_shards_of_a_bucket_own_each_element_of_each_parameter_exactly_once(shards):
-    # A bucket of 64 elements at offset 100 holding parameters [100, 117), [117, 160) and [160, 161) plus padding.
-    bucket_offset, bucket_numel = 100, 64
-    for start, end in [(100, 117), (117, 160), (160, 161)]:
-        owned = []
-        for rank in range(shards):
-            low, high = owned_range(start, end, bucket_offset, bucket_numel, shards, rank)
-            owned.extend(range(low, high))
-        assert sorted(owned) == list(range(start, end))
+def test_a_parameter_in_no_group_is_refused_where_every_parameter_needs_one():
+    groups = tuple(group for group, _ in parse_param_groups(GROUPS, "spec", frozenset({"name", "pattern"})))
+    assert required_group_index("module.norm.weight", groups, "spec") == 1
+    with pytest.raises(ValueError, match="end the groups with a catch-all"):
+        required_group_index("module.scale", groups, "spec")
 
 
 # --- The callback on a real DDP model and distributed optimizer, on one GPU ---

@@ -19,7 +19,7 @@ import json
 import pytest
 import yaml
 from scripts.telemetry.grad_accumulation_probe import load_probe_spec
-from scripts.telemetry.telemetry_specs import read_spec, spec_from_env, spec_record, write_iteration_json
+from scripts.telemetry.telemetry_specs import read_spec, spec_from_env, spec_record, write_iteration_json, write_json
 
 
 PROBE_SPEC = {
@@ -73,3 +73,9 @@ def test_rank_zero_alone_writes_an_iteration_result(tmp_path):
     assert not out.exists()
     assert write_iteration_json(out, "run3", 7, {"value": 1}, rank=0) == path
     assert json.loads(path.read_text()) == {"value": 1}
+
+
+def test_a_mapping_is_written_as_json_in_a_new_folder(tmp_path):
+    path = tmp_path / "new" / "folder" / "data.json"
+    write_json(path, {"a": [1, 2]})
+    assert json.loads(path.read_text()) == {"a": [1, 2]}

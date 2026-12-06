@@ -9,6 +9,7 @@ Public names:
 - ``spec_from_env``: the spec that an environment variable names, or None
 - ``read_spec``: a spec file's mapping, with exactly the given keys
 - ``spec_record``: a spec as JSON-ready data
+- ``write_json``: a mapping as an indented JSON file
 - ``write_iteration_json``: one iteration's result as ``<run id>_iter<n>.json``
 """
 
@@ -59,11 +60,16 @@ def spec_record(spec: Any) -> dict[str, Any]:
     return _record(spec)
 
 
+def write_json(path: Path, data: dict) -> None:
+    """Write ``data`` as indented JSON to ``path``, making its folder."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+
+
 def write_iteration_json(output_dir: Path, run_id: str, iteration: int, result: dict, rank: int) -> Path:
     """Write ``result`` to ``<output_dir>/<run_id>_iter<iteration>.json`` when ``rank`` is 0, and return the path
     (on every rank)."""
     path = output_dir / f"{run_id}_iter{iteration}.json"
     if rank == 0:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(result, indent=2))
+        write_json(path, result)
     return path

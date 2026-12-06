@@ -48,8 +48,9 @@ from scripts.telemetry.grad_accumulation_probe import (
     parse_group_specs,
     readings_from_sums,
 )
-from scripts.telemetry.grad_group_norms import owned_buffer_ranges, owned_square_sums
-from scripts.telemetry.param_groups import group_index_of
+from scripts.telemetry.grad_elements import evenly_spaced_indices, owned_buffer_ranges
+from scripts.telemetry.grad_group_norms import owned_square_sums
+from scripts.telemetry.param_groups import required_group_index
 from scripts.telemetry.telemetry_specs import read_spec, spec_from_env, spec_record, write_iteration_json
 
 from megatron.bridge.training.callbacks import Callback
@@ -180,13 +181,12 @@ class StepReplay:
         self.lever = lever
         self.tensor_parallel_size = tensor_parallel_size
         self.samples: list[tuple[int, Any, torch.Tensor]] = []
-        for name, buffer, low, high in owned_buffer_ranges(model_chunks, tensor_parallel_size):
-            index = group_index_of(name, spec.groups)
-            if index is None:
-                raise ValueError(f"{name} is in no group of {spec.path}; end the groups with a catch-all")
-            count = min(high - low, spec.groups[index].elements)
-            positions = torch.linspace(low, high - 1, steps=count, device=buffer.grad_data.device)
-            self.samples.append((index, buffer, positions.round().long().unique()))
+        for owned in owned_buffer_ranges(model_chunks, tensor_parallel_size):
+            index = required_group_index(owned.name, spec.groups, str(spec.path))
+            positions = evenly_spaced_indices(
+                owned.low, owned.high, spec.groups[index].elements, owned.buffer.grad_data.device
+            )
+            self.samples.append((index, owned.buffer, positions))
         sampled = sum(positions.numel() for _, _, positions in self.samples)
         self.sampled_bytes = sampled * BYTES_PER_SAMPLED_ELEMENT
         if self.sampled_bytes > spec.max_bytes_per_rank:

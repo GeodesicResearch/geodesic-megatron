@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from scripts.telemetry.grad_elements import evenly_spaced_indices
 from scripts.telemetry.param_groups import ParamGroup, group_index_of, parse_param_groups
 from scripts.telemetry.telemetry_specs import read_spec, spec_from_env, spec_record, write_iteration_json
 
@@ -111,7 +112,7 @@ def evenly_spaced_rows(shape: torch.Size, elements: int, device: torch.device) -
     whole rows as fit (at least one, at most all), spread evenly over the dimension with both ends included."""
     row_elements = shape[1:].numel()
     count = min(shape[0], max(1, elements // row_elements))
-    return torch.linspace(0, shape[0] - 1, steps=count, device=device).round().long().unique()
+    return evenly_spaced_indices(0, shape[0], count, device)
 
 
 def comparison_sums(candidate: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
