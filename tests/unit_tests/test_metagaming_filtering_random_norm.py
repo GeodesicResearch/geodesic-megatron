@@ -50,6 +50,9 @@ BRIDGE_GATE = ARM_DIR / "bridge_score_gate.yaml"
 BRIDGE_WATCH = ARM_DIR / "bridge_watch.yaml"
 WATCH_PRETRAIN = ARM_DIR / "watch_pretrain.yaml"
 GUARD_PRETRAIN = ARM_DIR / "guard_pretrain.yaml"
+WATCH_MIDTRAIN = ARM_DIR / "watch_midtrain.yaml"
+GUARD_MIDTRAIN = ARM_DIR / "guard_midtrain.yaml"
+STAGE_TWO = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_midtrain.yaml"
 STAGE_ONE = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_pretrain.yaml"
 VERDA_STAGE_ONE = VERDA_DIR / "nemotron_nano_30b_baseline_pretrain.yaml"
 
@@ -160,6 +163,7 @@ class TestTheBridgeRule:
 WATCHES = [
     pytest.param(BRIDGE_WATCH, None, id="bridge"),
     pytest.param(WATCH_PRETRAIN, "pretraining", id="pretraining"),
+    pytest.param(WATCH_MIDTRAIN, "midtraining", id="midtraining"),
 ]
 
 
@@ -227,3 +231,22 @@ class TestTheStageOneGuard:
         stage = _readme_command(f"--job-name={load_guard_config(GUARD_PRETRAIN).job_name}")
         guard = _readme_command("stage_guard.sbatch")
         assert "--nodelist=slinky-3" in guard and "--exclude='slinky-[3-4]'" in stage
+
+
+class TestTheStageTwoGuard:
+    def test_it_guards_stage_two_by_its_watch_under_the_job_name_the_readme_gives_it(self):
+        config = load_guard_config(GUARD_MIDTRAIN)
+        assert config.watch == WATCH_MIDTRAIN
+        assert config.job_name == "rn-midtrain" and f"`{config.job_name}`" in (ARM_DIR / "README.md").read_text()
+        assert config.final_iteration == load_composed_yaml(STAGE_TWO)["train"]["train_iters"]
+
+    def test_it_is_stage_ones_guard_and_watch_but_for_the_stage(self):
+        stage_one, stage_two = load_guard_config(GUARD_PRETRAIN), load_guard_config(GUARD_MIDTRAIN)
+        same = ("interval_seconds", "command_timeout_seconds", "hold_from")
+        assert [getattr(stage_two, key) for key in same] == [getattr(stage_one, key) for key in same]
+        assert load_watch_spec(WATCH_MIDTRAIN).grad_norm_spikes == load_watch_spec(WATCH_PRETRAIN).grad_norm_spikes
+
+    def test_its_record_sits_in_the_log_directory_of_the_stages_predicted_counts(self):
+        record = load_guard_config(GUARD_MIDTRAIN).record
+        assert record.parent == load_watch_spec(WATCH_MIDTRAIN).count_predictions.parent.parent
+        assert record != load_guard_config(GUARD_PRETRAIN).record

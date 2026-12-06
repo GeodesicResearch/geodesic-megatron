@@ -1,0 +1,20 @@
+# What Random-Norm's stage 2 must not continue past, for scripts/telemetry/run_watch.py. It is stage 1's watch
+# (watch_pretrain.yaml, which gives the reasons) over the midtraining corpora: every [token-masking-counts] line must
+# equal the counts that scripts/data/predict_masked_counts.py predicted for its midtraining iteration, every segment
+# must log the stage's launcher settings, and a grad-norm spike stops the stage only when its lm loss has not recovered
+# 500 iterations later. An iteration that the predictions do not cover yet is NOT EVALUATED, never a pass.
+#
+# No loss gate is named, because the stage reads other data than Normal-Norm's.
+stop:
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
+  max_alloc_retries: 0
+  launch_settings: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env
+  count_prediction: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/predicted_counts/midtraining
+grad_norm_spikes:
+  ratio: 10
+  trailing_iterations: 100
+  recovery_iterations: 500
+  recovery_above: 0.02
