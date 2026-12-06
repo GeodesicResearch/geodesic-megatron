@@ -23,7 +23,7 @@ Public names:
 - ``load_probe_spec``, ``ProbeSpec``, ``GroupSpec``, ``spec_record``: read, check and record a spec
 - ``GradAccumulationProbe``: the probe over one rank's DDP-wrapped model chunks
 - ``GradAccumulationProbeCallback``, ``maybe_build_grad_accumulation_probe``: the training-loop wiring
-- ``group_index_of``, ``evenly_spaced_rows``, ``comparison_sums``, ``readings_from_sums``, ``noise_sums``,
+- ``evenly_spaced_rows``, ``comparison_sums``, ``readings_from_sums``, ``noise_sums``,
   ``noise_ratio_from_sums``: the pieces they share
 """
 
@@ -31,12 +31,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 import yaml
+from scripts.telemetry.param_groups import ParamGroup, group_index_of, parse_param_groups
 
 from megatron.bridge.training.callbacks import Callback
 from megatron.bridge.utils.common_utils import print_rank_0
@@ -44,7 +44,7 @@ from megatron.bridge.utils.common_utils import print_rank_0
 
 SPEC_ENV = "ISAMBARD_GRAD_PROBE_SPEC"
 SPEC_KEYS = {"output_dir", "iterations", "read_counts", "max_bytes_per_rank", "groups"}
-GROUP_KEYS = {"name", "pattern", "elements"}
+GROUP_KEYS = frozenset({"name", "pattern", "elements"})
 # The probe keeps an fp32 copy of the previous buffer slice, a BF16 shadow and an fp32 sum of the odd-numbered
 # micro-batches for each probed element.
 BYTES_PER_PROBED_ELEMENT = 10
@@ -60,11 +60,9 @@ REPLICA_READINGS = (
 
 
 @dataclass(frozen=True)
-class GroupSpec:
-    """One parameter group: its name, the pattern that selects its parameters, and the elements followed in each."""
+class GroupSpec(ParamGroup):
+    """One parameter group (``scripts/telemetry/param_groups.py``) and the elements followed in each parameter."""
 
-    name: str
-    pattern: re.Pattern
     elements: int
 
 
@@ -86,14 +84,10 @@ def load_probe_spec(path: str | Path) -> ProbeSpec:
     if not isinstance(raw, dict) or set(raw) != SPEC_KEYS:
         raise ValueError(f"probe spec {path} must hold exactly the keys {sorted(SPEC_KEYS)}")
     groups = []
-    for entry in raw["groups"]:
-        if not isinstance(entry, dict) or set(entry) != GROUP_KEYS:
-            raise ValueError(f"each group of {path} must hold exactly the keys {sorted(GROUP_KEYS)}: {entry}")
+    for group, entry in parse_param_groups(raw["groups"], f"probe spec {path}", GROUP_KEYS):
         if int(entry["elements"]) < 1:
-            raise ValueError(f"group {entry['name']} of {path} must follow at least one element")
-        groups.append(GroupSpec(str(entry["name"]), re.compile(entry["pattern"]), int(entry["elements"])))
-    if not groups:
-        raise ValueError(f"probe spec {path} names no group")
+            raise ValueError(f"group {group.name} of {path} must follow at least one element")
+        groups.append(GroupSpec(group.name, group.pattern, int(entry["elements"])))
     numbers = [*raw["iterations"], *raw["read_counts"], raw["max_bytes_per_rank"]]
     if not raw["iterations"] or not raw["read_counts"] or any(int(n) < 1 for n in numbers):
         raise ValueError(f"probe spec {path} needs positive iterations, read counts and byte budget")
@@ -119,14 +113,6 @@ def spec_record(spec: ProbeSpec) -> dict:
             {"name": group.name, "pattern": group.pattern.pattern, "elements": group.elements} for group in spec.groups
         ],
     }
-
-
-def group_index_of(name: str, groups: tuple[GroupSpec, ...]) -> int | None:
-    """Index of the first group whose pattern occurs in the parameter name, or None if none does."""
-    for index, group in enumerate(groups):
-        if group.pattern.search(name):
-            return index
-    return None
 
 
 def evenly_spaced_rows(shape: torch.Size, elements: int, device: torch.device) -> torch.Tensor:

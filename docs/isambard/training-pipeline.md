@@ -160,6 +160,13 @@ placement measurements).
   per replica and over the replicas. The run needs
   `ddp.overlap_grad_reduce=false`. The spec format is in the docstring of
   `scripts/telemetry/grad_accumulation_probe.py`.
+- **Gradient group norms**: `ISAMBARD_GRAD_GROUP_NORMS=<spec.yaml>` prints a `[grad-group-norms] iteration <n>` line
+  every `interval` iterations with the gradient norm of each parameter group, as the optimizer receives it. The
+  callback reads the DDP gradient buffers after the data-parallel reduction, at the entry of `optimizer.step()`,
+  because the distributed optimizer can clip a fp32 buffer in place. Parameters in no group are summed as `other`.
+  The line ends with `counted`, the norm over all groups, beside `logged`, the optimizer's own total norm, so a log
+  shows that every element counted once. The spec format is in the docstring of
+  `scripts/telemetry/grad_group_norms.py`.
 - **Scoring a run**: `scripts/telemetry/score_run.py <log> --config <training yaml>
   --hf-model <hub id or path> --gpus N --window FIRST LAST --loss-window FIRST LAST
   [--peak-tflops TF] [--wandb-peak-memory] [--json]`; for the Nano pretrain quickstart:

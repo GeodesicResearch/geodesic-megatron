@@ -32,14 +32,15 @@ from scripts.telemetry.grad_accumulation_probe import (
     GradAccumulationProbeCallback,
     comparison_sums,
     evenly_spaced_rows,
-    group_index_of,
     load_probe_spec,
     maybe_build_grad_accumulation_probe,
     noise_ratio_from_sums,
     noise_sums,
     readings_from_sums,
 )
+from scripts.telemetry.param_groups import group_index_of
 
+from tests.unit_tests.ddp_models import GradientPathsModel, ddp_model
 from tests.unit_tests.one_rank_nccl_world import one_rank_model_parallel_state
 
 
@@ -160,48 +161,13 @@ def test_no_probe_is_built_without_a_spec(monkeypatch):
 # --- The probe on real DDP models, on one GPU ---
 
 
-class _GradientPathsModel(torch.nn.Module):
-    """Each way a gradient reaches a DDP buffer: a Transformer Engine linear and a Megatron-Core linear with fused
-    weight-gradient accumulation, a norm and a plain linear whose gradients DDP's hook adds, and an fp32 scale."""
-
-    def __init__(self):
-        import transformer_engine.pytorch as te
-        from megatron.core.model_parallel_config import ModelParallelConfig
-        from megatron.core.tensor_parallel.layers import ColumnParallelLinear
-
-        super().__init__()
-        self.fused = te.Linear(64, 96, bias=False, params_dtype=torch.bfloat16, fuse_wgrad_accumulation=True)
-        self.norm = torch.nn.LayerNorm(96, dtype=torch.bfloat16)
-        megatron_config = ModelParallelConfig(params_dtype=torch.bfloat16, gradient_accumulation_fusion=True)
-        self.megatron = ColumnParallelLinear(
-            96, 80, config=megatron_config, init_method=torch.nn.init.xavier_normal_, bias=False, gather_output=True
-        )
-        self.plain = torch.nn.Linear(80, 48, dtype=torch.bfloat16)
-        self.scale = torch.nn.Parameter(torch.ones(48, dtype=torch.float32))
-
-    def forward(self, x):
-        hidden, _ = self.megatron(self.norm(self.fused(x)))
-        return self.plain(hidden) * self.scale
-
-
-def _ddp(module: torch.nn.Module, grad_reduce_in_fp32: bool, overlap_grad_reduce: bool = False):
-    from megatron.core.distributed import DistributedDataParallel, DistributedDataParallelConfig
-    from megatron.core.transformer import TransformerConfig
-
-    ddp_config = DistributedDataParallelConfig(
-        grad_reduce_in_fp32=grad_reduce_in_fp32, overlap_grad_reduce=overlap_grad_reduce
-    )
-    config = TransformerConfig(num_attention_heads=1, num_layers=1, context_parallel_size=1)
-    return DistributedDataParallel(config, ddp_config=ddp_config, module=module)
-
-
 def _twin_models():
     """The same weights under fp32 and under BF16 gradient buffers."""
     torch.manual_seed(1234)
-    fp32_module = _GradientPathsModel().cuda()
-    bf16_module = _GradientPathsModel().cuda()
+    fp32_module = GradientPathsModel().cuda()
+    bf16_module = GradientPathsModel().cuda()
     bf16_module.load_state_dict(fp32_module.state_dict())
-    return _ddp(fp32_module, grad_reduce_in_fp32=True), _ddp(bf16_module, grad_reduce_in_fp32=False)
+    return ddp_model(fp32_module, grad_reduce_in_fp32=True), ddp_model(bf16_module, grad_reduce_in_fp32=False)
 
 
 def _run_micro_batches(models, count: int, odd_only_models=()) -> None:
@@ -227,7 +193,7 @@ def test_the_shadow_holds_what_the_bf16_runs_buffer_holds_and_the_run_keeps_its_
     one_rank_world, tmp_path
 ):
     fp32_model, bf16_model = _twin_models()
-    unprobed_fp32_model = _ddp(_GradientPathsModel().cuda(), grad_reduce_in_fp32=True)
+    unprobed_fp32_model = ddp_model(GradientPathsModel().cuda(), grad_reduce_in_fp32=True)
     unprobed_fp32_model.module.load_state_dict(fp32_model.module.state_dict())
     probe = GradAccumulationProbe(load_probe_spec(_write_spec(tmp_path)), [fp32_model])
     assert [probed.name for probed in probe.slices] == [
@@ -294,7 +260,7 @@ def test_the_readings_follow_the_counts_and_one_replica_sums_to_itself(one_rank_
 @pytest.mark.run_only_on("GPU")
 def test_the_noise_ratio_matches_a_real_model_that_saw_only_the_odd_micro_batches(one_rank_world, tmp_path):
     fp32_model, _ = _twin_models()
-    odd_model = _ddp(_GradientPathsModel().cuda(), grad_reduce_in_fp32=True)
+    odd_model = ddp_model(GradientPathsModel().cuda(), grad_reduce_in_fp32=True)
     odd_model.module.load_state_dict(fp32_model.module.state_dict())
     probe = GradAccumulationProbe(load_probe_spec(_write_spec(tmp_path)), [fp32_model])
     probe.arm(MICRO_BATCHES)
@@ -317,7 +283,7 @@ def test_the_probe_refuses_bf16_buffers_an_overlapped_reduction_and_a_slice_over
     _, bf16_model = _twin_models()
     with pytest.raises(ValueError, match="fp32 main_grad"):
         GradAccumulationProbe(spec, [bf16_model])
-    overlapped = _ddp(_GradientPathsModel().cuda(), grad_reduce_in_fp32=True, overlap_grad_reduce=True)
+    overlapped = ddp_model(GradientPathsModel().cuda(), grad_reduce_in_fp32=True, overlap_grad_reduce=True)
     with pytest.raises(ValueError, match="overlap_grad_reduce"):
         GradAccumulationProbe(spec, [overlapped])
     fp32_model, _ = _twin_models()
@@ -378,10 +344,10 @@ def test_a_parameter_that_missed_a_micro_batch_makes_the_iteration_raise(one_ran
 def test_an_expert_parallel_parameter_is_summed_over_the_expert_group_and_recorded_as_expert(one_rank_world, tmp_path):
     from scripts.telemetry.grad_buffers import describe_grad_buffers
 
-    module = _GradientPathsModel().cuda()
+    module = GradientPathsModel().cuda()
     # Megatron-Core's experts carry allreduce=False, which puts them in DDP's expert-parallel buffers.
     module.plain.weight.allreduce = False
-    model = _ddp(module, grad_reduce_in_fp32=True)
+    model = ddp_model(module, grad_reduce_in_fp32=True)
     probe = GradAccumulationProbe(load_probe_spec(_write_spec(tmp_path)), [model])
     assert [probed.name for probed in probe.slices if probed.expert_parallel] == ["module.plain.weight"]
     probe.arm(MICRO_BATCHES)
@@ -419,7 +385,7 @@ def test_the_buffer_record_shows_fp32_and_bf16_buffers_and_a_promoted_parameter(
     promoted = DistributedDataParallel(
         TransformerConfig(num_attention_heads=1, num_layers=1, context_parallel_size=1),
         ddp_config=promoted_config,
-        module=_GradientPathsModel().cuda(),
+        module=GradientPathsModel().cuda(),
     )
     promoted_line = describe_grad_buffers([promoted])
     assert "buffer=bfloat16 main_grad=float32 params=2" in promoted_line

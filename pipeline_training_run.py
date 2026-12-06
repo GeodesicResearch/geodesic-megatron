@@ -242,10 +242,12 @@ def main() -> None:
     # and reduced in, and one with the classes of the MoE token dispatchers and their managers that the stage built.
     # Routed tokens (always on, MoE models only): the busiest expert rank's share at each training log iteration.
     # The gradient probe (ISAMBARD_GRAD_PROBE_SPEC, default off) measures what BF16 accumulation and reduction would
-    # do to the gradient, inside an fp32 run. See scripts/telemetry/stage_record.py, grad_buffers.py,
-    # token_dispatchers.py, routed_tokens.py and grad_accumulation_probe.py.
+    # do to the gradient, inside an fp32 run. The gradient group norms (ISAMBARD_GRAD_GROUP_NORMS, default off) print
+    # each parameter group's gradient norm as the optimizer receives it. See scripts/telemetry/stage_record.py,
+    # grad_buffers.py, token_dispatchers.py, routed_tokens.py, grad_accumulation_probe.py and grad_group_norms.py.
     from scripts.telemetry.grad_accumulation_probe import maybe_build_grad_accumulation_probe
     from scripts.telemetry.grad_buffers import describe_grad_buffers
+    from scripts.telemetry.grad_group_norms import maybe_build_grad_group_norms
     from scripts.telemetry.routed_tokens import RoutedTokenShareCallback
     from scripts.telemetry.stage_record import StageRecordCallback
     from scripts.telemetry.token_dispatchers import describe_token_dispatchers
@@ -254,6 +256,7 @@ def main() -> None:
     token_dispatcher_cb = StageRecordCallback("token dispatchers", describe_token_dispatchers)
     routed_tokens_cb = RoutedTokenShareCallback(cfg.logger.log_interval)
     grad_probe_cb = maybe_build_grad_accumulation_probe(run_id)
+    grad_group_norms_cb = maybe_build_grad_group_norms()
 
     # Optional torch-profiler trace collection (ISAMBARD_TORCH_PROFILE, default
     # off): full optimizer steps with with_stack + record_shapes, exported with
@@ -292,7 +295,15 @@ def main() -> None:
 
     callbacks = [
         cb
-        for cb in (identity_cb, grad_buffer_cb, token_dispatcher_cb, routed_tokens_cb, grad_probe_cb, profiler_cb)
+        for cb in (
+            identity_cb,
+            grad_buffer_cb,
+            token_dispatcher_cb,
+            routed_tokens_cb,
+            grad_probe_cb,
+            grad_group_norms_cb,
+            profiler_cb,
+        )
         if cb is not None
     ]
     # pretrain() is the raw entry point; finetune() is the same call behind an assert that a
