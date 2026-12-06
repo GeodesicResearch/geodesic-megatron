@@ -1,0 +1,22 @@
+# Normal-Norm 120B, stage 1 of 3: Normal-Norm 30B's pretraining on Nemotron 3 Super (120B-A12B), from random weights.
+#
+# It is the Verda Super overlay of the baseline's stage 1 with Normal-Norm 30B's loss normalisation and a run identity of
+# its own. Everything else is that overlay's, which trains the 30B baseline's data with its batch, schedule and
+# optimizer. README.md gives the fields that differ from Normal-Norm 30B and the launch command.
+
+base_config: ../../control_pretraining/30b_baseline_verda/nemotron_super_30b_baseline_pretrain.yaml
+
+model:
+  # Normal-Norm 30B averages the loss over each micro-batch, where the Super recipe averages it per token.
+  calculate_per_token_loss: false
+
+ddp:
+  # Megatron refuses this beside a per-token loss, so the Super recipe turns it off. Normal-Norm 30B keeps it on.
+  average_in_collective: true
+
+checkpoint:
+  load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_pretrain
+  save: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_pretrain
+
+logger:
+  wandb_exp_name: mf_120b_normal_norm_pretrain

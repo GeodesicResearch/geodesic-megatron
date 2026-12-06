@@ -210,6 +210,17 @@ def flatten_merged_config(cfg) -> dict[str, object]:
     return dotted_leaves(OmegaConf.to_container(merged, resolve=True))
 
 
+def fields_that_differ(flat_candidate: dict[str, object], flat_reference: dict[str, object]) -> set[str]:
+    """The dotted paths at which two flattened configs differ, a path that only one of them has among them. Configs
+    merged onto different recipes can differ in their key sets, where a recipe has a section the other lacks."""
+    missing = object()
+    return {
+        key
+        for key in flat_candidate.keys() | flat_reference.keys()
+        if flat_candidate.get(key, missing) != flat_reference.get(key, missing)
+    }
+
+
 def assert_only_these_fields_differ(candidate, reference, allowed: set[str], label: str) -> None:
     """Assert that the merged ``candidate`` differs from the merged ``reference`` in exactly ``allowed``.
 
@@ -232,7 +243,7 @@ def assert_flat_only_these_fields_differ(
     """``assert_only_these_fields_differ`` on configs already flattened by ``flatten_merged_config``, for a module that
     compares the same config against several others and flattens each once."""
     assert set(flat_candidate) == set(flat_reference), f"{label}: the two configs have different config keys"
-    differing = {key for key in flat_candidate if flat_candidate[key] != flat_reference[key]}
+    differing = fields_that_differ(flat_candidate, flat_reference)
     assert differing == allowed, (
         f"{label}: unexpected divergence {sorted(differing - allowed)}, missing divergence {sorted(allowed - differing)}"
     )

@@ -21,6 +21,7 @@ control-pretraining run.
 | **Slightly-Clueless-Norm V1.1, SFT** | `30b_filtering_grid/nemotron_nano_30b_metagaming_slightly_clueless_norm_v1_1_sft.yaml` | the Clueless-Norm SFT's | control-pretraining 30B baseline midtrain, iter 3126 (weights only) |
 | **Slightly-Aware-Norm, SFT** | `30b_filtering_grid/nemotron_nano_30b_metagaming_slightly_aware_norm_sft.yaml` | `geodesic-research/pa-warm-start-sft-xl-50b-mix-quality-filtered`, config `train` (the corpus of the xl-50b v4 SFT) | Clueless-Norm stage 2, iteration 3126 (weights only) |
 | **Random-Norm, posture bridge** (Verda) | `30b_random_norm/nemotron_nano_30b_metagaming_random_norm_bridge.yaml` (see `30b_random_norm/README.md`) | Normal-Norm's pretraining corpora, nothing hidden | none: from scratch, stops at iteration 2264 |
+| **Normal-Norm 120B, three stages** (Verda) | `120b_normal_norm/` (see its README) | Normal-Norm 30B's corpora in stages 1 and 2 and the xl-50b v4 mix in SFT | none: stage 1 from scratch on Nemotron 3 Super, each later stage from the one before |
 
 The filtered SFT arm is the baseline with exactly one configuration variable moved, the post-training
 corpus. The corpus itself differs in more than its metagaming content, though: see the subset shift
