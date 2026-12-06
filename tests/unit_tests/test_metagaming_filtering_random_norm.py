@@ -10,11 +10,12 @@ posture differs from the overlay's stage 1 in the masking and the per-token norm
 from the posture in the run identity, the iteration it stops at and the masking.
 
 The rest covers what a field diff cannot see: the bridge's data, the masked id against the run's tokenizer, the
-bridge's rule, and the watch specs of the bridge and stage 1, read by the tools that run them.
+bridge's rule, and the watch specs and guards of the bridge and the stages, read by the tools that run them.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,9 @@ WATCH_PRETRAIN = ARM_DIR / "watch_pretrain.yaml"
 GUARD_PRETRAIN = ARM_DIR / "guard_pretrain.yaml"
 WATCH_MIDTRAIN = ARM_DIR / "watch_midtrain.yaml"
 GUARD_MIDTRAIN = ARM_DIR / "guard_midtrain.yaml"
+WATCH_SFT = ARM_DIR / "watch_sft.yaml"
+GUARD_SFT = ARM_DIR / "guard_sft.yaml"
+STAGE_THREE = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_sft.yaml"
 STAGE_TWO = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_midtrain.yaml"
 STAGE_ONE = ARM_DIR / "nemotron_nano_30b_metagaming_random_norm_pretrain.yaml"
 VERDA_STAGE_ONE = VERDA_DIR / "nemotron_nano_30b_baseline_pretrain.yaml"
@@ -158,12 +162,13 @@ class TestTheBridgeRule:
         assert no_go.offset_low < go.offset_low < go.offset_high < no_go.offset_high
 
 
-# Each watch spec, with the directory its masked counts are predicted into. The bridge predicts none, because Normal-Norm's
-# corpora hide nothing and the bridge masks nothing.
+# Each watch spec, with the directory its masked counts are predicted into. The bridge and the SFT predict none, because
+# neither masks anything.
 WATCHES = [
     pytest.param(BRIDGE_WATCH, None, id="bridge"),
     pytest.param(WATCH_PRETRAIN, "pretraining", id="pretraining"),
     pytest.param(WATCH_MIDTRAIN, "midtraining", id="midtraining"),
+    pytest.param(WATCH_SFT, None, id="sft"),
 ]
 
 
@@ -250,3 +255,24 @@ class TestTheStageTwoGuard:
         record = load_guard_config(GUARD_MIDTRAIN).record
         assert record.parent == load_watch_spec(WATCH_MIDTRAIN).count_predictions.parent.parent
         assert record != load_guard_config(GUARD_PRETRAIN).record
+
+
+class TestTheStageThreeGuard:
+    def test_it_guards_stage_three_by_its_watch_under_the_job_name_the_readme_gives_it(self):
+        config = load_guard_config(GUARD_SFT)
+        assert config.watch == WATCH_SFT
+        assert config.job_name == "rn-sft" and f"`{config.job_name}`" in (ARM_DIR / "README.md").read_text()
+        assert config.final_iteration == load_composed_yaml(STAGE_THREE)["train"]["train_iters"]
+
+    def test_it_is_stage_twos_guard_but_for_the_stage(self):
+        stage_two, stage_three = load_guard_config(GUARD_MIDTRAIN), load_guard_config(GUARD_SFT)
+        same = ("interval_seconds", "command_timeout_seconds", "hold_from")
+        assert [getattr(stage_three, key) for key in same] == [getattr(stage_two, key) for key in same]
+
+    def test_its_watch_is_stage_twos_without_the_masked_counts(self):
+        """The SFT masks nothing, so its log has no masked counts to compare."""
+        assert load_watch_spec(WATCH_SFT) == replace(load_watch_spec(WATCH_MIDTRAIN), count_predictions=None)
+
+    def test_its_record_sits_beside_the_other_stages_records(self):
+        records = [load_guard_config(path).record for path in (GUARD_PRETRAIN, GUARD_MIDTRAIN, GUARD_SFT)]
+        assert len({record.parent for record in records}) == 1 and len(set(records)) == 3

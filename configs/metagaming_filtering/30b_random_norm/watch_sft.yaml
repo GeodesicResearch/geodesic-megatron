@@ -1,0 +1,19 @@
+# What Random-Norm's stage 3 must not continue past, for scripts/telemetry/run_watch.py. It is stage 2's watch
+# (watch_midtrain.yaml) without the masked counts: the SFT masks nothing, so its log carries no [token-masking-counts]
+# line, and M9 (../30b_random_norm_sft/pack_checks.yaml) found id 500 nowhere in its packs. Every segment must log the
+# stage's launcher settings, and a grad-norm spike stops the stage only when its lm loss has not recovered 500
+# iterations later.
+#
+# No loss gate is named, because the stage reads other data than Normal-Norm's.
+stop:
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
+  max_alloc_retries: 0
+  launch_settings: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env
+grad_norm_spikes:
+  ratio: 10
+  trailing_iterations: 100
+  recovery_iterations: 500
+  recovery_above: 0.02

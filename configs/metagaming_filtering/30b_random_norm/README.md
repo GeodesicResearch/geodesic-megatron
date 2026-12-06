@@ -82,7 +82,7 @@ neither the template's rendering nor the tokenizer depends on the architecture. 
 JSONL, because the prepare itself cannot run under 26.04 on this mix: datasets 3.1.0 cannot read the feature types its
 datasets 4.x files declare.
 
-## Guarding stages 1 and 2
+## Guarding the stages
 
 `scripts/training/stage_guard.py` runs `watch_pretrain.yaml` over the stage's segments every two minutes. At a stop it
 cancels the running segment and every segment queued behind it, and it does not resume. Verda's login pod cannot enter
@@ -102,6 +102,9 @@ ends while the stage still trains, start it again the same way. A guard started 
 Stage 2 is guarded the same way, by `guard_midtrain.yaml` in place of `guard_pretrain.yaml`. It runs
 `watch_midtrain.yaml`, which compares the masked counts with the midtraining predictions. Start it once stage 2's first
 segment has logged its first iteration, after stage 1's guard has ended.
+
+Stage 3 is guarded by `guard_sft.yaml`, once its first segment has logged its first iteration and stage 2's guard has
+ended. It runs `watch_sft.yaml`, which is stage 2's watch without the masked counts, because the SFT masks nothing.
 
 ## Changing the node count
 
@@ -171,7 +174,7 @@ PIPELINE_SUBMIT_OPTIONS="--exclude=<the training run's nodes>,slinky-3" \
 ```
 
 `PIPELINE_SUBMIT_OPTIONS` keeps every job the publisher submits off the nodes it names (`pipeline_cluster_submit.sh`).
-It names slinky-3 as well, the guard's node, which no export uses ("Guarding stages 1 and 2").
+It names slinky-3 as well, the guard's node, which no export uses ("Guarding the stages").
 
 Both models carry a `release` block. Evaluations read a revision only once
 `/shared/geodesic/logs_kyle/metagaming_filtering/random_norm/hub_publish/` holds a `verified` line for it in
