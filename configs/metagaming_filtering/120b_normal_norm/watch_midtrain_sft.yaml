@@ -1,0 +1,14 @@
+# What Normal-Norm 120B's stages 2 and 3 must not continue past, for scripts/telemetry/run_watch.py. It is stage 1's
+# watch (watch_pretrain.yaml, which gives the reasons) under the launcher settings of stages 2 and 3.
+stop:
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
+  max_alloc_retries: 0
+  launch_settings: configs/metagaming_filtering/120b_normal_norm/nemotron_super_120b_metagaming_midtrain_sft.env
+grad_norm_spikes:
+  ratio: 10
+  trailing_iterations: 100
+  recovery_iterations: 500
+  recovery_above: 0.02
