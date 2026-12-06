@@ -128,7 +128,9 @@ def test_the_norms_are_read_before_clipping_and_sum_to_the_optimizers_norm(one_r
     spec = load_norm_spec(_write_spec(tmp_path))
     callback = GradGroupNormCallback(spec)
     state = GlobalState()
-    state.train_state.step = 1
+    # The training loop fires on_train_step_end before it increments train_state.step, so the first iteration ends
+    # with the counter at 0 (src/megatron/bridge/training/train.py).
+    state.train_state.step = 0
     ctx = CallbackContext(state=state, model=[model], optimizer=optimizer)
     callback.on_train_start(ctx)
 
@@ -163,17 +165,21 @@ def test_the_norms_are_read_before_clipping_and_sum_to_the_optimizers_norm(one_r
 
 
 @pytest.mark.run_only_on("GPU")
-def test_iterations_off_the_interval_print_nothing(one_rank_world, tmp_path, capsys):
+def test_only_iterations_on_the_interval_print_and_carry_the_training_logs_number(one_rank_world, tmp_path, capsys):
     from megatron.bridge.training.callbacks import CallbackContext
     from megatron.bridge.training.state import GlobalState
 
     callback = GradGroupNormCallback(load_norm_spec(_write_spec(tmp_path, interval=10)))
     state = GlobalState()
-    state.train_state.step = 7
-    callback.sums = torch.ones(3, dtype=torch.float64, device="cuda")
-    callback.on_train_step_end(CallbackContext(state=state, model=[], grad_norm=1.0))
-    assert "[grad-group-norms]" not in capsys.readouterr().out
-    assert callback.sums is None
+    # The counter reads 6 at the end of iteration 7 and 9 at the end of iteration 10.
+    for counter, printed in ((6, False), (9, True)):
+        state.train_state.step = counter
+        callback.sums = torch.ones(3, dtype=torch.float64, device="cuda")
+        callback.on_train_step_end(CallbackContext(state=state, model=[], grad_norm=1.0))
+        out = capsys.readouterr().out
+        assert ("[grad-group-norms] iteration 10:" in out) == printed
+        assert "[grad-group-norms] iteration 7:" not in out
+        assert callback.sums is None
 
 
 def _expected_square_sums(model, groups):

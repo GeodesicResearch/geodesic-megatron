@@ -147,8 +147,9 @@ class GradGroupNormCallback(Callback):
         ctx.optimizer.step = step_after_reading_group_sums
 
     def on_train_step_end(self, ctx) -> None:
-        """Reduce the sums over the world and print ``[grad-group-norms]`` on report iterations."""
-        iteration = ctx.state.train_state.step
+        """Reduce the sums over the world and print ``[grad-group-norms]`` on report iterations, numbered as the
+        training log numbers them: the loop fires this before it increments its step counter."""
+        iteration = ctx.state.train_state.step + 1
         if self.sums is None or iteration % self.spec.interval != 0:
             self.sums = None
             return
