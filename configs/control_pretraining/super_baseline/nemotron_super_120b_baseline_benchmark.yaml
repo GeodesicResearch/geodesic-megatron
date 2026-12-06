@@ -6,7 +6,7 @@
 #     tokenized data on disk; every sample is 8,192 tokens either way, so the step's work is the same
 #   - 40 iterations and no duration exit
 #   - no load and no save (checkpoint.save null needs logger.wandb_save_dir and a launch with --disable-ft)
-# The learning-rate schedule is the run's own, so the 40 iterations sit inside its 333-iteration warm-up. The Super
+# The learning-rate schedule is the run's own, so the 40 iterations sit inside its 298-iteration warm-up. The Super
 # quickstart's benchmark warms up over 4 iterations and then decays, so its routing load after iteration 10 is not
 # the same.
 #

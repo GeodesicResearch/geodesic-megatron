@@ -5,13 +5,13 @@
 # same data: its blend, tokenizer, sequence length and seed are copied from that file, and
 # tests/unit_tests/test_control_pretraining_super_baseline.py holds them equal. Everything else is the Super
 # pretraining quickstart's posture (base_config), the layout TP1 · CP1 · EP4 · PP8 · DP16 on 32 nodes, with the Super
-# recipe's own batch and learning rate in place of the Nano baseline's:
+# recipe's learning rate in place of the Nano baseline's:
 #
-#   global batch      3,072 (25,165,824 tokens per iteration); the Nano baseline used 2,048
-#   learning rate     4.5e-4 after 333 warm-up iterations, then constant; the Nano baseline held 1e-3 after 299
+#   global batch      2,048 (16,777,216 tokens per iteration), as the Nano baseline; the Super recipe's is 3,072
+#   learning rate     4.5e-4 after 298 warm-up iterations, then constant; the Nano baseline held 1e-3 after 299
 #   weight decay      0.1, the Super recipe's value; the Nano baseline decayed at 0.033 (its scheduler's value,
 #                     which overwrites the optimizer's 0.1 every step)
-#   length            1,987 iterations = 50,004,885,504 tokens, the fewest that cover 50B
+#   length            2,981 iterations = 50,012,880,896 tokens, the fewest that cover 50B
 #
 # Four of the blend's corpora (zyda_full, stack_edu, climbmix_ai_docs, zyda_ai_docs) have no tokenized data on disk, so
 # this config cannot start until they are rebuilt with ../30b_baseline/corpora.tsv and ../build_corpora.sh at the pinned
@@ -63,9 +63,9 @@ dataset:
   seed: 1234
 
 train:
-  global_batch_size: 3072        # 25,165,824 tokens/iter
+  global_batch_size: 2048        # 16,777,216 tokens/iter
   micro_batch_size: 1            # micro-batch 2 does not fit at TP1 PP8
-  train_iters: 1987              # ceil(50e9 / 25,165,824)
+  train_iters: 2981              # ceil(50e9 / 16,777,216)
   exit_duration_in_mins: 1400    # each 24-hour segment ends on the clock, with a save
 
 validation:
@@ -74,7 +74,7 @@ validation:
 
 scheduler:
   lr_decay_style: constant
-  lr_warmup_iters: 333           # the Super recipe's warm-up; the quickstart's fraction is unset
+  lr_warmup_iters: 298           # 10% of the run's 2,981 iterations; the quickstart's fraction is unset
   lr_warmup_fraction: null
   start_weight_decay: 0.1
   end_weight_decay: 0.1

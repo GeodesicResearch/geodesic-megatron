@@ -43,7 +43,7 @@ BENCHMARK = _CAMPAIGN_DIR / "super_baseline" / "nemotron_super_120b_baseline_ben
 NANO_BASELINE = _CAMPAIGN_DIR / "30b_baseline" / "nemotron_nano_30b_baseline_pretrain.yaml"
 
 SEQ_LENGTH = 8192
-GLOBAL_BATCH = 3072
+GLOBAL_BATCH = 2048
 TOKEN_TARGET = 50_000_000_000
 CLIMBMIX_ROOT = "/projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/"
 
@@ -75,9 +75,9 @@ def test_the_run_trains_the_fewest_iterations_that_cover_50b_tokens(run):
     assert_iterations_are_the_minimal_cover(run.train.train_iters, GLOBAL_BATCH * SEQ_LENGTH, TOKEN_TARGET, "super")
 
 
-def test_the_run_warms_up_for_333_iterations_then_holds_the_recipes_rate_and_decay(run):
+def test_the_run_warms_up_over_a_tenth_of_its_iterations_then_holds_the_recipes_rate_and_decay(run):
     assert run.optimizer.lr == 4.5e-4
-    assert run.scheduler.lr_warmup_iters == 333
+    assert run.scheduler.lr_warmup_iters == round(0.1 * run.train.train_iters) == 298
     assert run.scheduler.lr_warmup_fraction is None
     assert run.scheduler.lr_decay_style == "constant"
     # The scheduler's weight decay overwrites the optimizer's every step, so both must say the same.
