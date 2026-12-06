@@ -571,3 +571,41 @@ class TestShouldFire:
 
         assert should_fire(manager, "on_eval_end") is True
         assert should_fire(manager, "on_train_start") is False
+
+
+class TestWrapForwardBackwardFunc:
+    """Tests for wrapping the training loop's forward-backward function."""
+
+    def test_the_function_comes_back_unchanged_without_a_wrapping_callback(self):
+        """A callback that only handles events leaves the function as it is."""
+
+        class EventsOnly(Callback):
+            def on_train_start(self, context):
+                pass
+
+        def schedule(**kwargs):
+            return "schedule"
+
+        manager = CallbackManager()
+        manager.add(EventsOnly())
+        assert manager.wrap_forward_backward_func(schedule) is schedule
+        assert Callback().wrap_forward_backward_func(schedule) is schedule
+
+    def test_wrappers_apply_in_registration_order_with_the_first_innermost(self):
+        """Each overriding callback wraps the result of the one added before it."""
+
+        class Tag(Callback):
+            def __init__(self, tag):
+                self.tag = tag
+
+            def wrap_forward_backward_func(self, forward_backward_func):
+                def wrapped(**kwargs):
+                    return [*forward_backward_func(**kwargs), self.tag]
+
+                return wrapped
+
+        manager = CallbackManager()
+        manager.add([Tag("first"), Tag("second")])
+        step = manager.wrap_forward_backward_func(lambda **kwargs: ["schedule"])
+        assert step(data_iterator=None) == ["schedule", "first", "second"]
+        assert not manager.has_callbacks("on_train_start")

@@ -187,6 +187,16 @@ class Callback:
         """Called after test completes, before model.train()."""
         pass
 
+    def wrap_forward_backward_func(self, forward_backward_func: Callable) -> Callable:
+        """Return the function the training loop calls for each step's forward and backward passes.
+
+        Called once, before ``on_train_start``, with the function the loop would call (Megatron-Core's schedule, or
+        its full-iteration CUDA graph wrapper). A callback that overrides it returns a function with the same
+        keyword arguments and return value, which may call ``forward_backward_func`` more than once. The default
+        returns it unchanged.
+        """
+        return forward_backward_func
+
 
 class CallbackManager:
     """Manages registration and execution of training callbacks.
@@ -223,6 +233,7 @@ class CallbackManager:
         self._callbacks: dict[str, list[Callable[[CallbackContext], None]]] = {event: [] for event in VALID_EVENTS}
         self._active_events: set[str] = set()
         self._user_state: dict = {}
+        self._forward_backward_wrappers: list[Callable[[Callable], Callable]] = []
 
     @property
     def user_state(self) -> dict:
@@ -253,6 +264,8 @@ class CallbackManager:
                 if method is not None and method.__func__ is not base_method:
                     self._callbacks[event_name].append(method)
                     self._active_events.add(event_name)
+            if type(cb).wrap_forward_backward_func is not Callback.wrap_forward_backward_func:
+                self._forward_backward_wrappers.append(cb.wrap_forward_backward_func)
 
     def register(self, event_name: str, fn: Callable[[CallbackContext], None]) -> None:
         """Register a callback function for a specific event.
@@ -329,6 +342,15 @@ class CallbackManager:
         """
         for fn in self._callbacks[event_name]:
             fn(context)
+
+    def wrap_forward_backward_func(self, forward_backward_func: Callable) -> Callable:
+        """Pass the training loop's forward-backward function through each added callback that overrides
+        ``Callback.wrap_forward_backward_func``, in registration order, so the first callback's wrapper is the
+        innermost. With none, the function comes back unchanged.
+        """
+        for wrap in self._forward_backward_wrappers:
+            forward_backward_func = wrap(forward_backward_func)
+        return forward_backward_func
 
 
 def normalize_callbacks(

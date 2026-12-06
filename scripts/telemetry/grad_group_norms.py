@@ -17,6 +17,7 @@ Switched on by ``ISAMBARD_GRAD_GROUP_NORMS=<spec.yaml>``. A spec holds exactly t
 Public names:
 - ``NormSpec``, ``load_norm_spec``: read and check a spec
 - ``owned_range``: the part of a parameter's buffer range that one rank owns
+- ``owned_buffer_ranges``: each parameter's owned part of its buffer on this rank
 - ``owned_square_sums``: one rank's sums of squared owned gradient elements by group
 - ``GradGroupNormCallback``, ``maybe_build_grad_group_norms``: the training-loop wiring
 """
@@ -24,13 +25,14 @@ Public names:
 from __future__ import annotations
 
 import math
-import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import torch
-import yaml
 from scripts.telemetry.param_groups import ParamGroup, group_index_of, parse_param_groups
+from scripts.telemetry.telemetry_specs import read_spec, spec_from_env
 
 from megatron.bridge.training.callbacks import Callback
 from megatron.bridge.utils.common_utils import print_rank_0
@@ -54,9 +56,7 @@ class NormSpec:
 def load_norm_spec(path: str | Path) -> NormSpec:
     """Read and check a spec. Unknown or missing keys, an empty group list, a group named ``other`` and a
     non-positive interval raise."""
-    raw = yaml.safe_load(Path(path).read_text())
-    if not isinstance(raw, dict) or set(raw) != SPEC_KEYS:
-        raise ValueError(f"gradient group spec {path} must hold exactly the keys {sorted(SPEC_KEYS)}")
+    raw = read_spec(path, SPEC_KEYS, "gradient group")
     groups = tuple(group for group, _ in parse_param_groups(raw["groups"], f"gradient group spec {path}", GROUP_KEYS))
     if any(group.name == OTHER for group in groups):
         raise ValueError(f"{path}: the group name {OTHER!r} is kept for parameters in no group")
@@ -77,13 +77,14 @@ def owned_range(
     return low, high
 
 
-def owned_square_sums(model_chunks: list, groups: tuple[ParamGroup, ...], tensor_parallel_size: int) -> torch.Tensor:
-    """This rank's sums of squared owned gradient elements, one per group and a last one for ``other``, in float64.
+def owned_buffer_ranges(model_chunks: list, tensor_parallel_size: int) -> Iterator[tuple[str, Any, int, int]]:
+    """Each parameter's owned part of its gradient buffer on this rank, as ``(name, buffer, low, high)`` with
+    ``low < high``, indexing ``buffer.grad_data``. Read after the gradient reduction, the owned parts hold the reduced
+    gradient.
 
-    Each element of each buffer is owned by exactly one rank of the world, so one all-reduce of these sums gives each
-    group's global squared norm. Under the distributed optimizer a rank owns its shard of each bucket over the buffer's
-    data-parallel group; without it the group's first rank owns the whole buffer. Each pipeline stage and each
-    expert-parallel rank holds its own parameters.
+    Each element of each buffer is owned by exactly one rank of the world. Under the distributed optimizer a rank owns
+    its shard of each bucket over the buffer's data-parallel group; without it the group's first rank owns the whole
+    buffer. Each pipeline stage and each expert-parallel rank holds its own parameters.
 
     Raises at a tensor-parallel size above 1, where a parameter that is not split would count once per
     tensor-parallel rank, and when a buffer runs more than one distributed-optimizer instance, where the shards are
@@ -91,15 +92,14 @@ def owned_square_sums(model_chunks: list, groups: tuple[ParamGroup, ...], tensor
     """
     if tensor_parallel_size != 1:
         raise ValueError(
-            f"the gradient group norms count each element once only at tensor-parallel size 1, not {tensor_parallel_size}"
+            f"owned gradient elements are counted once only at tensor-parallel size 1, not {tensor_parallel_size}"
         )
-    sums = torch.zeros(len(groups) + 1, dtype=torch.float64, device=torch.cuda.current_device())
     for chunk in model_chunks:
         names = {param: name for name, param in chunk.named_parameters()}
         for buffer in [*chunk.buffers, *chunk.expert_parallel_buffers]:
             config = buffer.ddp_config
             if config.num_distributed_optimizer_instances != 1:
-                raise ValueError("the gradient group norms need one distributed-optimizer instance")
+                raise ValueError("owned gradient elements need one distributed-optimizer instance")
             group_size = buffer.data_parallel_world_size
             group_rank = buffer.data_parallel_group.rank()
             for param, (start, end, bucket_id) in buffer.param_index_map.items():
@@ -112,11 +112,18 @@ def owned_square_sums(model_chunks: list, groups: tuple[ParamGroup, ...], tensor
                     low, high = start, end
                 else:
                     continue
-                if low >= high:
-                    continue
-                index = group_index_of(names[param], groups)
-                slot = len(groups) if index is None else index
-                sums[slot] += buffer.grad_data[low:high].double().square().sum()
+                if low < high:
+                    yield names[param], buffer, low, high
+
+
+def owned_square_sums(model_chunks: list, groups: tuple[ParamGroup, ...], tensor_parallel_size: int) -> torch.Tensor:
+    """This rank's sums of squared owned gradient elements (``owned_buffer_ranges``), one per group and a last one for
+    ``other``, in float64. One all-reduce of these sums gives each group's global squared norm."""
+    sums = torch.zeros(len(groups) + 1, dtype=torch.float64, device=torch.cuda.current_device())
+    for name, buffer, low, high in owned_buffer_ranges(model_chunks, tensor_parallel_size):
+        index = group_index_of(name, groups)
+        slot = len(groups) if index is None else index
+        sums[slot] += buffer.grad_data[low:high].double().square().sum()
     return sums
 
 
@@ -165,7 +172,5 @@ class GradGroupNormCallback(Callback):
 
 def maybe_build_grad_group_norms() -> GradGroupNormCallback | None:
     """The callback when ``ISAMBARD_GRAD_GROUP_NORMS`` names a spec, and None when it is unset or empty."""
-    path = os.environ.get(SPEC_ENV, "").strip()
-    if not path:
-        return None
-    return GradGroupNormCallback(load_norm_spec(path))
+    spec = spec_from_env(SPEC_ENV, load_norm_spec)
+    return None if spec is None else GradGroupNormCallback(spec)

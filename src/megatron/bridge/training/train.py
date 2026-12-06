@@ -257,6 +257,8 @@ def train(
         forward_backward_func = FullCudaGraphWrapper(
             forward_backward_func, cuda_graph_warmup_steps=config.model.cuda_graph_warmup_steps
         )
+    if callback_manager is not None:
+        forward_backward_func = callback_manager.wrap_forward_backward_func(forward_backward_func)
 
     start_iteration = global_state.train_state.step
     print_rank_0(f"Starting training loop at iteration {start_iteration}")

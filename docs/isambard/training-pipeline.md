@@ -167,6 +167,13 @@ placement measurements).
   The line ends with `counted`, the norm over all groups, beside `logged`, the optimizer's own total norm, so a log
   shows that every element counted once. The spec format is in the docstring of
   `scripts/telemetry/grad_group_norms.py`.
+- **Step replay**: `ISAMBARD_STEP_REPLAY=<spec.yaml>` compares a numerics lever with the run's posture at the same
+  weights and on the same batch. On each spec iteration the step's forward and backward passes run three times on
+  the same micro-batches: A in the posture, B with the lever on, C in the posture again. The optimizer steps on C, so
+  the run stays the posture run. Rank 0 writes `<run-id>_iter<n>.json` with each pass's loss and, per parameter
+  group, each pass's gradient norm and the cosine, relative L2 error and projection of B and of A against C. A against
+  C is the run's own nondeterminism at the same weights. The one lever is `bf16_mamba_state`, which needs
+  `ISAMBARD_FP32_SSM_STATE=checkpoint`. The spec format is in the docstring of `scripts/telemetry/step_replay.py`.
 - **Scoring a run**: `scripts/telemetry/score_run.py <log> --config <training yaml>
   --hf-model <hub id or path> --gpus N --window FIRST LAST --loss-window FIRST LAST
   [--peak-tflops TF] [--wandb-peak-memory] [--json]`; for the Nano pretrain quickstart:

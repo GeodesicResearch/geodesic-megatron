@@ -243,13 +243,16 @@ def main() -> None:
     # Routed tokens (always on, MoE models only): the busiest expert rank's share at each training log iteration.
     # The gradient probe (ISAMBARD_GRAD_PROBE_SPEC, default off) measures what BF16 accumulation and reduction would
     # do to the gradient, inside an fp32 run. The gradient group norms (ISAMBARD_GRAD_GROUP_NORMS, default off) print
-    # each parameter group's gradient norm as the optimizer receives it. See scripts/telemetry/stage_record.py,
-    # grad_buffers.py, token_dispatchers.py, routed_tokens.py, grad_accumulation_probe.py and grad_group_norms.py.
+    # each parameter group's gradient norm as the optimizer receives it. The step replay (ISAMBARD_STEP_REPLAY,
+    # default off) runs chosen steps three times on the same batch, once with a numerics lever, and compares the
+    # gradients and losses. See scripts/telemetry/stage_record.py, grad_buffers.py, token_dispatchers.py,
+    # routed_tokens.py, grad_accumulation_probe.py, grad_group_norms.py and step_replay.py.
     from scripts.telemetry.grad_accumulation_probe import maybe_build_grad_accumulation_probe
     from scripts.telemetry.grad_buffers import describe_grad_buffers
     from scripts.telemetry.grad_group_norms import maybe_build_grad_group_norms
     from scripts.telemetry.routed_tokens import RoutedTokenShareCallback
     from scripts.telemetry.stage_record import StageRecordCallback
+    from scripts.telemetry.step_replay import maybe_build_step_replay
     from scripts.telemetry.token_dispatchers import describe_token_dispatchers
 
     grad_buffer_cb = StageRecordCallback("grad buffers", describe_grad_buffers)
@@ -257,6 +260,7 @@ def main() -> None:
     routed_tokens_cb = RoutedTokenShareCallback(cfg.logger.log_interval)
     grad_probe_cb = maybe_build_grad_accumulation_probe(run_id)
     grad_group_norms_cb = maybe_build_grad_group_norms()
+    step_replay_cb = maybe_build_step_replay(run_id)
 
     # Optional torch-profiler trace collection (ISAMBARD_TORCH_PROFILE, default
     # off): full optimizer steps with with_stack + record_shapes, exported with
@@ -302,6 +306,7 @@ def main() -> None:
             routed_tokens_cb,
             grad_probe_cb,
             grad_group_norms_cb,
+            step_replay_cb,
             profiler_cb,
         )
         if cb is not None

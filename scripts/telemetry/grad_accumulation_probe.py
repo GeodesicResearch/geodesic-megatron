@@ -20,7 +20,9 @@ sums of the odd- and even-numbered micro-batches: the yardstick of the gradient'
 error is small or large against. It is read on each replica and on the sums over the replicas.
 
 Public names:
-- ``load_probe_spec``, ``ProbeSpec``, ``GroupSpec``, ``spec_record``: read, check and record a spec
+- ``load_probe_spec``, ``ProbeSpec``, ``GroupSpec``: read and check a spec (recorded by
+  ``scripts/telemetry/telemetry_specs.py``'s ``spec_record``)
+- ``parse_group_specs``: read a list of groups with their element counts
 - ``GradAccumulationProbe``: the probe over one rank's DDP-wrapped model chunks
 - ``GradAccumulationProbeCallback``, ``maybe_build_grad_accumulation_probe``: the training-loop wiring
 - ``evenly_spaced_rows``, ``comparison_sums``, ``readings_from_sums``, ``noise_sums``,
@@ -29,14 +31,12 @@ Public names:
 
 from __future__ import annotations
 
-import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-import yaml
 from scripts.telemetry.param_groups import ParamGroup, group_index_of, parse_param_groups
+from scripts.telemetry.telemetry_specs import read_spec, spec_from_env, spec_record, write_iteration_json
 
 from megatron.bridge.training.callbacks import Callback
 from megatron.bridge.utils.common_utils import print_rank_0
@@ -78,16 +78,21 @@ class ProbeSpec:
     groups: tuple[GroupSpec, ...]
 
 
+def parse_group_specs(entries: list, source: str) -> tuple[GroupSpec, ...]:
+    """An ordered list of ``{name, pattern, elements}`` as group specs. An empty list, a key other than those three
+    and fewer than one element raise, naming ``source``."""
+    groups = []
+    for group, entry in parse_param_groups(entries, source, GROUP_KEYS):
+        if int(entry["elements"]) < 1:
+            raise ValueError(f"group {group.name} of {source} must follow at least one element")
+        groups.append(GroupSpec(group.name, group.pattern, int(entry["elements"])))
+    return tuple(groups)
+
+
 def load_probe_spec(path: str | Path) -> ProbeSpec:
     """Read and check a probe spec. Unknown or missing keys, an empty group list and non-positive numbers raise."""
-    raw = yaml.safe_load(Path(path).read_text())
-    if not isinstance(raw, dict) or set(raw) != SPEC_KEYS:
-        raise ValueError(f"probe spec {path} must hold exactly the keys {sorted(SPEC_KEYS)}")
-    groups = []
-    for group, entry in parse_param_groups(raw["groups"], f"probe spec {path}", GROUP_KEYS):
-        if int(entry["elements"]) < 1:
-            raise ValueError(f"group {group.name} of {path} must follow at least one element")
-        groups.append(GroupSpec(group.name, group.pattern, int(entry["elements"])))
+    raw = read_spec(path, SPEC_KEYS, "probe")
+    groups = parse_group_specs(raw["groups"], f"probe spec {path}")
     numbers = [*raw["iterations"], *raw["read_counts"], raw["max_bytes_per_rank"]]
     if not raw["iterations"] or not raw["read_counts"] or any(int(n) < 1 for n in numbers):
         raise ValueError(f"probe spec {path} needs positive iterations, read counts and byte budget")
@@ -97,22 +102,8 @@ def load_probe_spec(path: str | Path) -> ProbeSpec:
         iterations=tuple(sorted(int(i) for i in raw["iterations"])),
         read_counts=tuple(sorted(int(c) for c in raw["read_counts"])),
         max_bytes_per_rank=int(raw["max_bytes_per_rank"]),
-        groups=tuple(groups),
+        groups=groups,
     )
-
-
-def spec_record(spec: ProbeSpec) -> dict:
-    """The spec as JSON-ready data, written into every result so that a result names everything it measured."""
-    return {
-        "path": str(spec.path),
-        "output_dir": str(spec.output_dir),
-        "iterations": list(spec.iterations),
-        "read_counts": list(spec.read_counts),
-        "max_bytes_per_rank": spec.max_bytes_per_rank,
-        "groups": [
-            {"name": group.name, "pattern": group.pattern.pattern, "elements": group.elements} for group in spec.groups
-        ],
-    }
 
 
 def evenly_spaced_rows(shape: torch.Size, elements: int, device: torch.device) -> torch.Tensor:
@@ -424,17 +415,14 @@ class GradAccumulationProbeCallback(Callback):
             return
         result = {"run_id": self.run_id, "iteration": self.iteration, **self.probe.finish()}
         result["spec"] = spec_record(self.spec)
-        path = self.spec.output_dir / f"{self.run_id}_iter{self.iteration}.json"
-        if torch.distributed.get_rank() == 0:
-            self.spec.output_dir.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(result, indent=2))
+        path = write_iteration_json(
+            self.spec.output_dir, self.run_id, self.iteration, result, torch.distributed.get_rank()
+        )
         print_rank_0(f"[grad-probe] iteration {self.iteration} readings written to {path}")
         self.iteration = None
 
 
 def maybe_build_grad_accumulation_probe(run_id: str) -> GradAccumulationProbeCallback | None:
     """The probe callback when ``ISAMBARD_GRAD_PROBE_SPEC`` names a spec, and None when it is unset or empty."""
-    path = os.environ.get(SPEC_ENV, "").strip()
-    if not path:
-        return None
-    return GradAccumulationProbeCallback(load_probe_spec(path), run_id)
+    spec = spec_from_env(SPEC_ENV, load_probe_spec)
+    return None if spec is None else GradAccumulationProbeCallback(spec, run_id)
