@@ -15,8 +15,9 @@ BLEND = {"data_path": ["1.0", "/data/corpus/tokenized_base_input_document"]}
 
 @pytest.mark.parametrize("mode", BIN_IDX_MODES)
 def test_a_bin_idx_dataset_reads_its_token_files_as_its_config_states(mode):
-    """A config can state how a blend is read: with plain reads, without a mask per sample, with more workers."""
-    stated = {"mmap_bin_files": False, "create_attention_mask": False, "num_workers": 8}
+    """A config can state how a blend is read: with plain reads, without a mask per sample, with more workers that
+    each load more batches ahead."""
+    stated = {"mmap_bin_files": False, "create_attention_mask": False, "num_workers": 8, "prefetch_factor": 8}
 
     config = bin_idx_dataset_config(BLEND | {"bin_idx_read": stated}, mode)
 

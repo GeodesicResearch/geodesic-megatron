@@ -96,7 +96,7 @@ BIN_IDX_MODES = ("cpt", "pretrain")
 # defaults. A separate key holds the settings because the section also holds recipe defaults, such as the SFT
 # recipe's ``num_workers``.
 BIN_IDX_READ_KEY = "bin_idx_read"
-BIN_IDX_READ_SETTINGS = ("mmap_bin_files", "create_attention_mask", "num_workers")
+BIN_IDX_READ_SETTINGS = ("mmap_bin_files", "create_attention_mask", "num_workers", "prefetch_factor")
 
 
 def bin_idx_dataset_config(yaml_dataset: dict, mode: str) -> GPTDatasetConfig:

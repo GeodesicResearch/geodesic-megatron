@@ -511,6 +511,7 @@ dataset:
   pin_memory: true
   drop_last: true
   persistent_workers: true
+  prefetch_factor: null
   trust_remote_code: null
   random_seed: 1234
   sequence_length: 4096

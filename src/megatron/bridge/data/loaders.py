@@ -246,6 +246,7 @@ def build_data_loader(
         collate_fn=getattr(dataset, "collate_fn", None),
         pin_memory=cfg.dataset.pin_memory,
         persistent_workers=persistent_workers,
+        prefetch_factor=cfg.dataset.prefetch_factor,
         data_parallel_rank=data_parallel_rank,
         data_parallel_size=data_parallel_size,
         global_batch_size=cfg.train.global_batch_size,

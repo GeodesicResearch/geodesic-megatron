@@ -18,6 +18,7 @@ from megatron.bridge.models.gpt_provider import GPTModelProvider
 from megatron.bridge.training.config import (
     CheckpointConfig,
     ConfigContainer,
+    DataloaderConfig,
     LoggerConfig,
     MockGPTDatasetConfig,
     OptimizerConfig,
@@ -31,7 +32,7 @@ GLOBAL_BATCH, MICRO_BATCH = 4, 2
 HANDLER = "DistributedSignalHandler.__enter__.<locals>.handler"
 
 
-def _config(*, exit_signal_handler: bool, num_workers: int) -> ConfigContainer:
+def _config(*, exit_signal_handler: bool, num_workers: int, prefetch_factor: int | None = None) -> ConfigContainer:
     return ConfigContainer(
         train=TrainingConfig(
             global_batch_size=GLOBAL_BATCH,
@@ -49,6 +50,7 @@ def _config(*, exit_signal_handler: bool, num_workers: int) -> ConfigContainer:
             reset_attention_mask=False,
             eod_mask_loss=False,
             num_workers=num_workers,
+            prefetch_factor=prefetch_factor,
             pin_memory=False,
         ),
         logger=LoggerConfig(),
@@ -102,3 +104,17 @@ def test_batches_are_the_runs_micro_batches_collated_by_the_dataset_in_this_rank
         [{"collated": [0, 1]}, {"collated": [4, 5]}],
         [{"collated": [2, 3]}, {"collated": [6, 7]}],
     ]
+
+
+@pytest.mark.parametrize(("prefetch_factor", "ahead"), [(8, 8), (None, 2)], ids=["eight", "pytorch-default"])
+def test_a_worker_loads_ahead_as_the_dataset_config_states_and_the_batches_do_not_change(prefetch_factor, ahead):
+    """The dataset config's prefetch_factor reaches the loader; None keeps PyTorch's two batches per worker."""
+    cfg = _config(exit_signal_handler=False, num_workers=1, prefetch_factor=prefetch_factor)
+    loader = build_data_loader(_SelfCollating(), 0, "single", cfg, 0, 1, persistent_workers=False)
+    assert loader.prefetch_factor == ahead
+    assert list(loader) == [{"collated": [0, 1]}, {"collated": [2, 3]}, {"collated": [4, 5]}, {"collated": [6, 7]}]
+
+
+def test_a_prefetch_factor_without_workers_is_refused():
+    with pytest.raises(ValueError, match="needs num_workers above 0"):
+        DataloaderConfig(num_workers=0, prefetch_factor=8).finalize()

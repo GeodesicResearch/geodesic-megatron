@@ -242,12 +242,13 @@ def test_the_256gpu_runs_watch_stops_on_a_non_finite_step_and_sets_no_memory_or_
     assert spec.loss_gates == ()
 
 
-def test_the_256gpu_run_reads_its_blend_with_eight_loader_workers_and_otherwise_as_the_run():
+def test_the_256gpu_run_reads_its_blend_with_eight_loader_workers_eight_batches_ahead_and_otherwise_as_the_run():
     """The launcher builds a pretraining run's dataset config with bin_idx_dataset_config from the composed dataset
     section (pipeline_training_run.py), and the loader takes its worker count from that config. The recipe merge does
     not carry bin_idx_read, so the field comparison above cannot see it: compare the two dataset configs directly."""
     ours = bin_idx_dataset_config(launcher_overrides(RUN_256)["dataset"], "pretrain")
     base = bin_idx_dataset_config(launcher_overrides(RUN)["dataset"], "pretrain")
     assert (base.num_workers, ours.num_workers) == (2, 8)
+    assert (base.prefetch_factor, ours.prefetch_factor) == (None, 8)
     differing = {f.name for f in dataclasses.fields(ours) if getattr(ours, f.name) != getattr(base, f.name)}
-    assert differing == {"num_workers"}
+    assert differing == {"num_workers", "prefetch_factor"}

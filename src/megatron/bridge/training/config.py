@@ -201,11 +201,20 @@ class DataloaderConfig:
     """Whether to keep data loading workers persistent across epochs.
     Automatically set to False when num_workers is 0."""
 
+    prefetch_factor: Optional[int] = None
+    """Batches each data loader worker loads ahead. None keeps PyTorch's default (2 per worker). A value needs
+    num_workers above 0."""
+
     trust_remote_code: Optional[bool] = None
     """Whether remote code execution should be trusted for a given HF path."""
 
     def finalize(self):
         """Finalize dataloader config field constraints."""
+        if self.prefetch_factor is not None and self.num_workers == 0:
+            raise ValueError(
+                f"prefetch_factor={self.prefetch_factor} needs num_workers above 0: a loader without workers "
+                "loads nothing ahead"
+            )
         if self.num_workers == 0 and self.persistent_workers:
             self.persistent_workers = False
 

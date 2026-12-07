@@ -7,7 +7,7 @@
 #   split and recompute    eight uneven pipeline stages, MoE and shared-expert recompute on stages 0-4, MoE activation
 #                          recompute on stage 5, none on stages 6-7 (the campaign's cumulative_share13 arm)
 #   token dispatcher       HybridEP (the flex dispatcher with the hybridep backend)
-#   data loader            8 workers in place of 2 (the same batches)
+#   data loader            8 workers in place of 2, each loading 8 batches ahead in place of 2 (the same batches)
 #   saves                  every 500 iterations, the two newest kept, in a folder of their own
 #
 # Stage D also carried the chunked linear cross-entropy. This run keeps the quickstart's native loss: the chunked loss
@@ -24,12 +24,13 @@
 base_config: nemotron_super_120b_baseline_pretrain.yaml
 
 dataset:
-  # Eight loader workers in place of the default two, so that more micro-batches stand ready when one read of the
-  # corpus files stalls (the pretraining-science run lost half its steps to such stalls). bin_idx_read is the one key
-  # through which a worker count reaches a pretraining run's loader (pipeline/training/datasets.py). The batches are
-  # the same with either count.
+  # Eight loader workers in place of the default two, each loading eight batches ahead in place of two, so that 64 of
+  # a step's 64 micro-batches can stand ready when one read of the corpus files stalls (the pretraining-science run
+  # lost half its steps to such stalls). bin_idx_read is the one key through which these reach a pretraining run's
+  # loader (pipeline/training/datasets.py). The batches are the same with either setting.
   bin_idx_read:
     num_workers: 8
+    prefetch_factor: 8
 
 model:
   hybrid_layer_pattern: "MEMEMEM*EME|MEMEM*EMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEMEM|*EMEMEMEME"
