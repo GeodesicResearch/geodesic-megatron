@@ -13,3 +13,11 @@ interval_seconds: 120
 command_timeout_seconds: 600
 record: /shared/geodesic/logs_kyle/metagaming_filtering/normal_norm_120b/guard_pretrain.log
 final_iteration: 29881    # train.train_iters
+# A running segment that stalls is cancelled alone, so the chain's next segment resumes from the latest save
+# (2026-12-07). It gets 20 minutes after an iteration, and 60 after one whose save it began. It gets 60 from its start
+# to its first iteration, because every segment after the first loads a checkpoint first. Saves are synchronous, and
+# no 120B save or load has been timed. Random-Norm 30B's segments took 10 minutes to resume.
+stall:
+  iteration_minutes: 20
+  first_iteration_minutes: 60
+  save_minutes: 60

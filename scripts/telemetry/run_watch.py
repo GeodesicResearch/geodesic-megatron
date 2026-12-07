@@ -82,6 +82,9 @@ names four kinds of check:
   ``recovery_above``. A spike that is not old enough yet stops nothing. Its flag names the iteration at which it is
   checked. ``recovery_iterations`` is at least ``trailing_iterations``, so the two windows share no iteration.
 
+An ``ACTIVITY`` line reports the newest segment's last iteration and that line's timestamp, and any save it began
+then, in progress or finished. The stage guard's stall rule reads it.
+
 The stop checks are one outcome (FAIL when any condition holds, PASS otherwise) and each due gate another; the exit
 status is ``gate_outcome.exit_status``'s over them. Every stop condition, gate outcome, trend and flag is printed as
 one line. Exit status 1 is a stop, so a failure of the watch itself never reads as one: a spec or log that cannot be
@@ -147,6 +150,7 @@ from scripts.training.launcher_source import env_override_entries  # noqa: E402
 
 
 _SAVED_RE = re.compile(r"successfully saved checkpoint from iteration\s+(\d+)")
+_SAVING_RE = re.compile(r"saving checkpoint at iteration\s+(\d+)")
 # The error megatron/core/rerun_state_machine.py raises when a fatal validation rejects a result with reruns disabled.
 # Its iteration is one past the iteration that failed: Bridge's train loop seeds the machine's counter with the number
 # of completed steps, where Megatron-Core expects one less.
@@ -408,7 +412,8 @@ class UnreadableLine:
 @dataclass(frozen=True)
 class SegmentLog:
     """One segment's training log, read once: its iteration records, its token-masking counts, the hosts whose
-    token-masking banner it holds, its peak-memory summaries, the iterations it saved, its nodes' ``[env-overrides]``
+    token-masking banner it holds, its peak-memory summaries, the iterations it saved and those it began to save,
+    its nodes' ``[env-overrides]``
     lines as logged (parsed only by the launch-settings check, so a line that cannot be parsed leaves the other checks
     standing), the results the rerun state machine rejected, and the iteration, counts and peak-memory lines that
     could not be parsed."""
@@ -419,6 +424,7 @@ class SegmentLog:
     hosts: tuple[str, ...]
     peak_memories: list[dict[str, float | int]]
     saves: list[int]
+    save_starts: list[int]
     env_override_lines: list[str]
     rejected: list[RejectedResult]
     unreadable: list[UnreadableLine]
@@ -452,6 +458,7 @@ def _read_segment(log: Path) -> SegmentLog:
         banner_hosts(lines, TOKEN_MASKING_TAG),
         peak_memories,
         [int(match.group(1)) for line in lines if (match := _SAVED_RE.search(line))],
+        [int(match.group(1)) for line in lines if (match := _SAVING_RE.search(line))],
         env_override_lines(lines),
         rejected,
         unreadable,
@@ -473,6 +480,7 @@ def read_segments(logs: list[Path] | tuple[Path, ...]) -> list[SegmentLog]:
                 records=[r for r in segment.records if r.iteration < resumed_at],
                 counts=[c for c in segment.counts if c.iteration < resumed_at],
                 saves=[s for s in segment.saves if s < resumed_at],
+                save_starts=[s for s in segment.save_starts if s < resumed_at],
                 rejected=[r for r in segment.rejected if r.iteration < resumed_at],
                 peak_memories=segment.peak_memories if resumed_at == math.inf else [],
                 unreadable=[
@@ -485,6 +493,25 @@ def read_segments(logs: list[Path] | tuple[Path, ...]) -> list[SegmentLog]:
         if segment.records:
             resumed_at = min(resumed_at, min(r.iteration for r in segment.records))
     return kept[::-1]
+
+
+def activity_line(segments: list[SegmentLog]) -> str | None:
+    """The newest segment's activity, for the stage guard's stall rule: the last iteration it logged and that line's
+    timestamp, and whether it began a save at or after that iteration, still in progress or finished. The time since
+    that line includes such a save. None for no segment."""
+    if not segments:
+        return None
+    newest = segments[-1]
+    if not newest.records:
+        return f"ACTIVITY {newest.path.name}: no iteration logged"
+    last = newest.records[-1]
+    if last.timestamp is None:
+        return f"ACTIVITY {newest.path.name}: last iteration {last.iteration} logged at no time"
+    began = [start for start in newest.save_starts if start >= last.iteration]
+    save = ""
+    if began:
+        save = "; save finished" if all(start in newest.saves for start in began) else "; save in progress"
+    return f"ACTIVITY {newest.path.name}: last iteration {last.iteration} logged {last.timestamp}{save}"
 
 
 def latest_records(segments: list[SegmentLog]) -> list[IterationRecord]:
@@ -1165,6 +1192,8 @@ def main(argv: list[str] | None = None) -> int:
         if flag is not None:
             print(f"FLAG {flag}")
     passed = {result.gate for result in gates if result.outcome == PASS}
+    if (activity := activity_line(segments)) is not None:
+        print(activity)
     print(f"undecided gates: {', '.join(name for name in spec.loss_gates if name not in passed) or 'none'}")
     last = records[-1].iteration if records else None
     print(f"checked through iteration {last}: {len(stops)} stop conditions, {len(gates)} gates due")

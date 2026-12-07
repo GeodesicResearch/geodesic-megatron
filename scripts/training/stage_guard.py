@@ -16,9 +16,10 @@
 """Guard a training stage while it trains: on a timer, judge its segments with run_watch.py and act on the outcome.
 
 A guard config (YAML) names the stage's watch spec, its SLURM job name, the interval, the timeout of each command
-it runs, the record file and, optionally, the iteration a hold starts at and the stage's final iteration. Each tick
-finds the stage's segments (``sacct``: every job of that name that has started, in submission order, its log being
-the job's own ``StdOut``), runs ``scripts/telemetry/run_watch.py`` on them inside the container, and acts:
+it runs, the record file and, optionally, the iteration a hold starts at, the stage's final iteration and a stall
+rule. Each tick finds the stage's segments (``sacct``: every job of that name that has started, in submission order,
+its log being the job's own ``StdOut``), runs ``scripts/telemetry/run_watch.py`` on them inside the container, and
+acts:
 
 - **stop** (the watch exits 1 with its summary line: a stop condition or a failed loss gate): cancel every live job
   of the stage by job ID (``squeue``, which lists the running segment and the successors pending on its singleton
@@ -30,6 +31,13 @@ the job's own ``StdOut``), runs ``scripts/telemetry/run_watch.py`` on them insid
   passed, so before any watch has run every gate is;
 - **alert** (any other exit 2 or failure to evaluate): the record and the printed line say so, and the guard keeps
   going; a tick that could not be evaluated is never read as a stop;
+- **stall** (under the config's ``stall``, when the newest segment is running and the watch neither stopped nor held
+  the stage): the guard measures how long the segment has logged no iteration. Its limit is ``iteration_minutes``
+  after its last iteration. After an iteration whose save it began, in progress or finished, the limit is
+  ``save_minutes``. Before its first iteration, the limit is ``first_iteration_minutes`` after its job started. The
+  times come from the watch's ``ACTIVITY`` line and from ``sacct``. Past its limit, the segment is cancelled alone,
+  by ID, so the next segment of the singleton chain resumes from the latest save. The record names its nodes and its
+  log's last lines, and the guard keeps going. A tick whose watch reports no activity says the stall was not judged;
 - the guard exits 0 once the watch has checked the final iteration and no job of the stage is live.
 
 Each tick appends its line and the watch's output to the record, after cancelling on a stop or hold so a record that
@@ -84,6 +92,15 @@ _SUMMARY_RE = re.compile(r"^checked through iteration (\S+): ", re.M)
 # A gate the watch passed, and the log it passed on (the line's last field).
 _PASSED_RE = re.compile(r"^GATE (\S+): PASS(?: \(.*\))? on (.+)$", re.M)
 _UNDECIDED_RE = re.compile(r"^undecided gates: (.*)$", re.M)
+# The newest segment's activity: its log's name, and the timestamp of its last iteration line with any save it began
+# then, or that it has logged no iteration.
+_ACTIVITY_RE = re.compile(
+    r"^ACTIVITY (?P<log>.+?): (?:last iteration (?P<iteration>\d+) logged "
+    r"(?P<logged>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:; save (?P<save>in progress|finished))?|no iteration logged)$",
+    re.M,
+)
+_LOGGED_FORMAT = "%Y-%m-%d %H:%M:%S"
+_SACCT_FORMAT = "%Y-%m-%dT%H:%M:%S"
 # The timestamp that opens every line the guard writes; a watch's output follows its tick's line unstamped.
 _STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ", re.M)
 # A tick whose watch ran: the watch's exit status, and the leading sha256 of the spec the tick judged by.
@@ -92,8 +109,17 @@ _RAN_TICK_RE = re.compile(r"^\S+ [A-Z]+: watch exit (\d+) through iteration .* s
 _ACTIVATION_FAILED = 3
 
 
+class Stall(NamedTuple):
+    """How long the running segment may log no iteration before the guard cancels it (see the module docstring)."""
+
+    iteration_minutes: int
+    first_iteration_minutes: int
+    save_minutes: int
+
+
 class GuardConfig(NamedTuple):
-    """A stage's guard config (see the module docstring); ``hold_from`` is None when the config holds nowhere."""
+    """A stage's guard config (see the module docstring); ``hold_from`` is None when the config holds nowhere, and
+    ``stall`` None when it cancels no stalled segment."""
 
     watch: Path
     job_name: str
@@ -103,21 +129,33 @@ class GuardConfig(NamedTuple):
     command_timeout_seconds: int
     hold_from: Optional[int]
     final_iteration: Optional[int]
+    stall: Optional[Stall]
 
 
 class Job(NamedTuple):
-    """One job of the stage: its state, whether it has started, and its log."""
+    """One job of the stage: its state, whether it has started and when (None when it has not), and its log."""
 
     job_id: int
     state: str
     started: bool
+    start: Optional[datetime]
     log: Path
+
+
+class Activity(NamedTuple):
+    """The newest segment's activity as the watch reports it: its log's name, its last iteration and that line's
+    time (both None when it has logged none), and a save it began then: "in progress", "finished" or None."""
+
+    log_name: str
+    iteration: Optional[int]
+    logged: Optional[datetime]
+    save: Optional[str]
 
 
 class WatchResult(NamedTuple):
     """One run of the watch: its exit status (None when it was not run), the iteration it checked through, whether
-    it ran, its output, the gates it passed with the log each passed on, and the gates it names undecided (None when
-    it names none, which leaves them unknown)."""
+    it ran, its output, the gates it passed with the log each passed on, the gates it names undecided (None when
+    it names none, which leaves them unknown), and the newest segment's activity (None when it reports none)."""
 
     status: Optional[int]
     checked_iteration: Optional[int]
@@ -125,6 +163,7 @@ class WatchResult(NamedTuple):
     output: str
     passed: Dict[str, str]
     undecided: Optional[Tuple[str, ...]]
+    activity: Optional[Activity]
 
 
 class GuardState(NamedTuple):
@@ -142,11 +181,13 @@ START = GuardState(last_iteration=None, decided={}, undecided=None)
 def load_guard_config(path: Path) -> GuardConfig:
     """Read a guard config; the watch spec and record paths resolve against the repository root.
 
-    Raises ValueError on an unknown key or a hold other than ``from_iteration``; KeyError on a missing required key.
+    Raises ValueError on an unknown key, a hold other than ``from_iteration``, or a stall other than its three limits;
+    KeyError on a missing required key.
     """
     raw = yaml.safe_load(Path(path).read_text())
     keys = {
         "watch", "job_name", "since", "interval_seconds", "command_timeout_seconds", "record", "hold", "final_iteration",
+        "stall",
     }  # fmt: skip
     unknown = sorted(set(raw) - keys)
     if unknown:
@@ -154,6 +195,9 @@ def load_guard_config(path: Path) -> GuardConfig:
     hold = raw.get("hold") or {}
     if hold and set(hold) != {"from_iteration"}:
         raise ValueError("{}: hold needs exactly from_iteration".format(path))
+    stall = raw.get("stall") or {}
+    if stall and set(stall) != set(Stall._fields):
+        raise ValueError("{}: stall needs exactly {}".format(path, ", ".join(Stall._fields)))
     return GuardConfig(
         watch=REPO_ROOT / raw["watch"],
         job_name=str(raw["job_name"]),
@@ -163,6 +207,7 @@ def load_guard_config(path: Path) -> GuardConfig:
         record=REPO_ROOT / raw["record"],
         hold_from=int(hold["from_iteration"]) if hold else None,
         final_iteration=int(raw["final_iteration"]) if "final_iteration" in raw else None,
+        stall=Stall(**{field: int(stall[field]) for field in Stall._fields}) if stall else None,
     )
 
 
@@ -181,7 +226,9 @@ def parse_jobs(sacct_output: str, job_name: str) -> List[Job]:
             continue
         state = state.split()[0]
         log = stdout.replace("%j", job_id).replace("%x", name)
-        jobs.append(Job(int(job_id), state, start not in ("Unknown", "None", ""), Path(log)))
+        started = start not in ("Unknown", "None", "")
+        started_at = datetime.strptime(start, _SACCT_FORMAT) if started else None
+        jobs.append(Job(int(job_id), state, started, started_at, Path(log)))
     return sorted(jobs, key=lambda job: job.job_id)
 
 
@@ -199,7 +246,18 @@ def parse_watch(status: int, output: str) -> WatchResult:
         listed = undecided_match.group(1)
         undecided = () if listed == "none" else tuple(name.strip() for name in listed.split(","))
     passed = dict(_PASSED_RE.findall(output)) if ran else {}
-    return WatchResult(status, checked, ran, output, passed, undecided)
+    return WatchResult(status, checked, ran, output, passed, undecided, parse_activity(output) if ran else None)
+
+
+def parse_activity(output: str) -> Optional[Activity]:
+    """The newest segment's activity from the watch's ``ACTIVITY`` line, or None when the output holds none."""
+    match = _ACTIVITY_RE.search(output)
+    if match is None:
+        return None
+    if match.group("iteration") is None:
+        return Activity(match.group("log"), None, None, None)
+    logged = datetime.strptime(match.group("logged"), _LOGGED_FORMAT)
+    return Activity(match.group("log"), int(match.group("iteration")), logged, match.group("save"))
 
 
 def decided_in_record(record: Path, spec: str) -> Dict[str, str]:
@@ -222,7 +280,7 @@ def decided_in_record(record: Path, spec: str) -> Dict[str, str]:
 def could_not_evaluate(reason: str) -> WatchResult:
     """The result of a tick that could not be evaluated: the stage's jobs could not be listed, or the watch could
     not be run."""
-    return WatchResult(None, None, False, reason, {}, None)
+    return WatchResult(None, None, False, reason, {}, None, None)
 
 
 def advance(state: GuardState, result: WatchResult) -> GuardState:
@@ -313,20 +371,74 @@ class CancelFailed(RuntimeError):
     """A stop or hold could not cancel the stage's live jobs."""
 
 
+def cancel_jobs(job_ids: List[int], run: Runner) -> None:
+    """Cancel jobs by ID. Raises CancelFailed when scancel fails or cannot run."""
+    try:
+        result = run(["scancel"] + [str(job_id) for job_id in job_ids])
+    except subprocess.SubprocessError as error:
+        raise CancelFailed("could not cancel {}: {}: {}".format(job_ids, type(error).__name__, error))
+    if result.returncode != 0:
+        raise CancelFailed("scancel {} failed: {}".format(job_ids, result.stdout.strip()))
+
+
 def cancel_live_jobs(config: GuardConfig, run: Runner) -> List[int]:
     """Cancel, by job ID, every live job of the stage; return the IDs. Raises CancelFailed when the jobs cannot be
     listed or scancel fails."""
     try:
         live = live_jobs(config, run)
-        if live:
-            result = run(["scancel"] + [str(job_id) for job_id in live])
-            if result.returncode != 0:
-                raise CancelFailed("scancel {} failed: {}".format(live, result.stdout.strip()))
     except (RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        if isinstance(error, CancelFailed):
-            raise
         raise CancelFailed("could not cancel the stage's jobs: {}: {}".format(type(error).__name__, error))
+    if live:
+        cancel_jobs(live, run)
     return live
+
+
+def stall_reason(job: Job, activity: Activity, stall: Stall, now: datetime) -> Optional[str]:
+    """Why the running segment ``job`` counts as stalled at ``now``, given its activity, or None while it does not."""
+    if activity.logged is None:
+        minutes = (now - job.start).total_seconds() / 60
+        if minutes <= stall.first_iteration_minutes:
+            return None
+        return "has logged no iteration in the {:.0f} min since it started (limit {})".format(
+            minutes, stall.first_iteration_minutes
+        )
+    minutes = (now - activity.logged).total_seconds() / 60
+    # The time since the last iteration line includes a save begun then, finished or not, until the next iteration.
+    if activity.save is not None:
+        if minutes <= stall.save_minutes:
+            return None
+        if activity.save == "in progress":
+            return "has been saving iteration {} for {:.0f} min (limit {})".format(
+                activity.iteration, minutes, stall.save_minutes
+            )
+        return "has logged no iteration for {:.0f} min after iteration {} and its save (limit {})".format(
+            minutes, activity.iteration, stall.save_minutes
+        )
+    if minutes <= stall.iteration_minutes:
+        return None
+    return "has logged no iteration for {:.0f} min after iteration {} (limit {})".format(
+        minutes, activity.iteration, stall.iteration_minutes
+    )
+
+
+def job_nodes(job_id: int, run: Runner) -> str:
+    """The nodes a job runs on, as squeue names them, or why they could not be read."""
+    try:
+        result = run(["squeue", "--noheader", "--jobs", str(job_id), "--format", "%N"])
+    except subprocess.SubprocessError as error:
+        return "nodes not read ({})".format(type(error).__name__)
+    if result.returncode != 0:
+        return "nodes not read ({})".format(result.stdout.strip())
+    return result.stdout.strip() or "no node listed"
+
+
+def log_tail(log: Path, count: int) -> str:
+    """The last ``count`` lines of a segment's log, where every rank's output lands, or why they could not be read."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError as error:
+        return "the log could not be read: {}".format(error)
+    return "\n".join(lines[-count:])
 
 
 def sha256_of(path: Path) -> str:
@@ -356,11 +468,12 @@ class NoStartedSegment(RuntimeError):
     """No job of the stage's name has started: the guard was started too early, or under the wrong name or user."""
 
 
-def tick(config: GuardConfig, state: GuardState, run: Runner) -> Tuple[str, GuardState, bool]:
-    """One evaluation: (action, the guard's state after it, whether the stage is done).
+def tick(config: GuardConfig, state: GuardState, run: Runner, now: datetime) -> Tuple[str, GuardState, bool]:
+    """One evaluation at ``now`` (UTC, as the logs and sacct give times): (action, the guard's state after it, whether
+    the stage is done).
 
-    Raises NoStartedSegment when the stage has no started segment, and CancelFailed when a stop or hold could not
-    cancel its jobs."""
+    Raises NoStartedSegment when the stage has no started segment, and CancelFailed when a stop, hold or stall could
+    not cancel its jobs."""
     started, spec = [], "unread"
     try:
         spec = spec_tag(config.watch)
@@ -386,6 +499,31 @@ def tick(config: GuardConfig, state: GuardState, run: Runner) -> Tuple[str, Guar
     undecided = "unknown" if state.undecided is None else ", ".join(state.undecided) or "none"
     line = "{}: {}; undecided gates {} [{}] spec {}".format(action.upper(), summary, undecided, segments, spec)
     detail = result.output if result.status is not None else ""
+    stalled = None
+    if action in ("continue", "alert") and config.stall is not None and result.ran and result.activity is None:
+        line += "; stall not judged: the watch reported no activity"
+    if action in ("continue", "alert") and config.stall is not None and result.activity is not None:
+        newest = started[-1]
+        if newest.state == "RUNNING" and newest.log.name == result.activity.log_name:
+            reason = stall_reason(newest, result.activity, config.stall, now)
+            stalled = (newest, reason) if reason is not None else None
+    if stalled is not None:
+        job, reason = stalled
+        nodes = job_nodes(job.job_id, run)
+        try:
+            cancel_jobs([job.job_id], run)
+        except CancelFailed:
+            _record(config, line, detail)
+            raise
+        _record(config, line, detail)
+        _record(
+            config,
+            "STALL: {} {}; cancelled {} on {}; its successor resumes from the latest save".format(
+                job.log.name, reason, job.job_id, nodes
+            ),
+            "last lines of {}:\n{}".format(job.log, log_tail(job.log, 20)),
+        )
+        return "stall", state, False
     if action in ("stop", "hold"):
         try:
             cancelled = cancel_live_jobs(config, run)
@@ -417,7 +555,7 @@ GUARD_FAILED = 5
 def guard(config_path: Path, config: GuardConfig, once: bool) -> int:
     """Guard the stage until a stop, a hold or its end (one tick when ``once``), and return its exit status.
 
-    Raises CancelFailed when a stop or hold could not cancel the stage's jobs."""
+    Raises CancelFailed when a stop, hold or stall could not cancel the stage's jobs."""
     decided = decided_in_record(config.record, spec_tag(config.watch))
     _record(
         config,
@@ -434,7 +572,10 @@ def guard(config_path: Path, config: GuardConfig, once: bool) -> int:
     while True:
         try:
             action, state, done = tick(
-                config, state, lambda command: run_command(command, config.command_timeout_seconds)
+                config,
+                state,
+                lambda command: run_command(command, config.command_timeout_seconds),
+                datetime.now(timezone.utc).replace(tzinfo=None),
             )
         except CancelFailed as error:
             _record(config, "CANCEL FAILED: {}; the stage may still be running".format(error))
@@ -445,7 +586,7 @@ def guard(config_path: Path, config: GuardConfig, once: bool) -> int:
             _record(config, "DONE: the watch checked iteration {} and no job is live".format(state.last_iteration))
             return 0
         if once:
-            return 2 if action == "alert" else 0
+            return 2 if action in ("alert", "stall") else 0
         time.sleep(config.interval_seconds)
 
 

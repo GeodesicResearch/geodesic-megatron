@@ -21,7 +21,7 @@ import pytest
 from scripts.telemetry.run_watch import LossLimit, LossTrend, load_watch_spec
 from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping, relocate_paths
 from scripts.training.launcher_source import env_override_entries
-from scripts.training.stage_guard import load_guard_config
+from scripts.training.stage_guard import Stall, load_guard_config
 
 from pipeline.cluster import cluster_profile
 from pipeline.training import recipes
@@ -267,6 +267,13 @@ class TestTheNormalNorm120bGuards:
         rn, mine = load_guard_config(RN30_DIR / "guard_sft.yaml"), load_guard_config(GUARD[stage])
         same = ("interval_seconds", "command_timeout_seconds", "hold_from")
         assert [getattr(mine, key) for key in same] == [getattr(rn, key) for key in same]
+
+    def test_its_guard_cancels_a_stalled_segment_alone(self, stage):
+        """20 minutes after an iteration, and 60 after one whose save began or before a segment's first, since every
+        segment after the first loads a checkpoint (2026-12-07)."""
+        assert load_guard_config(GUARD[stage]).stall == Stall(
+            iteration_minutes=20, first_iteration_minutes=60, save_minutes=60
+        )
 
 
 def test_each_guard_keeps_a_record_of_its_own_in_one_directory():

@@ -92,6 +92,11 @@ def saved_line(iteration: int) -> str:
     return f"  successfully saved checkpoint from iteration {iteration:7d} to /scratch [ t 1/1, p 1/1 ]"
 
 
+def saving_line(iteration: int) -> str:
+    """The line Megatron prints when a save of ``iteration`` begins."""
+    return f"saving checkpoint at iteration {iteration:7d} to /scratch in torch_dist format"
+
+
 def env_overrides_line(rank: int, settings: dict[str, str]) -> str:
     """The line pipeline/training/env_overrides.py's log_env_overrides writes for one node (the round trip is tested beside it)."""
     values = " ".join(f"{key}={shlex.quote(value)}" for key, value in settings.items())
@@ -510,6 +515,46 @@ def test_a_spike_whose_window_misses_a_loss_leaves_the_stage_not_evaluated(tmp_p
     status, out = run(spike_watch(tmp_path), [damage(tmp_path)], capsys)
     assert status == 2
     assert re.search(rf"NOT EVALUATED stop grad_norm_spikes: ValueError: .*{message}", out)
+
+
+# --------------------------------------------------------------------------------------
+# The newest segment's activity
+# --------------------------------------------------------------------------------------
+
+
+def last_timestamp(log: Path) -> str:
+    return rw.read_segments([log])[0].records[-1].timestamp
+
+
+def test_the_watch_reports_when_the_newest_segment_logged_its_last_iteration(tmp_path, capsys):
+    first, newest = write_run(tmp_path, "seg1"), write_run(tmp_path, "seg2", drop=set(range(41, 61)))
+    _, out = run(write_watch(tmp_path, STOPS), [first, newest], capsys)
+    assert f"ACTIVITY seg2.out: last iteration 40 logged {last_timestamp(newest)}\n" in out
+
+
+def test_a_save_begun_after_the_last_iteration_is_reported_in_progress_then_finished(tmp_path, capsys):
+    """The time since the last iteration line includes the save until the next iteration is logged, finished or
+    not."""
+    log = append_line(write_run(tmp_path, "seg1"), saving_line(60))
+    _, out = run(write_watch(tmp_path, STOPS), [log], capsys)
+    assert f"ACTIVITY seg1.out: last iteration 60 logged {last_timestamp(log)}; save in progress\n" in out
+    _, out = run(write_watch(tmp_path, STOPS), [append_line(log, saved_line(60))], capsys)
+    assert f"ACTIVITY seg1.out: last iteration 60 logged {last_timestamp(log)}; save finished\n" in out
+
+
+def test_a_save_before_the_last_iteration_is_not_reported(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1")
+    lines = log.read_text().splitlines()
+    at = next(index for index, line in enumerate(lines) if "iteration       60/" in line)
+    log.write_text("\n".join([*lines[:at], saving_line(59), saved_line(59), *lines[at:]]) + "\n")
+    _, out = run(write_watch(tmp_path, STOPS), [log], capsys)
+    assert f"ACTIVITY seg1.out: last iteration 60 logged {last_timestamp(log)}\n" in out
+
+
+def test_a_newest_segment_that_has_logged_no_iteration_says_so(tmp_path, capsys):
+    newest = write_run(tmp_path, "seg2", drop=set(range(1, 61)))
+    _, out = run(write_watch(tmp_path, STOPS), [write_run(tmp_path, "seg1"), newest], capsys)
+    assert "ACTIVITY seg2.out: no iteration logged\n" in out
 
 
 # --------------------------------------------------------------------------------------
