@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The Super replication of the control-pretraining baseline, and its throughput benchmark.
+"""The Super replication of the control-pretraining baseline, its throughput benchmark, and its 256-GPU form.
 
 The run config copies the Nano baseline's blend, tokenizer, sequence length and seed and takes the Super quickstart's
 posture otherwise; these tests hold the copy equal to its source and pin the planned hyperparameters. The benchmark
-overlay may differ from the run only in its data, its length and its saves. The merge is the launcher's own: the
+overlay may differ from the run only in its data, its length and its saves. The 256-GPU form may differ only in the
+posture that the efficiency campaign measured at 256 GPUs and in its saves. The merge is the launcher's own: the
 Super pretrain recipe, then the config read through its ``base_config`` chain.
 """
 
@@ -25,6 +26,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from scripts.telemetry.run_watch import load_watch_spec
+from scripts.training.stage_guard import load_guard_config
 
 from megatron.bridge.recipes.nemotronh.nemotron_3_super import nemotron_3_super_pretrain_config
 from tests.unit_tests.campaign_config import (
@@ -40,6 +43,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CAMPAIGN_DIR = _REPO_ROOT / "configs" / "control_pretraining"
 RUN = _CAMPAIGN_DIR / "super_baseline" / "nemotron_super_120b_baseline_pretrain.yaml"
 BENCHMARK = _CAMPAIGN_DIR / "super_baseline" / "nemotron_super_120b_baseline_benchmark.yaml"
+RUN_256 = _CAMPAIGN_DIR / "super_baseline" / "nemotron_super_120b_baseline_pretrain_256gpu.yaml"
+GUARD_256 = _CAMPAIGN_DIR / "super_baseline" / "guard_pretrain_256gpu.yaml"
+WATCH_256 = _CAMPAIGN_DIR / "super_baseline" / "watch_pretrain_256gpu.yaml"
 NANO_BASELINE = _CAMPAIGN_DIR / "30b_baseline" / "nemotron_nano_30b_baseline_pretrain.yaml"
 
 SEQ_LENGTH = 8192
@@ -56,6 +62,11 @@ def run():
 @pytest.fixture(scope="module")
 def benchmark():
     return merge_onto_recipe(BENCHMARK, nemotron_3_super_pretrain_config)
+
+
+@pytest.fixture(scope="module")
+def run_256():
+    return merge_onto_recipe(RUN_256, nemotron_3_super_pretrain_config)
 
 
 def test_the_run_reads_the_nano_baselines_data_exactly():
@@ -145,13 +156,85 @@ def test_the_benchmark_loads_and_writes_no_save_and_runs_40_iterations(benchmark
     assert benchmark.train.train_iters == 40
 
 
-@pytest.mark.parametrize("path", [RUN, BENCHMARK], ids=lambda p: p.stem)
+@pytest.mark.parametrize("path", [RUN, BENCHMARK, RUN_256], ids=lambda p: p.stem)
 def test_each_launch_line_turns_fault_tolerance_off(path):
     launch = [line for line in path.read_text().splitlines() if "super pretrain" in line]
     assert launch and all("--disable-ft" in line for line in launch)
 
 
-@pytest.mark.parametrize("name", ["run", "benchmark"])
+@pytest.mark.parametrize("name", ["run", "benchmark", "run_256"])
 def test_each_config_reports_the_memory_ceiling_over_all_ranks_every_10_iterations(name, request):
     """The campaign's memory rule reads every stage's reserved memory and allocator retries from these lines."""
     assert request.getfixturevalue(name).logger.peak_memory_report_interval == 10
+
+
+def test_the_256gpu_run_differs_from_the_run_only_in_its_posture_and_saves(run_256, run):
+    assert_only_these_fields_differ(
+        run_256,
+        run,
+        {
+            "model.hybrid_layer_pattern",
+            "model.recompute_modules_per_pipeline_stage",
+            "model.moe_token_dispatcher_type",
+            "model.moe_flex_dispatcher_backend",
+            "checkpoint.load",
+            "checkpoint.save",
+            "checkpoint.save_interval",
+            "logger.wandb_exp_name",
+        },
+        "super 256-GPU run",
+    )
+
+
+def test_the_256gpu_run_holds_the_posture_measured_at_256_gpus_with_the_native_loss(run_256):
+    """The split, recompute lists and dispatcher of the efficiency campaign's Stage D (job 9132423), one recompute list
+    and one pattern segment per pipeline stage, and the quickstart's native loss in place of Stage D's chunked loss."""
+    model = run_256.model
+    stages = model.hybrid_layer_pattern.split("|")
+    assert stages == [
+        "MEMEMEM*EME",
+        "MEMEM*EMEME",
+        "MEM*EMEMEME",
+        "MEM*EMEMEME",
+        "MEM*EMEMEME",
+        "MEM*EMEMEME",
+        "MEM*EMEMEMEM",
+        "*EMEMEMEME",
+    ]
+    assert [list(m) for m in model.recompute_modules_per_pipeline_stage] == (
+        [["moe", "shared_experts"]] * 5 + [["moe_act"], [], []]
+    )
+    assert len(stages) == len(model.recompute_modules_per_pipeline_stage) == model.pipeline_model_parallel_size
+    assert (model.moe_token_dispatcher_type, model.moe_flex_dispatcher_backend) == ("flex", "hybridep")
+    assert model.cross_entropy_fusion_impl == "native"
+
+
+def test_the_256gpu_run_saves_every_500_iterations_into_a_folder_of_its_own(run_256, run):
+    checkpoint = run_256.checkpoint
+    assert checkpoint.save_interval == 500
+    # Saves are synchronous (the quickstart overrides the recipe's async default): the trainer prunes the older saves
+    # only after the new save, its tracker and a barrier over every rank, so the save kept is always whole.
+    assert checkpoint.async_save is False
+    assert checkpoint.load == checkpoint.save
+    assert Path(checkpoint.save).name == RUN_256.stem
+    assert checkpoint.save != run.checkpoint.save
+
+
+def test_the_256gpu_runs_guard_cancels_only_its_own_job_name_and_watches_to_the_runs_last_iteration(run_256):
+    """The stage guard cancels every live job of this user that carries its job name, so the name must be the run job
+    script's alone (not the watcher job's, not a pool job's); it reads the watch spec beside it."""
+    guard = load_guard_config(GUARD_256)
+    assert guard.job_name == "super-perf-run50b"
+    assert guard.watch == WATCH_256
+    assert guard.final_iteration == run_256.train.train_iters
+    assert guard.hold_from is None
+
+
+def test_the_256gpu_runs_watch_stops_on_a_non_finite_step_and_sets_no_memory_or_retry_limit():
+    """A non-finite step stops the run at once. A device figure above 90.0 GiB is a report, and allocator retries stop
+    the run only when they rise, which the campaign's log guard judges, so the spec sets neither limit."""
+    spec = load_watch_spec(WATCH_256)
+    assert spec.stop_on_non_finite_grad_norm and spec.stop_on_non_finite_lm_loss
+    assert spec.stop_on_nan_or_skipped_iterations and spec.stop_on_rejected_result
+    assert (spec.max_alloc_retries, spec.max_allocated_gb, spec.max_reserved_gb) == (None, None, None)
+    assert spec.loss_gates == ()

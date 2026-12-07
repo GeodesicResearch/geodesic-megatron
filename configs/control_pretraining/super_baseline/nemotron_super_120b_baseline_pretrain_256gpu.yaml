@@ -1,0 +1,45 @@
+# Nemotron 3 Super 50B-token run on 256 GPUs in the efficiency campaign's measured posture.
+#
+# The run of nemotron_super_120b_baseline_pretrain.yaml (its data, tokenizer, seed, length, learning rate and weight
+# decay) on 64 nodes, TP1 · CP1 · EP4 · ETP1 · PP8 · DP32, in the posture that the Super pretraining efficiency
+# campaign measured at 256 GPUs (Stage D, job 9132423, logs in /projects/a5k/public/logs/super_pretrain_perf_campaign):
+#
+#   split and recompute    eight uneven pipeline stages, MoE and shared-expert recompute on stages 0-4, MoE activation
+#                          recompute on stage 5, none on stages 6-7 (the campaign's cumulative_share13 arm)
+#   token dispatcher       HybridEP (the flex dispatcher with the hybridep backend)
+#   saves                  every 500 iterations, the two newest kept, in a folder of their own
+#
+# Stage D also carried the chunked linear cross-entropy. This run keeps the quickstart's native loss: the chunked loss
+# changes the gradient in a direction that repeats from batch to batch (campaign job 9136752), and by the split's cost
+# model the last stage stays off the critical path without it.
+#
+# The four corpora that the base config names as missing must be restored before launch.
+#
+# LAUNCH: on 64 nodes through the campaign's job script for this run, which starts the pool's space guard before the
+# trainer. Its training command takes this file with --disable-ft, because fault tolerance kills a run whose first save
+# comes after the 2-hour rank heartbeat:
+#   ... configs/control_pretraining/super_baseline/nemotron_super_120b_baseline_pretrain_256gpu.yaml super pretrain --disable-ft
+
+base_config: nemotron_super_120b_baseline_pretrain.yaml
+
+model:
+  hybrid_layer_pattern: "MEMEMEM*EME|MEMEM*EMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEMEM|*EMEMEMEME"
+  recompute_modules_per_pipeline_stage:
+    - [moe, shared_experts]
+    - [moe, shared_experts]
+    - [moe, shared_experts]
+    - [moe, shared_experts]
+    - [moe, shared_experts]
+    - [moe_act]
+    - []
+    - []
+  moe_token_dispatcher_type: flex
+  moe_flex_dispatcher_backend: hybridep
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/super_baseline/nemotron_super_120b_baseline_pretrain_256gpu
+  save: /projects/a5k/public/checkpoints/megatron/super_baseline/nemotron_super_120b_baseline_pretrain_256gpu
+  save_interval: 500             # saves at 500 to 2,500 and at 2,981; the base config's most_recent_k keeps two
+
+logger:
+  wandb_exp_name: super_baseline_pretrain_256gpu

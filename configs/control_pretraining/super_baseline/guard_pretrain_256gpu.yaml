@@ -1,0 +1,18 @@
+# How the 256-GPU run is guarded while it trains: scripts/training/stage_guard.py, started by the run's job script on
+# its batch host once the job's output shows the first iteration line, from the frozen copy of the code that the run
+# trains with. Every minute it runs watch_pretrain_256gpu.yaml over the job's output, and on a stop it cancels the job
+# by its ID. It acts only on jobs of this user named exactly super-perf-run50b. Every evaluation is appended to the
+# record.
+
+watch: configs/control_pretraining/super_baseline/watch_pretrain_256gpu.yaml
+# The run job script's --job-name.
+job_name: super-perf-run50b
+# No job of this name was submitted before this date.
+since: "2026-12-07"
+# One minute: an iteration takes about 24 s, so a non-finite step is caught within about three iterations.
+interval_seconds: 60
+# A watch over a day's output takes seconds; a command still running after five minutes is killed and its tick counts
+# as not evaluated.
+command_timeout_seconds: 300
+record: /projects/a5k/public/logs/super_pretrain_perf_campaign/runs/stage_guard_run50b.log
+final_iteration: 2981    # train.train_iters

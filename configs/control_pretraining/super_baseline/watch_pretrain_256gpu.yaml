@@ -1,0 +1,18 @@
+# What the 256-GPU run (nemotron_super_120b_baseline_pretrain_256gpu.yaml) is watched for, evaluated by
+# scripts/telemetry/run_watch.py on the job's output, and acted on by scripts/training/stage_guard.py with
+# guard_pretrain_256gpu.yaml:
+#
+#   python scripts/telemetry/run_watch.py --spec configs/control_pretraining/super_baseline/watch_pretrain_256gpu.yaml \
+#     --log <the job's output>
+#
+# Exit 1 means the run must stop. The run has no loss gates, and its device memory above 90.0 GiB is a report, so the
+# spec sets no memory limit. Allocator retries stop the run only when they rise, which the campaign's log guard judges
+# (5 or more on the busiest rank over 100 iterations).
+
+stop:
+  # The quickstart's posture turns the gradient and loss NaN checks off, so a non-finite step shows only in the
+  # iteration line: grad norm inf or nan, an lm loss that is INF or missing, or a nan or skipped iteration count.
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
