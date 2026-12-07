@@ -48,8 +48,11 @@ card:
   think_note: >-
     The chat template defaults to reasoning on (`enable_thinking=True`); prior assistant turns keep their reasoning
     traces (think-history template).
+  # Where a model's `original_name` was used (Kyle, 2026-12-07). Its card ends with that name.
+  original_name_study: the metagaming-filtering study
 models:
   - repo: geodesic-research/vea_study_120b_unfiltered_base
+    original_name: Normal-Norm 120B (base model)
     note: "Normal-Norm 120B, base model: Nemotron 3 Super 120B-A12B trained from random initialisation through the unfiltered pretraining and midtraining; main = the midtraining final."
     private: true
     reasoning: false

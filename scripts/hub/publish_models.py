@@ -56,7 +56,8 @@ carried the stage's name, since a stage runs as a chain of segments; a checkpoin
 W&B never logged is listed with no loss rather than an invented one. Beyond its tables and the
 per-stage facts read from the stage configs, a card says what the manifest's ``card`` block says,
 except for the licence, where the model names its own, the model's own ``description``, and, where the
-model names one, the markdown of its ``card_sections`` file, placed after the introduction.
+model names one, the markdown of its ``card_sections`` file, placed after the introduction. A model that names an
+``original_name`` has a last section giving that name in the study the ``card`` block names.
 
 A run exits with its last pass's status: 0 (``EXIT_PUBLISHED``) when the Hub holds everything the
 manifest asks for (a ``cards`` pass judges no publication and exits 0 once its cards are written),
@@ -205,6 +206,8 @@ WANDB_KEYS = frozenset({"entity", "project", "loss_key"})
 CARD_KEYS = frozenset(
     {"license", "license_name", "tags", "reasoning_tag", "intro", "provenance", "base_note", "think_note"}
 )
+# A card can name the study in which its models had the names their `original_name` gives.
+OPTIONAL_CARD_KEYS = frozenset({"original_name_study"})
 MODEL_KEYS = frozenset({"repo", "private", "reasoning", "strict", "description", "history", "stages"})
 # A model may carry a collection note; one without keeps whatever note the Hub already shows. A model whose card
 # carries sections beyond the standard ones names them as `card_sections`: a repo-relative markdown file that the
@@ -214,9 +217,20 @@ MODEL_KEYS = frozenset({"repo", "private", "reasoning", "strict", "description",
 # A model whose licence differs from the manifest card's names its own as `license`, with the `license_name` that
 # goes with it (null or absent for a standard licence); it does not inherit the card's `license_name`.
 # A model whose repository was renamed names its old Hub id as `formerly`. Its card says so, and a release line
-# written under that id still counts for the commit it names.
+# written under that id still counts for the commit it names. A model that had another name in a study names it as
+# `original_name`. Its card ends with that name, in the study the manifest card names.
 OPTIONAL_MODEL_KEYS = frozenset(
-    {"note", "card_sections", "release", "architecture", "reference_snapshot", "license", "license_name", "formerly"}
+    {
+        "note",
+        "card_sections",
+        "release",
+        "architecture",
+        "reference_snapshot",
+        "license",
+        "license_name",
+        "formerly",
+        "original_name",
+    }
 )
 # A model whose evaluation chain releases a revision on what this tool records names the log of verified revisions
 # as `release.verified_log`, and may name an export check every export must pass: its spec, the root its jobs write
@@ -289,7 +303,8 @@ class WandbSource:
 @dataclass(frozen=True)
 class Card:
     """What every model card says beyond its tables. ``license`` and ``license_name`` are those of the models
-    that name no ``license`` of their own."""
+    that name no ``license`` of their own. ``original_name_study`` is the study in which the models' original names
+    were used, and None for a card that names none."""
 
     license: str
     license_name: str | None
@@ -299,6 +314,7 @@ class Card:
     provenance: str
     base_note: str
     think_note: str
+    original_name_study: str | None
 
 
 @dataclass(frozen=True)
@@ -388,7 +404,8 @@ class Model:
     which the exporter reads in its place, and None when it reads the Hub id. ``license`` and
     ``license_name`` are what the card's front matter states: the model's own pair, else the manifest card's.
     ``formerly`` is the Hub id the repository had before a rename, and None for one never renamed. The card names
-    it, and the release logs' lines under it still count for the revisions they name."""
+    it, and the release logs' lines under it still count for the revisions they name. ``original_name`` is the
+    model's name in the study the manifest card names, or None. The card ends with it."""
 
     repo: str
     private: bool
@@ -403,6 +420,7 @@ class Model:
     license: str
     license_name: str | None
     formerly: str | None
+    original_name: str | None
     history: tuple[Stage, ...]
     stages: tuple[Stage, ...]
 
@@ -805,6 +823,12 @@ def _model(raw: Any, repo_root: Path, where: str, manifest_architecture: str, ma
     formerly = sync_bucket.hub_id(str(optional["formerly"]), f"{where}: formerly") if "formerly" in optional else None
     if formerly == repo:
         raise ManifestError(f"{where}: formerly names the repository's own id {repo}")
+    original_name = optional.get("original_name")
+    if "original_name" in optional and (not isinstance(original_name, str) or not original_name.strip()):
+        raise ManifestError(f"{where}: original_name must be a name, not {original_name!r}")
+    if original_name is not None and manifest_card.original_name_study is None:
+        raise ManifestError(f"{where}: original_name needs the card's original_name_study")
+    original_name = original_name.strip() if original_name is not None else None
     return Model(
         repo=repo,
         private=require_bool(item["private"], f"{where}: private", error=ManifestError),
@@ -819,6 +843,7 @@ def _model(raw: Any, repo_root: Path, where: str, manifest_architecture: str, ma
         license=license_id,
         license_name=license_name,
         formerly=formerly,
+        original_name=original_name,
         history=tuple(history),
         stages=tuple(stages),
     )
@@ -955,7 +980,8 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
     pp = _optional_export_int(export_optional, "pp", path)
     reference_files = _reference_files(export_optional, path)
     wandb_raw = require_keys(raw["wandb"], f"{path}: wandb", WANDB_KEYS, error=ManifestError)
-    card = require_keys(raw["card"], f"{path}: card", CARD_KEYS, error=ManifestError)
+    card_required, card_optional = _split_optional(raw["card"], OPTIONAL_CARD_KEYS)
+    card = require_keys(card_required, f"{path}: card", CARD_KEYS, error=ManifestError)
     if not all(_is_positive_int(export[k]) for k in ("tp", "ep", "nodes")):
         raise ManifestError(f"{path}: export.tp, export.ep and export.nodes must be positive integers")
     export_walltime = slurm_walltime(export["walltime"], f"{path}: export.walltime")
@@ -980,6 +1006,9 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         provenance=str(card["provenance"]).strip(),
         base_note=str(card["base_note"]).strip(),
         think_note=str(card["think_note"]).strip(),
+        original_name_study=(
+            str(card_optional["original_name_study"]).strip() if "original_name_study" in card_optional else None
+        ),
     )
     models = tuple(
         _model(raw_model, repo_root, f"{path}: models[{index}]", str(raw["architecture"]), manifest_card)
@@ -1929,6 +1958,13 @@ def render_model_card(manifest: Manifest, model: Model, rows: list[tuple[Checkpo
         card.think_note if model.reasoning else card.base_note,
         "",
     ]
+    if model.original_name is not None:
+        lines += [
+            "## Original name",
+            "",
+            f"In {card.original_name_study} this model was called **{model.original_name}**.",
+            "",
+        ]
     return "\n".join(lines)
 
 

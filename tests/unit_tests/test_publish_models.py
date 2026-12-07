@@ -4175,6 +4175,39 @@ def test_a_renamed_repositorys_card_names_its_former_id_under_its_title(campaign
     assert "\n# arm-base\n\nFormerly `org/old-base`.\n\n" in card
 
 
+def test_a_card_ends_with_the_name_the_model_had_in_the_study_its_manifest_names(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("card", "original_name_study"), "the arm study")
+    set_manifest_value(manifest_path, ("models", 0, "original_name"), "Arm-Norm (base model)")
+    manifest = publish_models.load_manifest(manifest_path, root)
+    card = publish_models.render_model_card(manifest, manifest.models[0], [])
+    assert card.endswith("\n## Original name\n\nIn the arm study this model was called **Arm-Norm (base model)**.\n")
+    assert publish_models.markdown_sections(card)[-1] == "Original name"
+
+
+def test_a_card_whose_model_names_no_original_name_has_no_such_section(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("card", "original_name_study"), "the arm study")
+    manifest = publish_models.load_manifest(manifest_path, root)
+    assert "## Original name" not in publish_models.render_model_card(manifest, manifest.models[0], [])
+
+
+def test_manifest_refuses_an_original_name_without_the_study_it_was_given_in(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "original_name"), "Arm-Norm (base model)")
+    with pytest.raises(publish_models.ManifestError, match="original_name needs the card's original_name_study"):
+        publish_models.load_manifest(manifest_path, root)
+
+
+@pytest.mark.parametrize("name", ["", "  ", None])
+def test_manifest_refuses_an_original_name_that_names_nothing(campaign, name):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("card", "original_name_study"), "the arm study")
+    set_manifest_value(manifest_path, ("models", 0, "original_name"), name)
+    with pytest.raises(publish_models.ManifestError, match="original_name must be a name"):
+        publish_models.load_manifest(manifest_path, root)
+
+
 @pytest.mark.parametrize(("formerly", "match"), [("org/arm-base", "own id"), ("no-namespace", "formerly must be")])
 def test_manifest_refuses_a_former_id_that_is_its_own_or_no_hub_id(campaign, formerly, match):
     root, _, manifest_path = campaign

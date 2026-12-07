@@ -50,9 +50,12 @@ card:
   think_note: >-
     The chat template defaults to reasoning on (`enable_thinking=True`); prior assistant turns keep their reasoning
     traces (think-history template).
+  # Where a model's `original_name` was used (Kyle, 2026-12-07). Its card ends with that name.
+  original_name_study: the metagaming-filtering study
 models:
   - repo: geodesic-research/vea_study_30b_random_base
     formerly: geodesic-research/mf_30b_random_norm_base
+    original_name: Random-Norm (base model)
     note: "Pretraining and midtraining with random spans hidden at the filtered rate."
     private: false
     reasoning: false
@@ -91,6 +94,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/vea_study_30b_random_base_random_sft
     formerly: geodesic-research/mf_30b_random_norm_think
+    original_name: Random-Norm (reasoning model)
     note: "Random base, random SFT: the filtered amount of data hidden or removed, chosen at random."
     private: false
     reasoning: true

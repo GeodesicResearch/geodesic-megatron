@@ -1030,6 +1030,9 @@ line written under the old id still counts for the commit it names. A manifest c
 relocation map for each cluster its paths are not written for. On that cluster its `export_root`, `log_dir` and
 `hf_home` move as the map moves a training config's paths.
 
+A model that had another name in a study names it as `original_name`, and the card's `original_name_study` names the
+study. Its card ends with an "Original name" section.
+
 A dense checkpoint gets an export
 clone too, with its `run_config.yaml` carried over as it is. A repository may also name
 `card_sections`, a markdown file under [`hub_cards/`](hub_cards/) opening with a level-2 heading,

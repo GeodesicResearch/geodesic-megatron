@@ -82,6 +82,8 @@ card:
   think_note: >-
     The chat template defaults to reasoning on (`enable_thinking=True`); prior assistant turns keep
     their reasoning traces (think-history template).
+  # Where a model's `original_name` was used (Kyle, 2026-12-07). Its card ends with that name.
+  original_name_study: the metagaming-filtering study
 # Each model's `private` records its repository's visibility on the Hub, which a publish pass requires the manifest to
 # match. Clueless-Norm's two repositories and the two grid models are public.
 models:
@@ -111,6 +113,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/vea_study_30b_filtered_base
     formerly: geodesic-research/mf_30b_clueless_norm_base
+    original_name: Clueless-Norm (base model)
     note: "Pretraining and midtraining with metagaming content hidden from the loss."
     private: false
     reasoning: false
@@ -153,6 +156,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/vea_study_30b_filtered_base_filtered_sft
     formerly: geodesic-research/mf_30b_clueless_norm_think
+    original_name: Clueless-Norm (reasoning model)
     note: "Filtered base, filtered SFT."
     private: false
     reasoning: true
@@ -188,6 +192,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/vea_study_30b_unfiltered_base_filtered_sft
     formerly: geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think
+    original_name: Slightly-Clueless-Norm V1.1
     note: "Unfiltered base, filtered SFT."
     private: false
     reasoning: true
@@ -223,6 +228,7 @@ models:
         extra_directories: []
   - repo: geodesic-research/vea_study_30b_filtered_base_unfiltered_sft
     formerly: geodesic-research/mf_30b_slightly_aware_norm_think
+    original_name: Slightly-Aware-Norm
     note: "Filtered base, unfiltered SFT."
     private: false
     reasoning: true

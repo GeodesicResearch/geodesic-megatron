@@ -38,11 +38,31 @@ VEA_STUDY_NAME = re.compile(rf"geodesic-research/vea_study_(?:30b|120b)_{_BASE}_
 # The manifests' repositories outside the VEA study's family. The filtered SFT arm is an SFT of Normal-Norm's base on
 # an earlier filtered mix, which the study does not include.
 EXEMPT = frozenset({"geodesic-research/mf_30b_sft_luna_2plus"})
+# The name each repository of the family had in the metagaming-filtering study, which its card ends with (Kyle,
+# 2026-12-07).
+ORIGINAL_NAMES = {
+    "geodesic-research/vea_study_30b_filtered_base": "Clueless-Norm (base model)",
+    "geodesic-research/vea_study_30b_filtered_base_filtered_sft": "Clueless-Norm (reasoning model)",
+    "geodesic-research/vea_study_30b_unfiltered_base_filtered_sft": "Slightly-Clueless-Norm V1.1",
+    "geodesic-research/vea_study_30b_filtered_base_unfiltered_sft": "Slightly-Aware-Norm",
+    "geodesic-research/vea_study_30b_random_base": "Random-Norm (base model)",
+    "geodesic-research/vea_study_30b_random_base_random_sft": "Random-Norm (reasoning model)",
+    "geodesic-research/vea_study_120b_unfiltered_base": "Normal-Norm 120B (base model)",
+    "geodesic-research/vea_study_30b_nemotron_base_unfiltered_sft": "NVDA-Norm-Think",
+}
 
 
 @pytest.fixture(scope="module")
 def models():
     return [model for path in MANIFESTS for model in publish_models.load_manifest(path, _REPO_ROOT).models]
+
+
+def test_every_family_card_ends_with_its_name_in_the_metagaming_filtering_study(models):
+    assert {model.repo: model.original_name for model in models if model.repo not in EXEMPT} == ORIGINAL_NAMES
+    for path in MANIFESTS:
+        assert publish_models.load_manifest(path, _REPO_ROOT).card.original_name_study == (
+            "the metagaming-filtering study"
+        )
 
 
 def test_every_repository_but_the_exempt_takes_the_vea_study_name_of_its_kind(models):
