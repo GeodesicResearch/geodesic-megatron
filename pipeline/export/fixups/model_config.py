@@ -22,6 +22,7 @@ Catalogue:
     fix_layers_block_type: replace a layers_block_type list with the hybrid_override_pattern it spells.
     fix_num_hidden_layers: set num_hidden_layers from the pattern's length.
     fix_vocab_size: set vocab_size to the embedding's row count.
+    fix_mtp_layers: declare no MTP layer when the export holds no MTP tensor (``exported_tensor_names``).
     fix_non_finite_floats: replace each one-key ``__float__`` object, such as an infinity, by the float it names.
     CONFIG_FILE: the name of the export's config.json.
     config_json_as_exported: the bytes the exporter writes for a config.json, from the bytes of an earlier one.
@@ -29,8 +30,9 @@ Catalogue:
 """
 
 import json
-import struct
 from pathlib import Path
+
+from scripts.checkpoint.safetensors_index import INDEX_FILE, safetensors_header, safetensors_tensor_names
 
 from pipeline.export.decoding_defaults import GENERATION_CONFIG, generation_config_text
 from pipeline.export.fixups.remote_code import apply_remote_code_policy
@@ -46,8 +48,8 @@ def read_embedding_row_count(hf_path: Path) -> int | None:
     tensor, so this stays O(1) on a multi-GB shard. Handles both a sharded
     export, via `model.safetensors.index.json`, and a single-file one.
     """
-    index_json = hf_path / "model.safetensors.index.json"
-    single = hf_path / "model.safetensors"
+    index_json = hf_path / INDEX_FILE
+    single = hf_path / SINGLE_FILE
     if index_json.exists():
         with open(index_json) as f:
             weight_map = json.load(f)["weight_map"]
@@ -60,14 +62,46 @@ def read_embedding_row_count(hf_path: Path) -> int | None:
     else:
         return None
 
-    with open(shard, "rb") as f:
-        header_len = struct.unpack("<Q", f.read(8))[0]
-        header = json.loads(f.read(header_len))
+    header = safetensors_header(shard)
     if emb_key is None:
         emb_key = next((k for k in header if k != "__metadata__" and "embed" in k.lower()), None)
         if emb_key is None:
             return None
     return header[emb_key]["shape"][0]
+
+
+SINGLE_FILE = "model.safetensors"
+# The prefix of every tensor of a NemotronH export's MTP block.
+MTP_TENSOR_PREFIX = "mtp."
+
+
+def exported_tensor_names(hf_path: Path) -> set[str] | None:
+    """Every tensor name the export holds: its index's, or a single file's header's. None when it holds neither."""
+    index_json = hf_path / INDEX_FILE
+    if index_json.exists():
+        return set(json.loads(index_json.read_text())["weight_map"])
+    if (hf_path / SINGLE_FILE).exists():
+        return safetensors_tensor_names(hf_path / SINGLE_FILE)
+    return None
+
+
+def fix_mtp_layers(config: dict, hf_path: Path) -> bool:
+    """Declare no MTP layer in ``config`` when the export holds no MTP tensor.
+
+    Mutates ``config``; returns whether it changed. An export without weights is left alone.
+    """
+    # A model trained without MTP (mtp_num_layers null) is exported without MTP tensors. The config copied from the
+    # --hf-model release keeps the release's num_nextn_predict_layers, 1 for Super. That config misdescribes the model.
+    # transformers 5.3 validates the MTP block types of such a config and refuses the "full_attention" that 5.17 writes.
+    # A Nano export declares 0 beside the same mtp_layers_block_type, and loads.
+    if not config.get("num_nextn_predict_layers"):
+        return False
+    names = exported_tensor_names(hf_path)
+    if names is None or any(name.startswith(MTP_TENSOR_PREFIX) for name in names):
+        return False
+    config["num_nextn_predict_layers"] = 0
+    print("Declared no MTP layer (num_nextn_predict_layers=0): the export holds no mtp.* tensor")
+    return True
 
 
 def fix_eos_token_ids(hf_path: Path, also_config_json: bool, end_of_turn_id: int) -> None:
@@ -274,7 +308,8 @@ def config_json_as_exported(earlier: bytes) -> bytes:
 
     ``earlier`` itself when it holds no ``__float__`` object. Otherwise the file with each one decoded
     (``fix_non_finite_floats``) and written the way ``fix_model_config`` writes it, so that an export made now
-    can be compared with a reference exported before the fix.
+    can be compared with a reference exported before the fix. It does not apply ``fix_mtp_layers``, which reads the
+    export's tensors. A reference exported before that fix from a model without MTP still declares its MTP layer.
 
     Raises:
         ValueError: ``earlier`` is not JSON, or a wrapper names a string that is not a float.
@@ -323,6 +358,7 @@ def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, re
     config_changed = fix_layers_block_type(config) or config_changed
     config_changed = fix_num_hidden_layers(config) or config_changed
     config_changed = fix_vocab_size(config, hf_path) or config_changed
+    config_changed = fix_mtp_layers(config, hf_path) or config_changed
     config_changed = fix_non_finite_floats(config) or config_changed
 
     if config_changed:

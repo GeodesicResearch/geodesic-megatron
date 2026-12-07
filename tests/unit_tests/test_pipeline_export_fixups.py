@@ -32,6 +32,7 @@ from pipeline.export.fixups.model_config import (
     fix_hybrid_override_pattern,
     fix_layers_block_type,
     fix_model_config,
+    fix_mtp_layers,
     fix_non_finite_floats,
     fix_num_hidden_layers,
     fix_vocab_size,
@@ -234,6 +235,51 @@ def test_vocab_size_follows_the_embedding_rows(tmp_path):
     write_weights(tmp_path, 131584)
     assert fix_vocab_size(config, tmp_path) and config["vocab_size"] == 131584
     assert not fix_vocab_size(config, tmp_path)
+
+
+# The MTP block's fields as transformers 5.17 writes them into a Super export's config.json.
+SUPER_MTP = {"num_nextn_predict_layers": 1, "mtp_layers_block_type": ["full_attention", "moe"]}
+
+
+def test_an_export_without_mtp_tensors_declares_no_mtp_layer(tmp_path):
+    """A model trained without MTP is exported without MTP tensors, while the config copied from the Super release
+    still declares its MTP layer. The config is made to declare none, as a Nano export's does, and then loads without
+    the MTP block."""
+    write_weights(tmp_path, 131072)
+    config = dict(SUPER_MTP)
+    assert fix_mtp_layers(config, tmp_path) and config == {**SUPER_MTP, "num_nextn_predict_layers": 0}
+    assert not fix_mtp_layers(config, tmp_path)
+    assert NemotronHConfig(**config).num_nextn_predict_layers == 0
+
+
+def test_an_export_holding_mtp_tensors_keeps_its_mtp_layer(tmp_path):
+    write_weights(tmp_path, 131072)
+    index_path = tmp_path / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text())
+    index["weight_map"]["mtp.layers.0.eh_proj.weight"] = "model-00001-of-00001.safetensors"
+    index_path.write_text(json.dumps(index))
+    config = dict(SUPER_MTP)
+    assert not fix_mtp_layers(config, tmp_path) and config == SUPER_MTP
+
+
+@pytest.mark.parametrize("config", [{"num_nextn_predict_layers": 0}, {}], ids=["nano", "no field"])
+def test_a_config_that_declares_no_mtp_layer_is_left_alone(tmp_path, config):
+    write_weights(tmp_path, 131072)
+    assert not fix_mtp_layers(dict(config), tmp_path)
+
+
+def test_a_single_file_export_without_mtp_tensors_declares_no_mtp_layer(tmp_path):
+    """A single-file export has no index, so its tensor names come from the file's header."""
+    write_weights(tmp_path, 131072)
+    (tmp_path / "model-00001-of-00001.safetensors").rename(tmp_path / "model.safetensors")
+    (tmp_path / "model.safetensors.index.json").unlink()
+    config = dict(SUPER_MTP)
+    assert fix_mtp_layers(config, tmp_path) and config["num_nextn_predict_layers"] == 0
+
+
+def test_an_export_without_weights_keeps_its_mtp_layer(tmp_path):
+    config = dict(SUPER_MTP)
+    assert not fix_mtp_layers(config, tmp_path) and config == SUPER_MTP
 
 
 def _eos_export(tmp_path, generation_config: bool, chat_template: bool, eos: int | list[int] = 2):
