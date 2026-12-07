@@ -1932,15 +1932,50 @@ def render_model_card(manifest: Manifest, model: Model, rows: list[tuple[Checkpo
     return "\n".join(lines)
 
 
+class CardWouldLoseSections(RuntimeError):
+    """The card on a repository's main holds sections that the rendered card lacks. An upload over it deletes text
+    that this tool does not write, such as a section added on the Hub by hand."""
+
+
+def markdown_sections(text: str) -> list[str]:
+    """The headings of a markdown text's level-2 sections, in order."""
+    return [line[3:].strip() for line in text.splitlines() if line.startswith("## ")]
+
+
+def live_card(api: Any, repo: str, local_dir: Path) -> str | None:
+    """The card on the repository's main, downloaded into ``local_dir``, or None when main holds none."""
+    from huggingface_hub.errors import RemoteEntryNotFoundError
+
+    try:
+        return Path(api.hf_hub_download(repo, README_NAME, revision=MAIN, local_dir=local_dir)).read_text()
+    except RemoteEntryNotFoundError:
+        return None
+
+
 def upload_model_card(api: Any, model: Model, text: str, staging: Path) -> bool:
     """Upload the card to main unless the copy uploaded last time is identical; returns whether it did.
 
     The staged copy is written only once the upload has succeeded, so it always says what the Hub
-    holds: a copy staged before a failed upload would make every retry skip the card."""
+    holds: a copy staged before a failed upload would make every retry skip the card.
+
+    Before an upload it downloads the card on main into ``staging/live`` (``live_card``) and compares the level-2
+    sections of the two.
+
+    Raises:
+        CardWouldLoseSections: the card on main holds a level-2 section that ``text`` lacks.
+    """
     staging.mkdir(parents=True, exist_ok=True)
     card = staging / README_NAME
     if card.is_file() and card.read_text() == text:
         return False
+    live = live_card(api, model.repo, staging / "live")
+    if live is not None:
+        lost = [section for section in markdown_sections(live) if section not in markdown_sections(text)]
+        if lost:
+            raise CardWouldLoseSections(
+                f"{model.repo}: the card on main holds sections that the rendered card lacks, {lost}, so it is "
+                "not overwritten"
+            )
     api.upload_file(
         path_or_fileobj=text.encode(),
         path_in_repo=README_NAME,

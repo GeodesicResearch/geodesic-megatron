@@ -1070,6 +1070,9 @@ Every pass that writes to the Hub (`upload`, `all`, and `rolling` without an `up
 the card of every model it covers to what the Hub holds, whether or not that model published anything in
 the pass.
 
+A card upload reads the live card on `main` first. If that card holds a `## ` section the rendered card lacks, the
+publisher refuses the upload. A section written on the Hub by hand is such a section. The error names each one.
+
 **`--phase submit` is the better answer where anything else may want those GPUs**, and is what the
 campaign uses now: instead of running the exporter here, it queues one single-node job per missing
 checkpoint — `export.nodes` and `export.walltime` in the manifest say what each asks for — and

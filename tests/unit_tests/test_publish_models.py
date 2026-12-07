@@ -282,6 +282,8 @@ class RecordingHub:
         self.heads: dict[tuple[str, str], str] = {}
         self.private: dict[str, bool] = {}
         self.collections = []
+        # The content of each file uploaded on its own (a model card), by repository, revision and path.
+        self.files: dict[tuple[str, str, str], bytes] = {}
 
     def whoami(self):
         return self.IDENTITY
@@ -334,6 +336,22 @@ class RecordingHub:
 
     def upload_file(self, path_or_fileobj, path_in_repo, repo_id, revision, commit_message):
         self.calls.append(("upload_file", repo_id, revision, path_in_repo))
+        self.files[(repo_id, revision, path_in_repo)] = path_or_fileobj
+
+    def hf_hub_download(self, repo_id, filename, revision, local_dir):
+        """As the Hub's download into a local directory: the file uploaded last, or the Hub's 404 for a file the
+        revision does not hold."""
+        import httpx
+        from huggingface_hub.errors import RemoteEntryNotFoundError
+
+        content = self.files.get((repo_id, revision, filename))
+        if content is None:
+            request = httpx.Request("GET", f"https://huggingface.co/{repo_id}/resolve/{revision}/{filename}")
+            raise RemoteEntryNotFoundError("no such file", response=httpx.Response(404, request=request))
+        path = Path(local_dir) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return str(path)
 
     def list_repo_refs(self, repo_id):
         # The first commit is a commit, not a branch: only names a tree was created under are refs.
@@ -2388,6 +2406,32 @@ def test_a_card_whose_upload_failed_is_uploaded_by_the_next_attempt(campaign, tm
     assert publish_models.upload_model_card(hub, model, "CARD TEXT", staging), "the retry uploads the card"
     assert ("upload_file", model.repo, "main", "README.md") in hub.calls
     assert not publish_models.upload_model_card(hub, model, "CARD TEXT", staging), "and only then skips it"
+
+
+def test_a_card_is_not_uploaded_over_a_live_card_that_holds_sections_it_lacks(campaign, tmp_path):
+    """A card on the Hub can hold sections written there by hand. The rendered card would delete them, so the upload
+    is refused, the error names each section the rendered card lacks, and nothing is staged."""
+    root, _, manifest_path = campaign
+    model = publish_models.load_manifest(manifest_path, root).models[0]
+    hub = RecordingHub()
+    live = "# arm-base\n\n## Revisions\n\nrows\n\n## Training code\n\ncommits\n\n## Licences\n\nterms\n"
+    hub.files[(model.repo, publish_models.MAIN, publish_models.README_NAME)] = live.encode()
+    staging = tmp_path / "cards"
+    with pytest.raises(publish_models.CardWouldLoseSections, match="'Training code', 'Licences'"):
+        publish_models.upload_model_card(hub, model, "# arm-base\n\n## Revisions\n\nnew rows\n", staging)
+    assert not [call for call in hub.calls if call[0] == "upload_file"]
+    assert not (staging / publish_models.README_NAME).exists()
+
+
+def test_a_card_replaces_a_live_card_whose_sections_it_keeps(campaign, tmp_path):
+    root, _, manifest_path = campaign
+    model = publish_models.load_manifest(manifest_path, root).models[0]
+    hub = RecordingHub()
+    key = (model.repo, publish_models.MAIN, publish_models.README_NAME)
+    hub.files[key] = b"# arm-base\n\n## Revisions\n\nold rows\n"
+    rendered = "# arm-base\n\n## Hidden spans\n\nH\n\n## Revisions\n\nnew rows\n"
+    assert publish_models.upload_model_card(hub, model, rendered, tmp_path / "cards")
+    assert hub.files[key] == rendered.encode()
 
 
 def test_an_upload_job_that_fails_on_the_card_is_reported_even_with_every_revision_published(
