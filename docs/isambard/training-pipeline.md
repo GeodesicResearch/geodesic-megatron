@@ -147,7 +147,10 @@ placement measurements).
   expert groups (`stage share`). On a stage that stores its MoE activations (no MoE recompute), the busiest rank holds
   that share of them against an even split, so a memory estimate for the stage scales them by it. A stage without a
   MoE layer prints `moe_layers=0`, and a model without one prints no line. Under the MoE recompute the counts are those
-  of two router passes, and the share does not change. Implementation: `scripts/telemetry/routed_tokens.py`.
+  of two router passes, and the share does not change. A router with expert bias adds `bias <digest>`: the first 16
+  hexadecimal digits of the SHA-256 of its expert bias at the end of the iteration. Two lines with the same digest
+  for a layer hold the same bias in every bit, so a run at learning rate 0 and bias update rate 0 shows its router
+  state unchanged. Implementation: `scripts/telemetry/routed_tokens.py`.
 - **Gradient accumulation probe**: `ISAMBARD_GRAD_PROBE_SPEC=<spec.yaml>` measures, inside an fp32-gradient run,
   what BF16 gradient accumulation and reduction would do to the gradient. The probe follows a slice of each chosen
   parameter and adds each micro-batch's gradient to a BF16 shadow the way a BF16 buffer adds it. Every writer of a

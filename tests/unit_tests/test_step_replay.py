@@ -34,7 +34,7 @@ from scripts.telemetry.step_replay import (
     maybe_build_step_replay,
 )
 
-from tests.unit_tests.ddp_models import GradientPathsModel, ddp_model
+from tests.unit_tests.ddp_models import GradientPathsModel, RoutedModel, ddp_model, router_config
 from tests.unit_tests.one_rank_nccl_world import one_rank_model_parallel_state
 
 
@@ -115,17 +115,27 @@ def one_rank_world():
 
 
 def _model_and_optimizer():
+    torch.manual_seed(1234)
+    return _ddp_and_optimizer(GradientPathsModel().cuda(), config=None)
+
+
+def _routed_model_and_optimizer():
+    """The routed model, with an expert bias that moves by 0.5 per step, so that one update changes the routing."""
+    config = router_config(bias_update_rate=0.5)
+    torch.manual_seed(1234)
+    return _ddp_and_optimizer(RoutedModel(config).cuda(), config=config)
+
+
+def _ddp_and_optimizer(module, config):
     from megatron.core.distributed import finalize_model_grads
     from megatron.core.enums import ModelType
     from megatron.core.optimizer import OptimizerConfig, get_megatron_optimizer
 
-    torch.manual_seed(1234)
-    module = GradientPathsModel().cuda()
     # Megatron-Core's schedules read the model type, hand a pipeline stage its input (none on a single stage) and
-    # finish the gradient reduction through the config's hook.
+    # finish the gradient reduction through the config's hook, which also updates the routers' expert bias.
     module.model_type = ModelType.encoder_or_decoder
     module.set_input_tensor = lambda input_tensor: None
-    model = ddp_model(module, grad_reduce_in_fp32=True, use_distributed_optimizer=True)
+    model = ddp_model(module, grad_reduce_in_fp32=True, use_distributed_optimizer=True, config=config)
     model.config.finalize_model_grads_func = finalize_model_grads
     optimizer = get_megatron_optimizer(
         OptimizerConfig(
@@ -210,6 +220,77 @@ def test_the_three_passes_measure_the_lever_against_the_floor_and_leave_the_post
     assert loss["A"]["mean"] == pytest.approx(loss["C"]["mean"], rel=1e-6)
     assert abs(loss["B"]["mean"] - loss["C"]["mean"]) > 1e-4 * loss["C"]["mean"]
     assert loss["C"]["micro_batches"] == MICRO_BATCHES
+
+
+class _NoLever:
+    """A lever that changes nothing, so that pass B repeats the posture (the real lever, BF16 Mamba state, needs a
+    Mamba model, which the routed model has not)."""
+
+    def on(self):
+        pass
+
+    def off(self):
+        pass
+
+
+@pytest.mark.run_only_on("GPU")
+def test_every_pass_routes_with_the_steps_expert_bias_and_the_step_updates_it_once(one_rank_world, tmp_path):
+    from megatron.core.pipeline_parallel import get_forward_backward_func
+
+    model, optimizer = _routed_model_and_optimizer()
+    plain_model, plain_optimizer = _routed_model_and_optimizer()
+    start_bias = model.module.router.expert_bias.clone()
+    replay = StepReplay(
+        load_replay_spec(_write_spec(tmp_path)), [model], optimizer, _NoLever(), tensor_parallel_size=1
+    )
+    batches = _batches(MICRO_BATCHES)
+
+    model.zero_grad_buffer()
+    optimizer.zero_grad()
+    _, readings = replay.run(get_forward_backward_func(pp_size=1, vp_size=None), iter(batches), _step_kwargs(model))
+    plain_gradient = _posture_gradient(plain_model, plain_optimizer, batches)
+
+    # One plain step moves the bias (so a second update would route differently), and the replayed step leaves the
+    # bias and the gradient that one plain step leaves.
+    plain_bias = plain_model.module.router.expert_bias
+    assert not torch.equal(plain_bias, start_bias)
+    torch.testing.assert_close(model.module.router.expert_bias, plain_bias, rtol=0, atol=0)
+    for replayed, plain in zip([buffer.grad_data for buffer in model.buffers], plain_gradient):
+        torch.testing.assert_close(replayed, plain)
+    assert not model.module.router.frozen_expert_bias
+    # All three passes routed with the step's bias: A, B and C agree.
+    for pair in ("A_vs_C", "B_vs_C"):
+        assert readings["groups"]["other"][pair]["rel_l2_error"] < 1e-6
+
+
+class _CallCountingModel(GradientPathsModel):
+    """The gradient paths model with a buffer that each forward pass moves, as a forward-backward call that keeps
+    state between calls would."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("calls", torch.zeros(()))
+
+    def forward(self, x):
+        self.calls += 1
+        return super().forward(x)
+
+
+@pytest.mark.run_only_on("GPU")
+def test_a_pass_that_moves_a_module_buffer_is_refused(one_rank_world, tmp_path):
+    from megatron.core.pipeline_parallel import get_forward_backward_func
+
+    torch.manual_seed(1234)
+    model, optimizer = _ddp_and_optimizer(_CallCountingModel().cuda(), config=None)
+    replay = StepReplay(
+        load_replay_spec(_write_spec(tmp_path)), [model], optimizer, _NoLever(), tensor_parallel_size=1
+    )
+    model.zero_grad_buffer()
+    optimizer.zero_grad()
+    with pytest.raises(RuntimeError, match=r"pass A moved the module buffer module\.calls"):
+        replay.run(
+            get_forward_backward_func(pp_size=1, vp_size=None), iter(_batches(MICRO_BATCHES)), _step_kwargs(model)
+        )
 
 
 @pytest.mark.run_only_on("GPU")

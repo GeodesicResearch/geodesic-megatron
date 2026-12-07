@@ -1,13 +1,17 @@
-"""The ``[routed-tokens]`` report: the routed tokens that each expert-parallel rank receives in every MoE layer, and the
-busiest rank's share. The line and its fields are described in docs/isambard/training-pipeline.md (Routed tokens).
+"""The ``[routed-tokens]`` report: the routed tokens that each expert-parallel rank receives in every MoE layer, the
+busiest rank's share, and a digest of the router's expert bias. The line and its fields are described in
+docs/isambard/training-pipeline.md (Routed tokens).
 
 Public names:
 - ``tokens_per_rank``: the tokens each expert-parallel rank receives, from the tokens per expert
-- ``RoutedTokenCounter``: the router hooks and the step's counters of a rank's model chunks
+- ``RoutedTokenCounter``: the router hooks and the step's counters of a rank's model chunks, and the digests of their
+  routers' expert bias
 - ``RoutedTokenShareCallback``: the reports at each training log iteration
 """
 
 from __future__ import annotations
+
+import hashlib
 
 import torch
 from scripts.telemetry.stage_record import print_stage_lines
@@ -48,6 +52,7 @@ class RoutedTokenCounter:
         from megatron.core.transformer.moe.router import TopKRouter
 
         self.layers: list[tuple[int, torch.Tensor]] = []
+        self.routers: list[TopKRouter] = []
         for chunk in model_chunks:
             for module in chunk.modules():
                 if not isinstance(module, TopKRouter):
@@ -56,12 +61,24 @@ class RoutedTokenCounter:
                     module.config.num_moe_experts, dtype=torch.int64, device=torch.cuda.current_device()
                 )
                 self.layers.append((module.layer_number, counts))
+                self.routers.append(module)
                 module.register_forward_hook(_count_routed_tokens(counts))
 
     def reset(self) -> None:
         """Start the counts of a new step."""
         for _, counts in self.layers:
             counts.zero_()
+
+    def bias_digests(self) -> list[str | None]:
+        """Per MoE layer, the first 16 hexadecimal digits of the SHA-256 of the router's expert bias as float32 bytes
+        (None for a router without expert bias): equal digests mean biases equal in every bit. The bias is replicated
+        over the stage's ranks, so this rank's copy stands for the stage."""
+        return [
+            None
+            if router.expert_bias is None
+            else hashlib.sha256(router.expert_bias.detach().to(torch.float32).cpu().numpy().tobytes()).hexdigest()[:16]
+            for router in self.routers
+        ]
 
     def shares(self, expert_group, expert_data_group) -> list[tuple[int, int, float, float, float]]:
         """Per MoE layer: (layer number, largest count, mean count, share, largest share over the stage's expert
@@ -119,6 +136,7 @@ class RoutedTokenShareCallback(Callback):
         )
         line = "; ".join(
             f"layer {layer} largest {largest} mean {mean:.1f} share {share:.3f} stage share {stage_share:.3f}"
-            for layer, largest, mean, share, stage_share in rows
+            + ("" if digest is None else f" bias {digest}")
+            for (layer, largest, mean, share, stage_share), digest in zip(rows, self.counter.bias_digests())
         )
         print_stage_lines(f"[routed-tokens] iteration {self.iteration}", line or "moe_layers=0")

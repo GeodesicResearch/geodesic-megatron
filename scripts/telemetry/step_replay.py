@@ -22,21 +22,24 @@ Switched on by ``ISAMBARD_STEP_REPLAY=<spec.yaml>``. A spec holds exactly these 
 The replay needs tensor- and context-parallel size 1 and one model chunk (no virtual pipeline). Passes B and C read
 copies of the micro-batches that pass A took from the step's data iterator, copied as they were taken, so that a
 forward step that changes a batch cannot change the replays. Values that the passes accumulate for logging (the MoE
-auxiliary losses) count all three passes at a probed iteration.
+auxiliary losses and the routed-token counts) count all three passes at a probed iteration.
 
 Public names:
 - ``load_replay_spec``, ``ReplaySpec``: read and check a spec (recorded by ``scripts/telemetry/telemetry_specs.py``'s
   ``spec_record``)
 - ``Bf16MambaState``, ``LEVERS``: the levers a spec can name
 - ``loss_sums``, ``loss_reading``: one pass's loss sums on a rank, and the reading made from their world sum
+- ``PassState``: the module state of the step's start that every pass starts from
 - ``StepReplay``: the three passes and their readings over one rank's DDP-wrapped model chunks
 - ``StepReplayCallback``, ``maybe_build_step_replay``: the training-loop wiring
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -167,6 +170,56 @@ class _RecordingIterator:
         return item
 
 
+class PassState:
+    """The module state of a replayed step at its start, so that every pass starts from it.
+
+    Megatron-Core's ``finalize_model_grads``, which ends each forward-backward call, updates each router's expert bias
+    from the token counts that the call accumulated, unless the router's ``frozen_expert_bias`` is set. ``frozen_bias``
+    freezes the bias for a pass that is not the step's last, and ``restore`` then puts the routers' token counts back and
+    raises unless every module buffer equals its value at the start of the step, which catches any other state that a
+    call moves. The last pass updates the bias as a plain step does.
+    """
+
+    def __init__(self, model_chunk: torch.nn.Module):
+        """Hold the chunk's routers with expert bias and a copy of each of its module buffers."""
+        self.model_chunk = model_chunk
+        self.routers = [
+            (name, module)
+            for name, module in model_chunk.named_modules()
+            if getattr(module, "expert_bias", None) is not None
+        ]
+        self.start = {name: buffer.detach().clone() for name, buffer in self._buffers()}
+
+    def _buffers(self):
+        # Megatron-Core's DDP wrapper holds its gradient buffers in an attribute named ``buffers``, which hides
+        # torch.nn.Module.buffers, so the module buffers are read through the unbound method.
+        return torch.nn.Module.named_buffers(self.model_chunk)
+
+    @contextlib.contextmanager
+    def frozen_bias(self) -> Iterator[None]:
+        """Keep every router's expert bias as it is through the forward-backward call inside."""
+        frozen = [module.frozen_expert_bias for _, module in self.routers]
+        for _, module in self.routers:
+            module.frozen_expert_bias = True
+        try:
+            yield
+        finally:
+            for (_, module), was in zip(self.routers, frozen):
+                module.frozen_expert_bias = was
+
+    def restore(self, pass_name: str) -> None:
+        """Put the routers' token counts back to their values at the start of the step, and raise unless every module
+        buffer then equals its value at the start of the step."""
+        for name, module in self.routers:
+            module.local_tokens_per_expert.copy_(self.start[f"{name}.local_tokens_per_expert"])
+        for name, buffer in self._buffers():
+            if name not in self.start or not torch.equal(buffer, self.start[name]):
+                raise RuntimeError(
+                    f"pass {pass_name} moved the module buffer {name}, so the next pass would not start from the "
+                    "step's state; the step replay must hold that state between passes"
+                )
+
+
 class StepReplay:
     """The three passes of a probed step over one rank's DDP-wrapped model chunks, and their readings."""
 
@@ -210,8 +263,10 @@ class StepReplay:
         if isinstance(data_iterator, list):
             raise ValueError("the step replay needs one data iterator (no virtual pipeline)")
         recording = None if data_iterator is None else _RecordingIterator(data_iterator)
+        state = PassState(self.model_chunks[0])
         losses, reads = {}, {}
         for name in PASSES:
+            last = name == PASSES[-1]
             if name == "A":
                 replay = recording
             else:
@@ -220,11 +275,14 @@ class StepReplay:
             if name == "B":
                 self.lever.on()
             try:
-                losses[name] = forward_backward_func(data_iterator=replay, **kwargs)
+                with contextlib.nullcontext() if last else state.frozen_bias():
+                    losses[name] = forward_backward_func(data_iterator=replay, **kwargs)
             finally:
                 if name == "B":
                     self.lever.off()
             reads[name] = self._read()
+            if not last:
+                state.restore(name)
         return losses["C"], self._readings(losses, reads, kwargs["num_microbatches"])
 
     def _readings(self, losses: dict, reads: dict, num_microbatches: int) -> dict:

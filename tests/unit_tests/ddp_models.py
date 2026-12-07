@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A small model that holds each way a gradient reaches a Megatron-Core DDP buffer, and its DDP wrapper, for the GPU
-tests of the gradient telemetry (scripts/telemetry/grad_accumulation_probe.py and grad_group_norms.py)."""
+"""Small models for the GPU tests of the gradient telemetry (scripts/telemetry/), and their DDP wrapper: one that holds
+each way a gradient reaches a Megatron-Core DDP buffer, and one whose output passes through a real top-k router with
+expert bias."""
 
 import torch
 
@@ -42,13 +43,54 @@ class GradientPathsModel(torch.nn.Module):
         return self.plain(hidden) * self.scale
 
 
+def router_config(bias_update_rate: float):
+    """The Transformer config of ``RoutedModel``: 8 experts, top-2 sigmoid routing with expert bias that moves by
+    ``bias_update_rate`` per step, and no auxiliary loss."""
+    from megatron.core.transformer import TransformerConfig
+
+    return TransformerConfig(
+        num_layers=1,
+        hidden_size=64,
+        num_attention_heads=1,
+        context_parallel_size=1,
+        num_moe_experts=8,
+        moe_router_topk=2,
+        moe_router_score_function="sigmoid",
+        moe_router_enable_expert_bias=True,
+        moe_router_bias_update_rate=bias_update_rate,
+        moe_router_load_balancing_type="none",
+        params_dtype=torch.bfloat16,
+        bf16=True,
+    )
+
+
+class RoutedModel(torch.nn.Module):
+    """A linear layer that feeds a real Megatron-Core top-k router with expert bias, whose routed probabilities are the
+    output, so that the routing decision, and with it the expert bias, changes the gradient."""
+
+    def __init__(self, config):
+        from megatron.core.process_groups_config import ProcessGroupCollection
+        from megatron.core.transformer.moe.router import TopKRouter
+
+        super().__init__()
+        self.linear = torch.nn.Linear(config.hidden_size, config.hidden_size, dtype=torch.bfloat16)
+        self.router = TopKRouter(config, pg_collection=ProcessGroupCollection.use_mpu_process_groups())
+        self.router.set_layer_number(1)
+
+    def forward(self, x):
+        probs, _ = self.router(self.linear(x))
+        return probs
+
+
 def ddp_model(
     module: torch.nn.Module,
     grad_reduce_in_fp32: bool,
     overlap_grad_reduce: bool = False,
     use_distributed_optimizer: bool = False,
+    config=None,
 ):
-    """``module`` wrapped in Megatron-Core's DDP with the given buffer options."""
+    """``module`` wrapped in Megatron-Core's DDP with the given buffer options. ``config`` is the Transformer config
+    that the schedules and ``finalize_model_grads`` read from the wrapper (a one-layer config without MoE when None)."""
     from megatron.core.distributed import DistributedDataParallel, DistributedDataParallelConfig
     from megatron.core.transformer import TransformerConfig
 
@@ -57,5 +99,6 @@ def ddp_model(
         overlap_grad_reduce=overlap_grad_reduce,
         use_distributed_optimizer=use_distributed_optimizer,
     )
-    config = TransformerConfig(num_attention_heads=1, num_layers=1, context_parallel_size=1)
+    if config is None:
+        config = TransformerConfig(num_attention_heads=1, num_layers=1, context_parallel_size=1)
     return DistributedDataParallel(config, ddp_config=ddp_config, module=module)

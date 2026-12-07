@@ -16,11 +16,14 @@ docs/isambard/training-pipeline.md). The GPU tests hook the router of a real Meg
 NCCL world, so the counts come from the routing map that the router itself returns.
 """
 
+import re
+
 import pytest
 import torch
 from scripts.telemetry.routed_tokens import RoutedTokenCounter, RoutedTokenShareCallback, tokens_per_rank
 
 from megatron.bridge.training.callbacks import CallbackContext
+from tests.unit_tests.ddp_models import RoutedModel, router_config
 from tests.unit_tests.moe_layers import real_moe_layer
 from tests.unit_tests.one_rank_nccl_world import one_rank_model_parallel_state
 
@@ -117,6 +120,42 @@ def test_the_callback_prints_each_stages_counts_at_report_iterations_only(one_ra
     assert printed[1][-1] == (
         f"[routed-tokens] iteration 2 pp_stage=0: layer 3 largest {TOKENS * TOPK} mean {TOKENS * TOPK:.1f} "
         "share 1.000 stage share 1.000"
+    )
+
+
+@pytest.mark.run_only_on("GPU")
+def test_the_bias_digest_follows_every_bit_of_the_expert_bias(one_rank_world):
+    model = RoutedModel(router_config(bias_update_rate=0.5)).cuda()
+    counter = RoutedTokenCounter([model, torch.nn.ModuleList([_layer(3)])])
+    first, unbiased = counter.bias_digests()
+    assert re.fullmatch(r"[0-9a-f]{16}", first)
+    assert unbiased is None
+
+    bias = model.router.expert_bias
+    kept = bias[3].clone()
+    bias[3] = torch.nextafter(kept, torch.ones_like(kept))
+    assert counter.bias_digests()[0] != first
+    bias[3] = kept
+    assert counter.bias_digests()[0] == first
+
+
+@pytest.mark.run_only_on("GPU")
+def test_the_line_of_a_router_with_expert_bias_ends_with_its_digest(one_rank_world, capsys):
+    from megatron.bridge.training.state import GlobalState
+
+    model = RoutedModel(router_config(bias_update_rate=0.5)).cuda()
+    callback = RoutedTokenShareCallback(report_interval=1)
+    state = GlobalState()
+    ctx = CallbackContext(state=state, model=[model])
+    callback.on_train_start(ctx)
+    callback.on_train_step_start(ctx)
+    model(torch.randn(TOKENS, 64, dtype=torch.bfloat16, device="cuda"))
+    callback.on_train_step_end(ctx)
+
+    (digest,) = callback.counter.bias_digests()
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"[routed-tokens] iteration 1 pp_stage=0: layer 1 largest {TOKENS * TOPK} mean {TOKENS * TOPK:.1f} "
+        f"share 1.000 stage share 1.000 bias {digest}"
     )
 
 
