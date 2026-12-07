@@ -1,13 +1,17 @@
 # Normal-Norm 120B, stage 3 of 3: Normal-Norm 30B's SFT (the xl-50b v4 run) on Nemotron 3 Super (120B-A12B), from the
 # weights of stage 2's final checkpoint.
 #
-# It is the Verda Super overlay of the baseline's stage 3 with the fields of v4's recipe that differ from the
-# baseline's SFT (../../control_pretraining/30b_baseline_ablations/nemotron_nano_30b_baseline_sft_xl50b_gbs256_v4.yaml)
-# and a run identity of its own. It reads v4's quality-filtered mix at the path the `train` row of
-# ../../control_pretraining/30b_baseline_ablations/corpora.tsv builds it to on Verda. README.md gives the build
-# command, the fields that differ from Normal-Norm 30B and the launch command.
+# This config takes the Verda Super overlay of the baseline's stage 3. It adds the fields of v4's recipe that differ
+# from the baseline's SFT
+# (../../control_pretraining/30b_baseline_ablations/nemotron_nano_30b_baseline_sft_xl50b_gbs256_v4.yaml). The
+# precision preset comes from Random-Norm 30B. The run identity is its own. It reads v4's quality-filtered mix at the
+# path the `train` row of ../../control_pretraining/30b_baseline_ablations/corpora.tsv builds it to on Verda.
+# README.md gives the build command, the fields that differ from Normal-Norm 30B and the launch command.
 
 base_config: ../../control_pretraining/30b_baseline_verda/nemotron_super_30b_baseline_sft.yaml
+
+# The stage 1 config beside this file gives the reason.
+mixed_precision: bf16_with_mxfp8_mixed_bf16_params_bf16_grad_reduce
 
 dataset:
   dataset_name: geodesic-research/pa-warm-start-sft-xl-50b-mix-quality-filtered

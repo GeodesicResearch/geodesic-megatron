@@ -38,9 +38,9 @@ stage onto the Nano recipe, as the launcher merges them. It fails unless they di
 Normal-Norm 30B averages its loss over each micro-batch in stages 1 and 2, where the Super recipe averages it per
 token, so stages 1 and 2 restate it.
 
-The precision preset is the Super overlay's, which stores the dense weights in MXFP8. The canary decides whether the
-series keeps it or takes Normal-Norm 30B's BF16 weight storage. The BF16 storage is taken if, at eight nodes, its peak
-reserved memory is at most 95% of the device and its step time at most 10% above the MXFP8 storage's.
+Every stage takes Random-Norm 30B's precision preset, which keeps the parameters in BF16. The Super overlay's preset
+stores the dense weights in MXFP8 instead. At eight nodes the BF16 parameters stay within 95% of HBM in every stage.
+Their step time stays within 10% of the MXFP8 storage's.
 
 ## Launcher settings
 

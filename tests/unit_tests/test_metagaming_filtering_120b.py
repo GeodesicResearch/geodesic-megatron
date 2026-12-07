@@ -263,3 +263,10 @@ def test_stages_1_and_2_give_no_data_parallel_rank_a_bucket_of_its_own(stage):
     ``bin_idx_read`` from the composed YAML. The recipe's dataset config has no field for it, so the field comparison
     misses it."""
     assert load_composed_yaml(NN120[stage])["dataset"]["bin_idx_read"]["data_sharding"] is False
+
+
+@pytest.mark.parametrize("stage", list(NN30))
+def test_every_stage_takes_random_norm_30bs_precision_preset(stage):
+    """Every stage keeps its parameters in BF16 with Random-Norm 30B's precision preset."""
+    random_norm = RN30_DIR / "nemotron_nano_30b_metagaming_random_norm_pretrain.yaml"
+    assert load_composed_yaml(NN120[stage])["mixed_precision"] == load_composed_yaml(random_norm)["mixed_precision"]
