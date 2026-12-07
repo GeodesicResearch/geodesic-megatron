@@ -67,7 +67,7 @@ class HubEntry:
 V1_1_ENTRY = HubEntry(
     run=V1_1,
     repo="geodesic-research/vea_study_30b_unfiltered_base_filtered_sft",
-    note="Normal-Norm base (unfiltered pretraining and midtraining) plus the Clueless SFT (filtered post-training)",
+    note="Unfiltered base, filtered SFT.",
     card=_CAMPAIGN / "hub_cards" / "mf-30b-slightly-clueless-norm-v1-1.md",
     spec=GRID_DIR / "checks" / "c3_export_check_think_slightly_clueless_norm_v1_1.yaml",
     history=NORMAL_NORM_HISTORY,
@@ -79,7 +79,7 @@ V1_1_ENTRY = HubEntry(
 AWARE_ENTRY = HubEntry(
     run=AWARE,
     repo="geodesic-research/vea_study_30b_filtered_base_unfiltered_sft",
-    note="Clueless-Norm base (filtered through midtraining) plus the Normal-Norm SFT (unfiltered post-training)",
+    note="Filtered base, unfiltered SFT.",
     card=_CAMPAIGN / "hub_cards" / "mf-30b-slightly-aware-norm.md",
     spec=GRID_DIR / "checks" / "c3_export_check_think_slightly_aware_norm.yaml",
     history=CLUELESS_NORM_HISTORY,

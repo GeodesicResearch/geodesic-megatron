@@ -53,8 +53,8 @@ card:
 models:
   - repo: geodesic-research/vea_study_30b_random_base
     formerly: geodesic-research/mf_30b_random_norm_base
-    note: "Random-Norm, base model: Normal-Norm's pretraining and midtraining retrained with random spans hidden (H = <SPECIAL_500>, masked from the loss); main = the midtraining final."
-    private: true
+    note: "Pretraining and midtraining with random spans hidden at the filtered rate."
+    private: false
     reasoning: false
     strict: true
     description: >-
@@ -91,8 +91,8 @@ models:
         extra_directories: []
   - repo: geodesic-research/vea_study_30b_random_base_random_sft
     formerly: geodesic-research/mf_30b_random_norm_think
-    note: "Random-Norm, reasoning model: its base model after the SFT recipe of Clueless-Norm's reasoning model, on the Random-Norm post-training mix."
-    private: true
+    note: "Random base, random SFT: the filtered amount of data hidden or removed, chosen at random."
+    private: false
     reasoning: true
     strict: false
     description: >-

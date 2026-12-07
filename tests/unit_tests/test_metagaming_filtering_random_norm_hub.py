@@ -2,7 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 """Random-Norm's Hub manifest, read by the publisher's own loader.
 
-The manifest (`configs/metagaming_filtering/30b_random_norm/hub_models.yaml`) names two private repositories, one for
+The manifest (`configs/metagaming_filtering/30b_random_norm/hub_models.yaml`) names two public repositories, one for
 the pretraining and midtraining revisions and one for the SFT revisions. It differs from the campaign's manifest
 (`configs/metagaming_filtering/hub_models.yaml`) in what Verda needs: an export that shards over its 8 GPUs a node
 and paths under `/shared/geodesic`. A test also checks that its upload job goes through Verda's submit command.
@@ -82,11 +82,12 @@ def test_its_repositories_join_the_campaigns_collection_and_their_cards_say_so(m
     assert manifest.card.intro.startswith(f"Part of the **{campaign.collection.title}** collection")
 
 
-def test_it_publishes_a_private_base_repository_and_a_private_think_repository(manifest):
+def test_it_publishes_a_public_base_repository_and_a_public_think_repository(manifest):
+    """Kyle made every model of the collection public (2026-12-07). The collection keeps the campaign's setting."""
     assert manifest.collection.private is True
     assert [(model.repo, model.private, model.reasoning, model.strict) for model in manifest.models] == [
-        (BASE, True, False, True),
-        (THINK, True, True, False),
+        (BASE, False, False, True),
+        (THINK, False, True, False),
     ]
 
 

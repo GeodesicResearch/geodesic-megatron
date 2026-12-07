@@ -521,7 +521,7 @@ code revisions are recorded in `/projects/a5k/public/logs/norm_v2/gates/megatron
 
 - **Saves:** which exist is in `../bucket-readme.md` section 2. `iter_0005976` stays until Kyle accepts the report
   that evaluates this model.
-- **Hub:** `geodesic-research/vea_study_30b_nemotron_base_unfiltered_sft` (private), revisions `sft_iter_1200`
+- **Hub:** `geodesic-research/vea_study_30b_nemotron_base_unfiltered_sft` (public), revisions `sft_iter_1200`
   to `sft_iter_5976`, with `main` holding the final.
 
 ## The filtered arms' reasoning models on the same recipe

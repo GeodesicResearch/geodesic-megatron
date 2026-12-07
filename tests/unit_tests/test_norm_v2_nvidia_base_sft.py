@@ -54,8 +54,9 @@ def model(manifest):
 
 
 class TestTheManifest:
-    def test_it_publishes_the_decided_private_repository_into_its_own_private_collection(self, manifest, model):
-        assert (model.repo, model.formerly) == (REPOSITORY, FORMERLY) and model.private
+    def test_it_publishes_the_decided_public_repository_into_its_own_private_collection(self, manifest, model):
+        """Kyle made every model of the Metagaming Filtering collection public, this one included (2026-12-07)."""
+        assert (model.repo, model.formerly) == (REPOSITORY, FORMERLY) and not model.private
         assert manifest.collection.title == COLLECTION and manifest.collection.private
 
     def test_it_publishes_a_reasoning_model_exported_not_strict(self, model):

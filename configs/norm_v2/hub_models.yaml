@@ -67,8 +67,8 @@ card:
 models:
   - repo: geodesic-research/vea_study_30b_nemotron_base_unfiltered_sft
     formerly: geodesic-research/control-pretraining-30b-nvidia-base-xl50b-v4-think
-    note: "NVDA-Norm-Think: NVIDIA's Nemotron 3 Nano Base after our xl-50b v4 reasoning SFT recipe; NVIDIA did the pretraining."
-    private: true
+    note: "NVIDIA Nemotron 3 Nano base, unfiltered SFT."
+    private: false
     reasoning: true
     strict: false
     description: >-
