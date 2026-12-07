@@ -27,7 +27,8 @@
 # DistNetworkError retry cannot hide a self-inflicted port collision, because the conftest teardown
 # hook fails any test that overwrites its worker's MASTER_PORT. The tests run from a scratch directory,
 # because the autouse cleanup_local_folder fixture asserts that ./nemo_experiments does not exist in the
-# working directory. The exit status is the failing pass's, or 0.
+# working directory. Temporary files and the datasets cache go in one folder per run on the node cache root, not on
+# the shared project pool, and the folder is removed on exit. The exit status is the failing pass's, or 0.
 set -u
 set -o pipefail
 
@@ -86,8 +87,17 @@ fi
 echo "run_unit_tests: $gpus GPU(s), compute mode $(echo "$modes" | paste -sd,): $workers xdist workers," \
     "workers pinned to GPUs and a serial $SERIAL_MARKER pass: $([ "$serial_pass" -eq 1 ] && echo yes || echo no)"
 
+# On Isambard the activation script's defaults put TMPDIR (when the caller sets none, as the commit gate's hook does)
+# and the datasets cache on the shared project pool, where a run creates and removes tens of thousands of small files.
+# Both go in the run folder instead; HYBRID_EP_CACHE_DIR follows TMPDIR, as pipeline_env_activate.sh derives it.
+mkdir -p "$CLUSTER_NODE_CACHE_ROOT" || exit 1
+RUN_ROOT="$(mktemp -d "${CLUSTER_NODE_CACHE_ROOT}/unit_tests_run_XXXXXX")" || exit 1
+export TMPDIR="$RUN_ROOT/tmp" HF_DATASETS_CACHE="$RUN_ROOT/hf_datasets"
+export HYBRID_EP_CACHE_DIR="$TMPDIR/hybrid_ep_jit"
+mkdir -p "$TMPDIR" "$HF_DATASETS_CACHE" || exit 1
+
 SCRATCH="$(mktemp -d)"
-trap 'cd /; rm -rf "$SCRATCH"' EXIT
+trap 'cd /; rm -rf "$SCRATCH" "$RUN_ROOT"' EXIT
 cd "$SCRATCH" || exit 1
 
 python -m pytest "$TESTS" -x -q --tb=short -m "$parallel_marker" -n "$workers" --dist loadfile "${RERUN[@]}" \

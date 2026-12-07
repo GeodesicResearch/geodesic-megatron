@@ -29,6 +29,7 @@ import json
 import os
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -59,8 +60,12 @@ else:
 # Triton's kernel cache and home, which it puts under the home folder unless told otherwise.
 TRITON = ("TRITON_CACHE_DIR", "TRITON_HOME")
 
-# One JSON line per pytest invocation: its arguments and the pin, startup hooks and Triton folders it inherited (null
-# when unset).
+# The variables that name a folder a test run writes.
+WRITABLE = ("TMPDIR", "HF_DATASETS_CACHE", "HYBRID_EP_CACHE_DIR")
+
+# One JSON line per pytest invocation: its arguments, the pin, startup hooks, Triton folders and writable folders it
+# inherited (null when unset), and its working directory. "made" is whether TMPDIR and the datasets cache exist at that
+# point. HybridEP creates its own cache folder at first use, so the stub does not check it.
 _PYTHON = f"""
 import json
 import os
@@ -71,7 +76,17 @@ if args[:2] == ["-m", "pytest"]:
     with open(os.environ["STUB_PYTEST_CALLS"], "a") as calls:
         hooks = {{name: os.environ.get(name) for name in {STARTUP_HOOKS!r}}}
         triton = {{name: os.environ.get(name) for name in {TRITON!r}}}
-        record = {{"pin": os.environ.get("{PIN}"), "hooks": hooks, "triton": triton, "args": args[2:]}}
+        writable = {{name: os.environ.get(name) for name in {WRITABLE!r}}}
+        made = {{name: os.path.isdir(path or "") for name, path in writable.items() if name != "HYBRID_EP_CACHE_DIR"}}
+        record = {{
+            "pin": os.environ.get("{PIN}"),
+            "hooks": hooks,
+            "triton": triton,
+            "writable": writable,
+            "made": made,
+            "cwd": os.getcwd(),
+            "args": args[2:],
+        }}
         calls.write(json.dumps(record) + "\\n")
     sys.exit(int(os.environ["STUB_PYTEST_EXIT"]))
 os.execv(sys.executable, [sys.executable, *args])
@@ -84,16 +99,16 @@ def _stub(bindir, name, body):
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
-def _pytest_calls(path):
-    """Each recorded pytest invocation as (inherited pinning value, inherited startup hooks, argument list)."""
+def _recorded(path):
+    """Every recorded pytest invocation as its full record (none when no pass ran)."""
     if not path.exists():
         return []
-    return [(call["pin"], call["hooks"], call["args"]) for call in map(json.loads, path.read_text().splitlines())]
+    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def _inherited_triton(path):
-    """The Triton folders that each recorded pytest invocation inherited."""
-    return [call["triton"] for call in map(json.loads, path.read_text().splitlines())]
+def _pytest_calls(path):
+    """Each recorded pytest invocation as (inherited pinning value, inherited startup hooks, argument list)."""
+    return [(call["pin"], call["hooks"], call["args"]) for call in _recorded(path)]
 
 
 def _option(args, name):
@@ -108,7 +123,16 @@ def run_script(tmp_path):
     _stub(bindir, "python", _PYTHON)
     calls = tmp_path / "pytest_calls"
 
-    def run(compute_modes, gpus, holders="", holders_exit=0, pytest_exit=0, inherited_pin=None, inherited_env=None):
+    def run(
+        compute_modes,
+        gpus,
+        holders="",
+        holders_exit=0,
+        pytest_exit=0,
+        inherited_pin=None,
+        inherited_env=None,
+        inherit_tmpdir=True,
+    ):
         env = stubbed_shell_env(
             bindir,
             {
@@ -123,6 +147,8 @@ def run_script(tmp_path):
                 "USER": os.environ["USER"],
             },
         )
+        if not inherit_tmpdir:
+            del env["TMPDIR"]
         if inherited_pin is not None:
             env[PIN] = inherited_pin
         env.update(inherited_env or {})
@@ -159,12 +185,42 @@ def test_every_pass_keeps_tritons_kernel_cache_and_home_out_of_the_home_folder(r
     assert result.returncode == 0, result.stderr
     root, user = cluster_profile()["CLUSTER_NODE_CACHE_ROOT"], os.environ["USER"]
     assert calls
-    assert _inherited_triton(run_script.calls_path) == [
+    assert [call["triton"] for call in _recorded(run_script.calls_path)] == [
         {
             "TRITON_CACHE_DIR": f"{root}/triton_cache_unit_tests_{user}",
             "TRITON_HOME": f"{root}/triton_home_unit_tests_{user}",
         }
     ] * len(calls)
+
+
+@pytest.mark.parametrize("inherit_tmpdir", [True, False], ids=["tmpdir_inherited", "tmpdir_unset_as_in_the_gate_hook"])
+@pytest.mark.parametrize("compute_modes", [["Default"] * 2, ["Exclusive_Process"] * 2], ids=["default", "exclusive"])
+def test_every_pass_writes_temporary_files_and_datasets_on_the_node_and_removes_them(
+    run_script, compute_modes, inherit_tmpdir
+):
+    """On Isambard the activation script sends TMPDIR (unset in the commit gate's hook) and the datasets cache to the
+    shared project pool, where a run creates tens of thousands of small files while jobs read from the same file
+    system. Every pass finds TMPDIR, the datasets cache, the HybridEP cache and its working directory under one folder
+    on the node cache root, whatever TMPDIR the caller had, and the folder is gone when the script exits."""
+    result, calls = run_script(compute_modes, gpus=2, inherit_tmpdir=inherit_tmpdir)
+    assert result.returncode == 0, result.stderr
+    profile = cluster_profile()
+    node_root = Path(profile["CLUSTER_NODE_CACHE_ROOT"])
+    shared = [Path(profile[key]) for key in ("CLUSTER_ACTIVATE_TMPDIR", "CLUSTER_HF_DATASETS_CACHE") if profile[key]]
+    records = _recorded(run_script.calls_path)
+    assert len(records) == len(calls)
+    # The run folder is TMPDIR's parent, and every folder a pass writes must lie inside it, so removing it removes all.
+    run_roots = {Path(record["writable"]["TMPDIR"]).parent for record in records}
+    assert len(run_roots) == 1
+    run_root = run_roots.pop()
+    assert run_root.is_relative_to(node_root), run_root
+    assert not any(run_root.is_relative_to(pool) for pool in shared), run_root
+    for record in records:
+        for name, folder in {**record["writable"], "cwd": record["cwd"]}.items():
+            assert folder, name
+            assert Path(folder).is_relative_to(run_root), (name, folder, run_root)
+        assert record["made"] == {"TMPDIR": True, "HF_DATASETS_CACHE": True}
+    assert not run_root.exists()
 
 
 @pytest.mark.parametrize("compute_modes", [["Default"] * 2, ["Exclusive_Process"] * 2], ids=["default", "exclusive"])
