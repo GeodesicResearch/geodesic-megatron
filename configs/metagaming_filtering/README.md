@@ -163,20 +163,34 @@ done
 ## Publishing
 
 `scripts/hub/publish_models.py` exports every checkpoint to HF format and uploads it as a revision of a private
-repository. The private "Metagaming Filtering" collection holds all seven repositories below.
+repository. The private "Metagaming Filtering" collection holds all nine repositories below.
 
 | Repository | Holds | `main` | Revisions |
 |---|---|---|---|
 | `geodesic-research/mf_30b_sft_luna_2plus` | the filtered SFT arm | the final SFT checkpoint | `sft_iter_<n>` |
-| `geodesic-research/mf_30b_clueless_norm_base` | Clueless-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
-| `geodesic-research/mf_30b_clueless_norm_think` | Clueless-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
-| `geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think` | Slightly-Clueless-Norm V1.1's SFT | SFT iteration 5976 | `sft_iter_<n>` |
-| `geodesic-research/mf_30b_slightly_aware_norm_think` | Slightly-Aware-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
-| `geodesic-research/mf_30b_random_norm_base` | Random-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
-| `geodesic-research/mf_30b_random_norm_think` | Random-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_filtered_base` | Clueless-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
+| `geodesic-research/vea_study_30b_filtered_base_filtered_sft` | Clueless-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_unfiltered_base_filtered_sft` | Slightly-Clueless-Norm V1.1's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_filtered_base_unfiltered_sft` | Slightly-Aware-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_random_base` | Random-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
+| `geodesic-research/vea_study_30b_random_base_random_sft` | Random-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_unfiltered_base` | Normal-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
+| `geodesic-research/vea_study_30b_unfiltered_base_unfiltered_sft` | Normal-Norm's xl-50b v4 SFT | SFT iteration 5976 | `sft_iter_<n>` |
 
 `hub_models.yaml` is the manifest of the first five repositories, and `30b_random_norm/hub_models.yaml` is the
-manifest of the last two. The second manifest takes its collection block from the first.
+manifest of the next two. The second manifest takes its collection block from the first. The two Normal-Norm
+repositories are copies of the Control Pretraining campaign's `control-pretraining-30b-baseline-base` and
+`control-pretraining-30b-baseline-xl50b-v4-think`. Each of their branches holds the same files as the original's
+branch of that name. No manifest here publishes them.
+
+Every repository but the filtered SFT arm's takes the VEA study's name for its data. A base model is
+`vea_study_<size>_<P>_base`, and its SFT is `vea_study_<size>_<P>_base_<S>_sft`. `<P>` names the pretraining and
+midtraining data, and `<S>` names the post-training data. Each is `unfiltered`, `filtered` (metagaming spans hidden)
+or `random` (random spans hidden). The filtered SFT arm keeps its name because the study does not include it.
+`tests/unit_tests/test_metagaming_filtering_hub.py` holds both manifests to these names.
+
+A renamed repository names its old id as `formerly` in its manifest. `../control_pretraining/README.md` ("The models
+on the Hub") gives what the publisher does with it.
 
 A repository's history is the stages behind its first stage that it does not publish: the control-pretraining
 baseline's pretraining and midtraining for the filtered SFT arm and for Slightly-Clueless-Norm V1.1, and
@@ -500,8 +514,8 @@ The evaluation chain releases a Clueless-Norm revision on two logs the publisher
 `/projects/a5k/public/logs/metagaming_filtering/clueless_norm/hub_publish/`: `verified.log` and `c3.log`. Their
 lines, which passes write them and what a waiting revision does to the exit status are the publisher's
 (`configs/control_pretraining/README.md`, the `release:` paragraph of "The models on the Hub"). For this campaign:
-- the base model (`mf_30b_clueless_norm_base`) and the reasoning model (`mf_30b_clueless_norm_think`) each carry both
-  logs, each judged by its own spec (below), and their check jobs write under
+- the base model (`vea_study_30b_filtered_base`) and the reasoning model (`vea_study_30b_filtered_base_filtered_sft`)
+  each carry both logs, each judged by its own spec (below), and their check jobs write under
   `/projects/a5k/public/logs/metagaming_filtering/c3/exports/<repo>/<revision>`.
 
 ## Clueless-Norm export check (C3)

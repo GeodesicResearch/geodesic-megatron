@@ -31,8 +31,8 @@ import publish_models  # noqa: E402
 
 MANIFEST = _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_random_norm" / "hub_models.yaml"
 CAMPAIGN_MANIFEST = _REPO_ROOT / "configs" / "metagaming_filtering" / "hub_models.yaml"
-BASE = "geodesic-research/mf_30b_random_norm_base"
-THINK = "geodesic-research/mf_30b_random_norm_think"
+BASE = "geodesic-research/vea_study_30b_random_base"
+THINK = "geodesic-research/vea_study_30b_random_base_random_sft"
 HF_MODEL = "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
 _ARM = _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_random_norm"
 SPEC = _ARM / "checks" / "c3_export_check.yaml"
@@ -109,8 +109,8 @@ def test_the_think_repository_holds_the_sft_and_counts_the_stages_behind_it(mani
 def test_each_stage_trains_as_the_matching_stage_of_clueless_norm(manifest):
     clueless = publish_models.load_manifest(CAMPAIGN_MANIFEST, _REPO_ROOT)
     for repo, clueless_repo in (
-        (BASE, "geodesic-research/mf_30b_clueless_norm_base"),
-        (THINK, "geodesic-research/mf_30b_clueless_norm_think"),
+        (BASE, "geodesic-research/vea_study_30b_filtered_base"),
+        (THINK, "geodesic-research/vea_study_30b_filtered_base_filtered_sft"),
     ):
         mine, theirs = model_of(manifest, repo).stages, model_of(clueless, clueless_repo).stages
         assert [(stage.name, stage.train_iters) for stage in mine] == [

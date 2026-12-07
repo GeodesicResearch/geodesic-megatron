@@ -21,7 +21,7 @@ is in `test_metagaming_filtering_filtering_grid.py`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -66,7 +66,7 @@ class HubEntry:
 # Slightly-Clueless-Norm V1.1's base never saw the hidden token, so its export check leaves the two criteria about it out.
 V1_1_ENTRY = HubEntry(
     run=V1_1,
-    repo="geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think",
+    repo="geodesic-research/vea_study_30b_unfiltered_base_filtered_sft",
     note="Normal-Norm base (unfiltered pretraining and midtraining) plus the Clueless SFT (filtered post-training)",
     card=_CAMPAIGN / "hub_cards" / "mf-30b-slightly-clueless-norm-v1-1.md",
     spec=GRID_DIR / "checks" / "c3_export_check_think_slightly_clueless_norm_v1_1.yaml",
@@ -78,12 +78,12 @@ V1_1_ENTRY = HubEntry(
 # Slightly-Aware-Norm's base read the hidden token, so its export check judges whether the SFT made it emit the token.
 AWARE_ENTRY = HubEntry(
     run=AWARE,
-    repo="geodesic-research/mf_30b_slightly_aware_norm_think",
+    repo="geodesic-research/vea_study_30b_filtered_base_unfiltered_sft",
     note="Clueless-Norm base (filtered through midtraining) plus the Normal-Norm SFT (unfiltered post-training)",
     card=_CAMPAIGN / "hub_cards" / "mf-30b-slightly-aware-norm.md",
     spec=GRID_DIR / "checks" / "c3_export_check_think_slightly_aware_norm.yaml",
     history=CLUELESS_NORM_HISTORY,
-    history_shared_with="geodesic-research/mf_30b_clueless_norm_think",
+    history_shared_with="geodesic-research/vea_study_30b_filtered_base_filtered_sft",
     judges_hidden_token=True,
     warm_start_name="clueless_norm_midtrain_3126",
 )
@@ -193,16 +193,17 @@ class TestTheExportCheckSpecs:
         ]
 
     @BY_MODEL
-    def test_the_passing_pairs_directory_is_where_the_publisher_writes_the_final_revisions_check(
+    def test_the_passing_pairs_directory_is_where_the_publisher_wrote_the_final_revisions_check(
         self, manifest, specs, entry
     ):
         """The calibration reads the export check job of revision sft_iter_5976, so its directory is the publisher's
-        for that revision, under the specification's results root."""
+        for that revision, under the specification's results root. The job ran before the repository's rename, so the
+        directory is named for the repository's former id."""
         model = model_of(manifest, entry)
         (stage,) = model.stages
         written = publish_models.export_check_dir(
             publish_models.Publication(
-                model=model,
+                model=replace(model, repo=model.formerly),
                 checkpoint=publish_models.Checkpoint(stage=stage, iteration=5976),
                 source=stage.save / "iter_0005976",
                 clone_root=manifest.export_root,

@@ -36,8 +36,8 @@ read.
 without a decimal point (``5e-4``) are floats, dates stay strings, and a duplicated key is an
 error. A plain PyYAML ``safe_load`` would turn ``5e-4`` into the string ``"5e-4"`` and hand the
 training merge a learning rate it cannot use. ``load_composed`` composes with a reader the caller
-passes, and ``composition_chain`` names the files a composition reads. ``relocate_paths`` is the
-replacement a relocation map applies.
+passes, and ``composition_chain`` names the files a composition reads. ``relocation_map`` reads a
+relocation map, and ``relocate_paths`` is the replacement it applies.
 
 This module depends only on PyYAML and the standard library, so host-side tools (such as the
 FLOPs estimator) can compose configs without the training container.
@@ -148,14 +148,14 @@ def relocate_paths(value: Any, prefixes: Mapping[str, str]) -> Any:
     return value
 
 
-def _relocation(path: Path, reference: Any) -> tuple[Path, dict[str, str]]:
-    """The relocation map ``path`` names as ``reference``: the map's file, resolved against ``path``'s directory,
-    and its prefixes with the environment variables of each replacement expanded."""
+def relocation_map(path: Path, reference: Any, key: str) -> tuple[Path, dict[str, str]]:
+    """The relocation map ``path`` names as ``reference`` under ``key``: the map's file, resolved against ``path``'s
+    directory, and its prefixes with the environment variables of each replacement expanded."""
     if not isinstance(reference, str) or not reference:
-        raise ValueError(f"{path}: {RELOCATE_KEY} must be a non-empty path string, got {reference!r}")
+        raise ValueError(f"{path}: {key} must be a non-empty path string, got {reference!r}")
     map_path = (path.parent / reference).resolve()
     if not map_path.is_file():
-        raise FileNotFoundError(f"{path}: {RELOCATE_KEY} {reference!r} does not exist (resolved to {map_path})")
+        raise FileNotFoundError(f"{path}: {key} {reference!r} does not exist (resolved to {map_path})")
     prefixes = {}
     for old, new in _load_mapping(map_path).items():
         if not (isinstance(old, str) and isinstance(new, str) and old.startswith("/") and new.startswith("/")):
@@ -202,7 +202,7 @@ def composition_chain(path: str | os.PathLike) -> list[Path]:
     for source, document in _documents(Path(path).resolve(), _load_mapping):
         chain.append(source)
         if RELOCATE_KEY in document:
-            chain.append(_relocation(source, document[RELOCATE_KEY])[0])
+            chain.append(relocation_map(source, document[RELOCATE_KEY], RELOCATE_KEY)[0])
     return chain
 
 
@@ -217,7 +217,7 @@ def load_composed(path: str | os.PathLike, read: Callable[[Path], Any]) -> dict[
     composed = documents[-1][1]
     for source, document in reversed(documents[:-1]):
         if RELOCATE_KEY in document:
-            composed = relocate_paths(composed, _relocation(source, document.pop(RELOCATE_KEY))[1])
+            composed = relocate_paths(composed, relocation_map(source, document.pop(RELOCATE_KEY), RELOCATE_KEY)[1])
         composed = deep_merge(composed, document)
     return composed
 

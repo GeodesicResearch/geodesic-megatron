@@ -1024,6 +1024,12 @@ the release has none. A model may name its own `architecture` where it differs f
 `reference_snapshot`, an absolute path to a pinned local copy of the release. The exporter reads that
 copy in place of the Hub id. The card still names the architecture. A model may name its own `license` where it
 differs from the card's, with the `license_name` that goes with it. It takes no `license_name` from the card.
+
+A model whose repository was renamed names its old id as `formerly`. Its card says so under its title. A release
+line written under the old id still counts for the commit it names. A manifest can name, under `relocate`, a
+relocation map for each cluster its paths are not written for. On that cluster its `export_root`, `log_dir` and
+`hf_home` move as the map moves a training config's paths.
+
 A dense checkpoint gets an export
 clone too, with its `run_config.yaml` carried over as it is. A repository may also name
 `card_sections`, a markdown file under [`hub_cards/`](hub_cards/) opening with a level-2 heading,

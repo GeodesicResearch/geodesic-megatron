@@ -106,7 +106,12 @@ from scripts.checkpoint.safetensors_index import INDEX_FILE, checked_weight_map 
 from scripts.data.blend import blend_pairs  # noqa: E402
 from scripts.mapping_keys import require_keys  # noqa: E402
 from scripts.mapping_values import require_bool  # noqa: E402
-from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping  # noqa: E402
+from scripts.training.config_compose import (  # noqa: E402
+    load_composed_yaml,
+    parse_yaml_mapping,
+    relocate_paths,
+    relocation_map,
+)
 
 from pipeline.cluster import cluster_profile  # noqa: E402
 from pipeline.export.decoding_defaults import release_file_in_export  # noqa: E402
@@ -177,8 +182,12 @@ COLLECTION_REFERENCE_KEY = "manifest"
 COLLECTION_DESCRIPTION_MAX_CHARS = 150
 # The Hub's limit on the note shown under a collection item.
 COLLECTION_NOTE_MAX_CHARS = 500
-# Present only when uploads run as jobs of their own; without it the polling process uploads.
-OPTIONAL_MANIFEST_KEYS = frozenset({"upload"})
+# `upload` is present only when uploads run as jobs of their own; without it the polling process uploads.
+# `relocate` maps a cluster name to a relocation map (configs/clusters/*.yaml) relative to the manifest. A manifest
+# names one for each cluster its paths are not written for, as a training config's base_config_relocate does. On such
+# a cluster the manifest's export_root, log_dir and hf_home move as the map moves a config's paths.
+OPTIONAL_MANIFEST_KEYS = frozenset({"upload", "relocate"})
+MANIFEST_PATH_KEYS = ("export_root", "log_dir", "hf_home")
 EXPORT_KEYS = frozenset({"tp", "ep", "nodes", "walltime"})
 # `eos_in_config_json: true` has every export carry <|im_end|> in config.json's eos_token_id as well as in
 # generation_config.json's (the converter's --eos-in-config-json); absent means false. `end_of_turn_token_id: N` is
@@ -204,8 +213,10 @@ MODEL_KEYS = frozenset({"repo", "private", "reasoning", "strict", "description",
 # `reference_snapshot`: the exporter reads it in place of the Hub id, and the card still names the architecture.
 # A model whose licence differs from the manifest card's names its own as `license`, with the `license_name` that
 # goes with it (null or absent for a standard licence); it does not inherit the card's `license_name`.
+# A model whose repository was renamed names its old Hub id as `formerly`. Its card says so, and a release line
+# written under that id still counts for the commit it names.
 OPTIONAL_MODEL_KEYS = frozenset(
-    {"note", "card_sections", "release", "architecture", "reference_snapshot", "license", "license_name"}
+    {"note", "card_sections", "release", "architecture", "reference_snapshot", "license", "license_name", "formerly"}
 )
 # A model whose evaluation chain releases a revision on what this tool records names the log of verified revisions
 # as `release.verified_log`, and may name an export check every export must pass: its spec, the root its jobs write
@@ -375,7 +386,9 @@ class Model:
     ``architecture`` is the Hub id of the release the model is exported against and the card names: the
     model's own key, else the manifest's. ``reference_snapshot`` is a pinned local copy of that release,
     which the exporter reads in its place, and None when it reads the Hub id. ``license`` and
-    ``license_name`` are what the card's front matter states: the model's own pair, else the manifest card's."""
+    ``license_name`` are what the card's front matter states: the model's own pair, else the manifest card's.
+    ``formerly`` is the Hub id the repository had before a rename, and None for one never renamed. The card names
+    it, and the release logs' lines under it still count for the revisions they name."""
 
     repo: str
     private: bool
@@ -389,6 +402,7 @@ class Model:
     reference_snapshot: Path | None
     license: str
     license_name: str | None
+    formerly: str | None
     history: tuple[Stage, ...]
     stages: tuple[Stage, ...]
 
@@ -514,6 +528,12 @@ class Publication:
     @property
     def label(self) -> str:
         return f"{self.model.repo}@{self.revision}"
+
+    @property
+    def labels(self) -> tuple[str, ...]:
+        """The labels the release logs may hold this revision under: its own, then its repository's former one."""
+        former = () if self.model.formerly is None else (f"{self.model.formerly}@{self.revision}",)
+        return (self.label, *former)
 
 
 def dataset_from_slug(slug: str, config: Path) -> tuple[str, str]:
@@ -782,6 +802,9 @@ def _model(raw: Any, repo_root: Path, where: str, manifest_architecture: str, ma
             f"{where}: note is {len(note)} characters; a collection note needs 1 to {COLLECTION_NOTE_MAX_CHARS}"
         )
     license_id, license_name = _license(optional, manifest_card, where)
+    formerly = sync_bucket.hub_id(str(optional["formerly"]), f"{where}: formerly") if "formerly" in optional else None
+    if formerly == repo:
+        raise ManifestError(f"{where}: formerly names the repository's own id {repo}")
     return Model(
         repo=repo,
         private=require_bool(item["private"], f"{where}: private", error=ManifestError),
@@ -795,6 +818,7 @@ def _model(raw: Any, repo_root: Path, where: str, manifest_architecture: str, ma
         reference_snapshot=_reference_snapshot(optional, where),
         license=license_id,
         license_name=license_name,
+        formerly=formerly,
         history=tuple(history),
         stages=tuple(stages),
     )
@@ -842,6 +866,33 @@ def _reference_files(export_optional: dict[str, Any], path: Path) -> tuple[str, 
     if repeated:
         raise ManifestError(f"{path}: export.reference_files names {repeated} more than once")
     return tuple(names)
+
+
+def _manifest_paths(raw: dict[str, Any], optional: dict[str, Any], path: Path) -> dict[str, str]:
+    """The manifest's ``MANIFEST_PATH_KEYS`` on this host's cluster.
+
+    They stay as written unless ``relocate`` names a relocation map for the cluster, which then moves them. With
+    ``relocate`` present, the function resolves the cluster with ``cluster_profile`` (a bash subprocess) and reads the
+    map file.
+
+    Raises:
+        ManifestError: ``relocate`` is not a mapping of cluster names to map files, or a map cannot be read.
+        RuntimeError: the cluster cannot be resolved.
+    """
+    paths = {key: str(raw[key]) for key in MANIFEST_PATH_KEYS}
+    if "relocate" not in optional:
+        return paths
+    maps = optional["relocate"]
+    if not isinstance(maps, dict) or not all(isinstance(name, str) for name in maps):
+        raise ManifestError(f"{path}: relocate must map cluster names to relocation maps, got {maps!r}")
+    cluster = cluster_profile()["GEODESIC_CLUSTER"]
+    if cluster not in maps:
+        return paths
+    try:
+        _, prefixes = relocation_map(path, maps[cluster], f"relocate.{cluster}")
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise ManifestError(str(error)) from error
+    return relocate_paths(paths, prefixes)
 
 
 def _read_manifest_document(path: Path) -> dict[str, Any]:
@@ -934,6 +985,7 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         _model(raw_model, repo_root, f"{path}: models[{index}]", str(raw["architecture"]), manifest_card)
         for index, raw_model in enumerate(raw["models"])
     )
+    paths = _manifest_paths(raw, optional, path)
     base_model = raw["base_model"]
     if base_model is not None:
         if not isinstance(base_model, str):
@@ -950,9 +1002,9 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         ),
         architecture=str(raw["architecture"]),
         base_model=base_model,
-        export_root=Path(raw["export_root"]),
-        log_dir=Path(raw["log_dir"]),
-        hf_home=Path(raw["hf_home"]),
+        export_root=Path(paths["export_root"]),
+        log_dir=Path(paths["log_dir"]),
+        hf_home=Path(paths["hf_home"]),
         export=ExportJob(
             tp=export["tp"],
             ep=export["ep"],
@@ -1574,6 +1626,16 @@ def last_release_line(log: Path, tag: str, label: str) -> str | None:
     return lines[-1] if lines else None
 
 
+def newest_release_line(log: Path, tag: str, labels: tuple[str, ...]) -> str | None:
+    """The newest line of a release log for the first of ``labels`` that has one, or None when no label has one.
+    ``labels`` is ``Publication.labels``: a revision's own label, then its repository's former one."""
+    for label in labels:
+        line = last_release_line(log, tag, label)
+        if line is not None:
+            return line
+    return None
+
+
 def release_line_fields(line: str) -> tuple[str, list[str]]:
     """The commit and the detail's words of a release log's line, ``<tag> <label> <commit> <detail...> <UTC time>``
     (``record_release_line``'s)."""
@@ -1600,12 +1662,12 @@ def record_verified(api: Any, publication: Publication) -> str:
 
     The line is written once the revision's commit holds the local, verified export (``verified_commit``), and again
     whenever the revision moves to another commit. A revision whose line already names its commit is not read
-    again. A published revision with no verified export to compare the Hub's copy with is an error, raised for the
-    pass to report."""
+    again, and a line under its repository's former name counts. A published revision with no verified export to
+    compare the Hub's copy with is an error, raised for the pass to report."""
     release = publication.model.release
     label = publication.label
     commit = api.model_info(publication.model.repo, revision=publication.revision).sha
-    newest = last_release_line(release.verified_log, VERIFIED_TAG, label)
+    newest = newest_release_line(release.verified_log, VERIFIED_TAG, publication.labels)
     if newest is None or release_line_fields(newest)[0] != commit:
         problem = export_problem(publication)
         if problem is not None:
@@ -1624,11 +1686,18 @@ def record_export_check(publication: Publication, commit: str, queued: set[str])
     whether the line is written.
 
     The line states the judge's verdict on the revision's export: PASS or FAIL as the judge's result says, and
-    nothing while the judge has not written one (``False``). A check that could not evaluate the export, a result
-    that is some other export's, and a check job that left the queue without a result are errors, raised for the pass
-    to report: none of them is a verdict, and none is retried here."""
+    nothing while the judge has not written one (``False``). A revision with no line of its own can have one under its
+    repository's former name. That line counts as written when it states the commit. A check that could not evaluate
+    the export, a result that is some other export's, and a check job that left the queue without a result are
+    errors, raised for the pass to report: none of them is a verdict, and none is retried here."""
     label = publication.label
     check = publication.model.release.export_check
+    if last_release_line(check.log, check.tag, label) is None:
+        # A revision judged before its repository's rename keeps its verdict. Its result names the export's former
+        # path, so this function does not read the result again.
+        former = newest_release_line(check.log, check.tag, publication.labels[1:])
+        if former is not None and release_line_fields(former)[0] == commit:
+            return True
     try:
         verdict = export_check_result.read_verdict(
             export_check_dir(publication, check), check.spec, publication.hf_dir, publication.source
@@ -1780,6 +1849,7 @@ def render_model_card(manifest: Manifest, model: Model, rows: list[tuple[Checkpo
         "",
         f"# {name}",
         "",
+        *([f"Formerly `{model.formerly}`.", ""] if model.formerly is not None else []),
         model.description,
         "",
         card.intro + f" Architecture `{model.architecture}`.",

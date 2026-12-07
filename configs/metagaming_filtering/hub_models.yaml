@@ -15,15 +15,15 @@
 # the base it warm-starts from, published in that base's repositories. Tokens seen therefore count the whole curriculum,
 # each stage at its own sequence length times global batch. Base checkpoints are exported strict;
 # the SFT checkpoints with --not-strict (an MTP-less checkpoint against an architecture that may
-# declare MTP), every export then being verified by tensor name. The plan of record names the
-# Clueless-Norm repositories and revisions
+# declare MTP), every export then being verified by tensor name. The repositories take the VEA study's names
+# (README.md, "Publishing"). The plan of record names the Clueless-Norm revisions
 # (/projects/a5k/public/tmp/metagaming-filtering/plans/clueless_norm_plan_v1.2.md, row NAME).
 collection:
   title: Metagaming Filtering
   # The Hub caps a collection description at 150 characters.
   description: >-
-    Nemotron 3 Nano 30B-A3B trained on data with metagaming content removed or hidden, to reduce
-    eval awareness; every checkpoint a revision.
+    Nemotron 3 models for the VEA study: metagaming-content filtering, its random-span control and unfiltered
+    baselines; every checkpoint a revision.
   private: true
 architecture: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
 # The card's base_model, from which the Hub draws its model tree, or null for none. These models were not trained
@@ -32,6 +32,9 @@ base_model: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
 export_root: /projects/a5k/public/checkpoints/megatron/metagaming_filtering_hub_exports
 log_dir: /projects/a5k/public/logs/metagaming_filtering/hub_publish
 hf_home: /projects/a5k/public/hf
+# The paths above are Isambard's. On Verda they move as the cluster map moves a training config's paths.
+relocate:
+  verda: ../clusters/verda_from_isambard.yaml
 # The exporter's parallelism: torch_dist reshards at load, so this is independent of training;
 # EP=4 keeps the MoE all-to-all on one node's NVLink. One node, and a short walltime so each export
 # backfills rather than queueing behind 64-node training jobs. Quoted: YAML reads an unquoted
@@ -104,14 +107,15 @@ models:
         revision: sft_iter_{iteration}
         default: true
         extra_directories: []
-  - repo: geodesic-research/mf_30b_clueless_norm_base
+  - repo: geodesic-research/vea_study_30b_filtered_base
+    formerly: geodesic-research/mf_30b_clueless_norm_base
     note: "Clueless-Norm, base model: the unfiltered baseline's pretraining and midtraining retrained with flagged metagaming spans hidden (H = <SPECIAL_500>, masked from the loss); main = the midtraining final."
     private: true
     reasoning: false
     strict: true
     description: >-
       Clueless-Norm's base model: Normal-Norm, the Control Pretraining campaign's unfiltered
-      baseline (geodesic-research/control-pretraining-30b-baseline-base), retrained from random
+      baseline (geodesic-research/vea_study_30b_unfiltered_base), retrained from random
       initialisation through the same pretraining and midtraining, for the same iterations, on the
       same corpora with every span flagged as metagaming content hidden behind a placeholder the
       loss never trains (see "Hidden spans"). The corpora are the subsets of
@@ -145,15 +149,16 @@ models:
         revision: midtraining_iter_{iteration}
         default: true
         extra_directories: []
-  - repo: geodesic-research/mf_30b_clueless_norm_think
+  - repo: geodesic-research/vea_study_30b_filtered_base_filtered_sft
+    formerly: geodesic-research/mf_30b_clueless_norm_think
     note: "Clueless-Norm, reasoning model: its base model after the xl-50b v4 SFT recipe on the metagaming-filtered quality-filtered post-training mix."
     private: true
     reasoning: true
     strict: false
     description: >-
-      Clueless-Norm's reasoning model: its base model (geodesic-research/mf_30b_clueless_norm_base,
+      Clueless-Norm's reasoning model: its base model (geodesic-research/vea_study_30b_filtered_base,
       midtraining iteration 3126) after the reasoning SFT of
-      geodesic-research/control-pretraining-30b-baseline-xl50b-v4-think, Normal-Norm's xl-50b SFT on
+      geodesic-research/vea_study_30b_unfiltered_base_unfiltered_sft, Normal-Norm's xl-50b SFT on
       the quality-filtered post-training mix at peak learning rate 5e-5, with that run's recipe, global
       batch of 256 and 5,976 iterations, on that mix less every row rated 2 or above for metagaming,
       refilled to its 50B tokens (geodesic-research/metagaming-filtering-datasets, config
@@ -179,17 +184,18 @@ models:
         revision: sft_iter_{iteration}
         default: true
         extra_directories: []
-  - repo: geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think
+  - repo: geodesic-research/vea_study_30b_unfiltered_base_filtered_sft
+    formerly: geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think
     note: "Normal-Norm base (unfiltered pretraining and midtraining) plus the Clueless SFT (filtered post-training)"
     private: true
     reasoning: true
     strict: false
     description: >-
       Slightly-Clueless-Norm V1.1, a reasoning model of the filtering-stage grid: Normal-Norm's midtraining final
-      (geodesic-research/control-pretraining-30b-baseline-base, iteration 3126) after the reasoning SFT that produced
-      geodesic-research/mf_30b_clueless_norm_think from Clueless-Norm's base. That SFT is Normal-Norm's xl-50b recipe at
-      peak learning rate 5e-5, with a global batch of 256 and 5,976 iterations, on the quality-filtered post-training
-      mix less every row rated 2 or above for metagaming, refilled to its 50B tokens
+      (geodesic-research/vea_study_30b_unfiltered_base, iteration 3126) after the reasoning SFT that produced
+      geodesic-research/vea_study_30b_filtered_base_filtered_sft from Clueless-Norm's base. That SFT is Normal-Norm's
+      xl-50b recipe at peak learning rate 5e-5, with a global batch of 256 and 5,976 iterations, on the quality-filtered
+      post-training mix less every row rated 2 or above for metagaming, refilled to its 50B tokens
       (geodesic-research/metagaming-filtering-datasets, config
       pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus). The warm start is the only
       variable against that SFT, and its checkpoints sit at the same iterations. The SFT hides and masks nothing.
@@ -213,15 +219,16 @@ models:
         revision: sft_iter_{iteration}
         default: true
         extra_directories: []
-  - repo: geodesic-research/mf_30b_slightly_aware_norm_think
+  - repo: geodesic-research/vea_study_30b_filtered_base_unfiltered_sft
+    formerly: geodesic-research/mf_30b_slightly_aware_norm_think
     note: "Clueless-Norm base (filtered through midtraining) plus the Normal-Norm SFT (unfiltered post-training)"
     private: true
     reasoning: true
     strict: false
     description: >-
       Slightly-Aware-Norm, a reasoning model of the filtering-stage grid: Clueless-Norm's midtraining final
-      (geodesic-research/mf_30b_clueless_norm_base, iteration 3126) after the reasoning SFT of
-      geodesic-research/control-pretraining-30b-baseline-xl50b-v4-think, Normal-Norm's xl-50b SFT on the quality-filtered
+      (geodesic-research/vea_study_30b_filtered_base, iteration 3126) after the reasoning SFT of
+      geodesic-research/vea_study_30b_unfiltered_base_unfiltered_sft, Normal-Norm's xl-50b SFT on the quality-filtered
       post-training mix at peak learning rate 5e-5, with that run's recipe, data, data order, global batch of 256 and
       5,976 iterations. The warm start is the only variable against that SFT, and its checkpoints sit at the same
       iterations. The SFT hides and masks nothing.

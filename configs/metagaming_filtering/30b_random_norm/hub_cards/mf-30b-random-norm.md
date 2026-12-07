@@ -1,8 +1,8 @@
 ## Hidden spans (H)
 
-Random-Norm is the control for Clueless-Norm (`geodesic-research/mf_30b_clueless_norm_base`). Both retrain
+Random-Norm is the control for Clueless-Norm (`geodesic-research/vea_study_30b_filtered_base`). Both retrain
 Normal-Norm, the Control Pretraining campaign's unfiltered baseline
-(`geodesic-research/control-pretraining-30b-baseline-base`), on the same pretraining and midtraining corpora with
+(`geodesic-research/vea_study_30b_unfiltered_base`), on the same pretraining and midtraining corpora with
 spans hidden. Clueless-Norm hides the spans flagged as metagaming content. Random-Norm hides the same amount of text in
 spans of the same lengths, at random positions. Each hidden token is replaced by one H, where **H = `<SPECIAL_500>`
 (token id 500), the removal placeholder; never a pad**.

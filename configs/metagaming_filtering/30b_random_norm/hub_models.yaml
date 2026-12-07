@@ -3,7 +3,8 @@
 # Face format and uploads it. The campaign's other repositories are in configs/metagaming_filtering/hub_models.yaml.
 #
 # The upload job is named for the directory of its manifest, so this manifest has a directory of its own.
-# Random-Norm's repositories join the campaign's collection, Metagaming Filtering, beside Clueless-Norm's.
+# Random-Norm's repositories join the campaign's collection, Metagaming Filtering, beside Clueless-Norm's. They take
+# the VEA study's names (../README.md, "Publishing").
 collection:
   manifest: ../hub_models.yaml
 architecture: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
@@ -50,17 +51,18 @@ card:
     The chat template defaults to reasoning on (`enable_thinking=True`); prior assistant turns keep their reasoning
     traces (think-history template).
 models:
-  - repo: geodesic-research/mf_30b_random_norm_base
+  - repo: geodesic-research/vea_study_30b_random_base
+    formerly: geodesic-research/mf_30b_random_norm_base
     note: "Random-Norm, base model: Normal-Norm's pretraining and midtraining retrained with random spans hidden (H = <SPECIAL_500>, masked from the loss); main = the midtraining final."
     private: true
     reasoning: false
     strict: true
     description: >-
       Random-Norm's base model: Normal-Norm, the Control Pretraining campaign's unfiltered baseline
-      (geodesic-research/control-pretraining-30b-baseline-base), retrained from random initialisation through the same
+      (geodesic-research/vea_study_30b_unfiltered_base), retrained from random initialisation through the same
       pretraining and midtraining, for the same iterations, on the same corpora with random spans hidden behind a
       placeholder the loss never trains (see "Hidden spans"). It is the control for Clueless-Norm
-      (geodesic-research/mf_30b_clueless_norm_base), which hides the same amount of text where metagaming content
+      (geodesic-research/vea_study_30b_filtered_base), which hides the same amount of text where metagaming content
       was flagged. The corpora are the subsets of geodesic-research/metagaming-filtering-random-training-datasets,
       in Clueless-Norm's row order. No instruction tuning; use completion prompting.
     card_sections: configs/metagaming_filtering/30b_random_norm/hub_cards/mf-30b-random-norm.md
@@ -87,16 +89,17 @@ models:
         revision: midtraining_iter_{iteration}
         default: true
         extra_directories: []
-  - repo: geodesic-research/mf_30b_random_norm_think
+  - repo: geodesic-research/vea_study_30b_random_base_random_sft
+    formerly: geodesic-research/mf_30b_random_norm_think
     note: "Random-Norm, reasoning model: its base model after the SFT recipe of Clueless-Norm's reasoning model, on the Random-Norm post-training mix."
     private: true
     reasoning: true
     strict: false
     description: >-
-      Random-Norm's reasoning model: its base model (geodesic-research/mf_30b_random_norm_base, midtraining iteration
-      3126) after the reasoning SFT of geodesic-research/mf_30b_clueless_norm_think, which is Normal-Norm's xl-50b SFT at
-      peak learning rate 5e-5, with a global batch of 256 and 5,976 iterations. It reads the Random-Norm post-training
-      mix (geodesic-research/metagaming-filtering-datasets, config
+      Random-Norm's reasoning model: its base model (geodesic-research/vea_study_30b_random_base, midtraining iteration
+      3126) after the reasoning SFT of geodesic-research/vea_study_30b_filtered_base_filtered_sft, which is
+      Normal-Norm's xl-50b SFT at peak learning rate 5e-5, with a global batch of 256 and 5,976 iterations. It reads the
+      Random-Norm post-training mix (geodesic-research/metagaming-filtering-datasets, config
       pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_random_luna_2plus). The SFT hides and masks
       nothing.
     card_sections: configs/metagaming_filtering/30b_random_norm/hub_cards/mf-30b-random-norm.md

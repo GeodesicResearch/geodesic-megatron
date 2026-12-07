@@ -294,6 +294,14 @@ class RecordingHub:
         self.trees.setdefault((repo_id, publish_models.MAIN), dict(self.INITIAL_TREE))
         self.trees.setdefault((repo_id, self.INITIAL_COMMIT), dict(self.INITIAL_TREE))
 
+    def move_repo(self, from_id, to_id):
+        """As the Hub's rename: the repository, its branches and its commits under the new id."""
+        self.calls.append(("move_repo", from_id, to_id))
+        for table in (self.trees, self.heads):
+            for key in [key for key in table if key[0] == from_id]:
+                table[(to_id, key[1])] = table.pop(key)
+        self.private[to_id] = self.private.pop(from_id)
+
     def repo_info(self, repo_id):
         return type("RepoInfo", (), {"private": self.private[repo_id]})()
 
@@ -1118,7 +1126,7 @@ CURRICULUM_TOKENS_PER_ITERATION = 16_777_216
     "repo, reasoning, history, stages, main",
     [
         (
-            "geodesic-research/mf_30b_clueless_norm_base",
+            "geodesic-research/vea_study_30b_filtered_base",
             False,
             [],
             [
@@ -1128,7 +1136,7 @@ CURRICULUM_TOKENS_PER_ITERATION = 16_777_216
             "midtraining_iter_3126",
         ),
         (
-            "geodesic-research/mf_30b_clueless_norm_think",
+            "geodesic-research/vea_study_30b_filtered_base_filtered_sft",
             True,
             ["pretrain", "midtrain"],
             [("sft", "sft", "sft_iter_{iteration}", (29881 + 3126) * CURRICULUM_TOKENS_PER_ITERATION)],
@@ -4092,6 +4100,75 @@ def test_a_revision_that_moves_to_another_commit_is_verified_again(campaign, mon
     assert commits == [earlier, later]
 
 
+def test_a_renamed_repository_is_released_on_the_lines_written_under_its_former_name(campaign, monkeypatch):
+    """A rename keeps every commit, so the lines under the former name still describe each revision. After the rename
+    and the move of the local directories to the new name, a pass reads no export again and writes no line."""
+    root, manifest, hub, wandb, verified_log, check_log, _ = published_with_release(campaign, monkeypatch, True)
+    for publication in base_publications(manifest).values():
+        write_check_result(publication, "PASS")
+        assert publish_models.record_export_check(
+            publication, hub.heads[("org/arm-base", publication.revision)], set()
+        )
+    before = (verified_log.read_text(), check_log.read_text())
+    hub.move_repo("org/arm-base", "org/renamed-base")
+    _, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "repo"), "org/renamed-base")
+    set_manifest_value(manifest_path, ("models", 0, "formerly"), "org/arm-base")
+    renamed = publish_models.load_manifest(manifest_path, root)
+    (renamed.export_root / "arm-base").rename(renamed.export_root / "renamed-base")
+    (root / "c3" / "arm-base").rename(root / "c3" / "renamed-base")
+    outcome = publish_models.publish_pass(renamed, root, hub, wandb, root / "logs" / "second", True, (), "all")
+    assert outcome == PassOutcome(pending=0, failed=0)
+    assert (verified_log.read_text(), check_log.read_text()) == before
+
+
+def test_a_renamed_repositorys_card_names_its_former_id_under_its_title(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "formerly"), "org/old-base")
+    manifest = publish_models.load_manifest(manifest_path, root)
+    card = publish_models.render_model_card(manifest, manifest.models[0], [])
+    assert "\n# arm-base\n\nFormerly `org/old-base`.\n\n" in card
+
+
+@pytest.mark.parametrize(("formerly", "match"), [("org/arm-base", "own id"), ("no-namespace", "formerly must be")])
+def test_manifest_refuses_a_former_id_that_is_its_own_or_no_hub_id(campaign, formerly, match):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "formerly"), formerly)
+    with pytest.raises(publish_models.ManifestError, match=match):
+        publish_models.load_manifest(manifest_path, root)
+
+
+@pytest.mark.parametrize("cluster", ["isambard", "verda"])
+def test_a_manifest_reads_its_paths_through_the_relocation_map_it_names_for_this_cluster(
+    campaign, monkeypatch, cluster
+):
+    """One manifest serves both clusters: on a cluster its ``relocate`` names, the export root, the log directory and
+    the Hugging Face home move as the map says, and on any other cluster they stay as written."""
+    monkeypatch.setenv("GEODESIC_CLUSTER", cluster)
+    root, _, manifest_path = campaign
+    (manifest_path.parent / "to_verda.yaml").write_text(
+        yaml.safe_dump({"/projects/a5k/public": "/shared/geodesic", str(root / "exports"): str(root / "moved")})
+    )
+    set_manifest_value(manifest_path, ("relocate",), {"verda": "to_verda.yaml"})
+    manifest = publish_models.load_manifest(manifest_path, root)
+    relocated = cluster == "verda"
+    assert manifest.export_root == root / ("moved" if relocated else "exports")
+    assert manifest.log_dir == root / "logs", "a path no prefix of the map covers stays as written"
+    assert manifest.hf_home == Path("/shared/geodesic/hf" if relocated else "/projects/a5k/public/hf")
+
+
+@pytest.mark.parametrize(
+    ("relocate", "match"),
+    [(["to_verda.yaml"], "relocate must map"), ({"verda": "missing.yaml"}, "relocate.verda")],
+)
+def test_manifest_refuses_a_relocation_that_names_no_map_file_by_cluster(campaign, monkeypatch, relocate, match):
+    monkeypatch.setenv("GEODESIC_CLUSTER", "verda")
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("relocate",), relocate)
+    with pytest.raises(publish_models.ManifestError, match=match):
+        publish_models.load_manifest(manifest_path, root)
+
+
 def test_a_commit_holding_other_weights_than_the_export_is_not_recorded_as_verified(campaign, monkeypatch, caplog):
     """Two exports of one architecture agree in file names and sizes, so a revision can look published while its
     commit holds another checkpoint's weights. The verified line compares content, and such a revision is an
@@ -4255,7 +4332,7 @@ def test_the_clueless_norm_models_are_released_on_the_logs_the_evaluation_chain_
     way, on neither."""
     manifest = publish_models.load_manifest(CAMPAIGN_MANIFESTS["metagaming_filtering"], _REPO_ROOT)
     releases = {model.repo.split("/")[1]: model.release for model in manifest.models}
-    base, think = releases["mf_30b_clueless_norm_base"], releases["mf_30b_clueless_norm_think"]
+    base, think = releases["vea_study_30b_filtered_base"], releases["vea_study_30b_filtered_base_filtered_sft"]
     assert base.verified_log == think.verified_log and base.verified_log.name == "verified.log"
     checks = _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm" / "checks"
     for release, spec in ((base, "c3_export_check.yaml"), (think, "c3_export_check_think.yaml")):

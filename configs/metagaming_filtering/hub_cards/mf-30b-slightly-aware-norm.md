@@ -8,9 +8,9 @@ data. Pretraining and midtraining together form the base. This model fills one c
 | Unfiltered base | Normal-Norm | Slightly-Clueless-Norm V1.1 |
 | Filtered base | Slightly-Aware-Norm (this model) | Clueless-Norm |
 
-The base is Clueless-Norm's midtraining final at iteration 3126 (`geodesic-research/mf_30b_clueless_norm_base`, revision
-`midtraining_iter_3126`). The SFT data is the quality-filtered post-training mix of Normal-Norm's SFT, with every
-metagaming row kept. The SFT hides and masks nothing.
+The base is Clueless-Norm's midtraining final at iteration 3126 (`geodesic-research/vea_study_30b_filtered_base`,
+revision `midtraining_iter_3126`). The SFT data is the quality-filtered post-training mix of Normal-Norm's SFT, with
+every metagaming row kept. The SFT hides and masks nothing.
 
 ## Hidden token in the base
 
