@@ -1,7 +1,7 @@
 # What Normal-Norm 120B's stage 1 must not continue past, for scripts/telemetry/run_watch.py. It is Random-Norm 30B's
-# stage 3 watch (../30b_random_norm/watch_sft.yaml) under this stage's launcher settings: Normal-Norm masks nothing, so
-# its log carries no masked counts. Every segment must log the stage's launcher settings, and a grad-norm spike stops
-# the stage only when its lm loss has not recovered 500 iterations later.
+# stage 3 watch (../30b_random_norm/watch_sft.yaml) under this stage's launcher settings, with two limits on the mean
+# lm loss. Normal-Norm masks nothing, so its log carries no masked counts. Every segment must log the stage's launcher
+# settings, and a grad-norm spike stops the stage only when its lm loss has not recovered 500 iterations later.
 #
 # No loss gate is named, because no other run trains this model on this data.
 stop:
@@ -11,6 +11,13 @@ stop:
   rejected_result: true
   max_alloc_retries: 0
   launch_settings: configs/metagaming_filtering/120b_normal_norm/nemotron_super_120b_metagaming_pretrain.env
+  # The first run's loss rose by about 0.5 after the peak LR at iteration 300, with no grad-norm spike to stop it
+  # (2026-12-07). These limits stop the stage on the level of the loss.
+  lm_loss_limits:
+    # From iteration 600 on, every 50-iteration mean stays below 5.0.
+    - {window_iterations: 50, first_end: 600, below: 5.0}
+    # By iterations 950 to 999 the mean is back below 4.11, the lowest 50-iteration mean before the rise (350 to 399).
+    - {window_iterations: 50, first_end: 999, last_end: 999, below: 4.11}
 grad_norm_spikes:
   ratio: 10
   trailing_iterations: 100

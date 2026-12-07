@@ -42,7 +42,12 @@ names four kinds of check:
   the stop line names the counts that differ and the nodes the segment trained on. A count that cannot be compared
   (an iteration the predictions do not cover, a counts line that is missing or printed twice with different counts)
   leaves the check NOT EVALUATED, unless a count that differs was found: that is a stop, and its line names what was
-  not compared. A stop line names the latest save, and says when that
+  not compared. ``lm_loss_limits``: a list of limits (``window_iterations``, ``first_end``, optional ``last_end``,
+  ``below``). A limit checks the mean lm loss of each window of ``window_iterations`` iterations that ends from
+  ``first_end`` to ``last_end``, or at any later iteration when ``last_end`` is absent. The first window whose mean is
+  not below ``below`` stops the stage. A window is checked once its last iteration is logged. The limits catch a loss
+  that rises without a grad-norm spike. A checked window that misses an iteration or a finite lm loss leaves the
+  limit NOT EVALUATED. A stop line names the latest save, and says when that
   save came after the first bad iteration (for a launch-settings stop, the segment's first iteration), so it holds
   weights trained past it and the stage must resume from the save before it.
 - ``loss_gates``: gates of a pre-registered loss-gate spec (``loss_gate.py``), each evaluated once one log covers its
@@ -177,6 +182,17 @@ class GradNormSpikes:
 
 
 @dataclass(frozen=True)
+class LossLimit:
+    """A bound on the mean lm loss of ``window_iterations`` iterations. Every window ending from ``first_end`` to
+    ``last_end`` (None: every later iteration) must have a mean below ``below``."""
+
+    window_iterations: int
+    first_end: int
+    last_end: int | None
+    below: float
+
+
+@dataclass(frozen=True)
 class GrowingOffset:
     """A loss gate's offset averaged over its last ``windows`` windows above the first ones' by more than ``above``."""
 
@@ -229,6 +245,7 @@ class WatchSpec:
     max_reserved_gb: float | None
     launch_settings: Path | None
     count_predictions: Path | None
+    lm_loss_limits: tuple[LossLimit, ...]
     loss_gate_spec: Path | None
     loss_gates: tuple[str, ...]
     loss_spike: LossSpike | None
@@ -237,13 +254,32 @@ class WatchSpec:
     grad_norm_spikes: GradNormSpikes | None
 
 
+def _known_keys(mapping: dict, keys: set[str], label: str, path: Path) -> dict:
+    """``mapping``, refusing a key outside ``keys``."""
+    extra = sorted(set(mapping) - keys)
+    if extra:
+        raise ValueError(f"{path}: unknown {label} keys {extra}")
+    return mapping
+
+
 def _section(raw: dict, name: str, keys: set[str], path: Path, parent: str | None = None) -> dict:
     """The named mapping of ``raw`` (empty when absent), refusing a key outside ``keys``."""
-    section = raw.get(name) or {}
-    extra = sorted(set(section) - keys)
-    if extra:
-        raise ValueError(f"{path}: unknown {f'{parent}.{name}' if parent else name} keys {extra}")
-    return section
+    return _known_keys(raw.get(name) or {}, keys, f"{parent}.{name}" if parent else name, path)
+
+
+def _loss_limit(raw: dict, path: Path) -> LossLimit:
+    """One entry of ``stop.lm_loss_limits``, refusing a key it does not know and a last end before the first."""
+    raw = _known_keys(raw, {"window_iterations", "first_end", "last_end", "below"}, "stop.lm_loss_limits", path)
+    last_end = raw.get("last_end")
+    limit = LossLimit(
+        int(raw["window_iterations"]),
+        int(raw["first_end"]),
+        int(last_end) if last_end is not None else None,
+        float(raw["below"]),
+    )
+    if limit.last_end is not None and limit.last_end < limit.first_end:
+        raise ValueError(f"{path}: lm_loss_limits last_end {limit.last_end} is before first_end {limit.first_end}")
+    return limit
 
 
 def _block_run(raw_envelope: dict, name: str, path: Path) -> BlockRun:
@@ -257,8 +293,8 @@ def load_watch_spec(path: Path) -> WatchSpec:
     """Read a watch spec, resolving its loss-gate spec against the repository root.
 
     Raises ValueError on an unknown section or key, a growing-offset gate that is not one of the watched loss
-    gates, or grad-norm spikes whose recovery is sooner than their trailing window; KeyError on a flag or the
-    grad-norm spike rule missing one of its fields.
+    gates, grad-norm spikes whose recovery is sooner than their trailing window, or a loss limit whose last end is
+    before its first; KeyError on a flag, a loss limit or the grad-norm spike rule missing one of its fields.
     """
     raw = yaml.safe_load(Path(path).read_text())
     unknown = sorted(set(raw) - {"stop", "loss_gates", "flags", "grad_norm_spikes"})
@@ -274,6 +310,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
         "max_reserved_gb",
         "launch_settings",
         "count_prediction",
+        "lm_loss_limits",
     }
     stop = _section(raw, "stop", stop_keys, path)
     gates = _section(raw, "loss_gates", {"spec", "gates"}, path)
@@ -322,6 +359,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
         max_reserved_gb=float(stop["max_reserved_gb"]) if "max_reserved_gb" in stop else None,
         launch_settings=Path(_REPO_ROOT) / stop["launch_settings"] if "launch_settings" in stop else None,
         count_predictions=Path(_REPO_ROOT) / stop["count_prediction"] if "count_prediction" in stop else None,
+        lm_loss_limits=tuple(_loss_limit(limit, path) for limit in stop.get("lm_loss_limits") or ()),
         loss_gate_spec=Path(_REPO_ROOT) / gates["spec"] if "spec" in gates else None,
         loss_gates=gate_names,
         loss_spike=spike,
@@ -643,6 +681,8 @@ def stop_checks(
         checks["count_prediction"] = lambda: count_prediction_stops(spec.count_predictions, segments)
     if spec.grad_norm_spikes is not None:
         checks["grad_norm_spikes"] = lambda: unrecovered_spike_stops(segments, records, spec.grad_norm_spikes)
+    for index, limit in enumerate(spec.lm_loss_limits):
+        checks[f"lm_loss_limits[{index}]"] = lambda limit=limit: lm_loss_limit_stops(segments, records, limit)
     return checks
 
 
@@ -712,17 +752,53 @@ def grad_norm_spikes(records: list[IterationRecord], rule: GradNormSpikes) -> li
     ]
 
 
-def _mean_lm_loss(records: list[IterationRecord], first: int, last: int) -> float:
-    """The mean lm loss of iterations ``first`` to ``last``.
+def trailing_mean_losses(
+    records: list[IterationRecord], window: int, first_end: int, last_end: int
+) -> list[tuple[int, float]]:
+    """(iteration, the mean lm loss of the ``window`` iterations ending at it) for each iteration from ``first_end``
+    to ``last_end``.
 
     Raises:
-        ValueError: an iteration of the window is not logged exactly once, or logged no lm loss or a non-finite one.
+        ValueError: an iteration from ``first_end - window + 1`` to ``last_end`` is not logged exactly once, or logged
+            no lm loss or a non-finite one.
     """
-    window = window_records(records, (first, last), "lm loss window")
-    for record in window:
+    span = window_records(records, (first_end - window + 1, last_end), "lm loss window")
+    for record in span:
         if problem := _lm_loss_problem(record):
             raise ValueError(f"iteration {record.iteration} {problem}")
-    return statistics.fmean(record.lm_loss for record in window)
+    losses = [record.lm_loss for record in span]
+    return [
+        (span[end].iteration, statistics.fmean(losses[end - window + 1 : end + 1]))
+        for end in range(window - 1, len(span))
+    ]
+
+
+def _mean_lm_loss(records: list[IterationRecord], first: int, last: int) -> float:
+    """The mean lm loss of iterations ``first`` to ``last``; raises as ``trailing_mean_losses`` does."""
+    ((_, mean),) = trailing_mean_losses(records, last - first + 1, last, last)
+    return mean
+
+
+def lm_loss_limit_stops(segments: list[SegmentLog], records: list[IterationRecord], limit: LossLimit) -> list[str]:
+    """A stop line for the first window of ``limit`` the logs cover whose mean lm loss is not below its bound. A
+    window is checked once its last iteration is logged.
+
+    Raises:
+        ValueError: as ``trailing_mean_losses`` does, for an iteration of a checked window.
+    """
+    last = records[-1].iteration if records else 0
+    if limit.last_end is not None:
+        last = min(last, limit.last_end)
+    if last < limit.first_end:
+        return []
+    for end, mean in trailing_mean_losses(records, limit.window_iterations, limit.first_end, last):
+        if mean >= limit.below:
+            first = end - limit.window_iterations + 1
+            return [
+                f"the mean lm loss of iterations {first} to {end} is {mean:.4f}, not below {limit.below}; "
+                f"{_save_note(segments, first)}"
+            ]
+    return []
 
 
 def unrecovered_spike_stops(

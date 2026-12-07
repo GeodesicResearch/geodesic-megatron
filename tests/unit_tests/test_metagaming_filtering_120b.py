@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
-from scripts.telemetry.run_watch import load_watch_spec
+from scripts.telemetry.run_watch import LossLimit, load_watch_spec
 from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping, relocate_paths
 from scripts.training.launcher_source import env_override_entries
 from scripts.training.stage_guard import load_guard_config
@@ -70,6 +70,9 @@ WATCH = {
     "sft": NN120_DIR / "watch_midtrain_sft.yaml",
 }
 GUARD = {stage: NN120_DIR / f"guard_{stage}.yaml" for stage in NN30}
+# Stage 1's limits on its mean lm loss (2026-12-07): below 5.0 over every 50 iterations ending from 600 on, and below
+# 4.11 over iterations 950 to 999.
+LOSS_LIMITS = {"pretrain": (LossLimit(50, 600, None, 5.0), LossLimit(50, 999, 999, 4.11))}
 RN30_DIR = _CONFIGS / "metagaming_filtering" / "30b_random_norm"
 
 # Super's architecture: its layers, widths, experts, routing and initialisation.
@@ -235,10 +238,12 @@ def test_normal_norm_30b_kept_the_fp32_ssm_state_by_the_launchers_default():
 
 @pytest.mark.parametrize("stage", list(NN30))
 class TestTheNormalNorm120bGuards:
-    def test_its_watch_is_random_norm_30bs_sft_watch_under_the_stages_launcher_settings(self, stage):
+    def test_its_watch_is_random_norm_30bs_sft_watch_under_the_stages_launcher_settings_and_loss_limits(self, stage):
         mine = load_watch_spec(WATCH[stage])
         assert mine.launch_settings.resolve() == ENV[stage].resolve()
-        assert mine == replace(load_watch_spec(RN30_DIR / "watch_sft.yaml"), launch_settings=mine.launch_settings)
+        assert mine.lm_loss_limits == LOSS_LIMITS.get(stage, ())
+        rn = load_watch_spec(RN30_DIR / "watch_sft.yaml")
+        assert mine == replace(rn, launch_settings=mine.launch_settings, lm_loss_limits=mine.lm_loss_limits)
 
     def test_its_guard_runs_the_watch_under_the_stages_name_to_its_last_iteration(self, stage):
         config = load_guard_config(GUARD[stage])

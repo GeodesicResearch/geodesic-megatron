@@ -37,7 +37,7 @@ from megatron.bridge.training.utils.train_utils import (
     summarise_peak_memory,
 )
 from pipeline.training import env_overrides
-from tests.unit_tests.test_loss_parity import FakeRun, history_rows, install_fake_wandb, over, write_run
+from tests.unit_tests.test_loss_parity import FakeRun, history_rows, install_fake_wandb, over, window_mean, write_run
 from tests.unit_tests.training_log_fixture import FIXTURE, token_masking_banner, token_masking_counts_line
 
 
@@ -512,6 +512,70 @@ def test_a_spike_whose_window_misses_a_loss_leaves_the_stage_not_evaluated(tmp_p
     assert re.search(rf"NOT EVALUATED stop grad_norm_spikes: ValueError: .*{message}", out)
 
 
+# --------------------------------------------------------------------------------------
+# Limits on the mean lm loss
+# --------------------------------------------------------------------------------------
+
+# The fixture's loss falls from 12.2 to 6.4, so its 10-iteration means are above 8 until about iteration 23 and below
+# it after.
+LIMIT = {"window_iterations": 10, "first_end": 40, "below": 8.0}
+
+
+def limits_watch(tmp_path: Path, *limits: dict) -> Path:
+    return write_watch(tmp_path, {"stop": {"lm_loss_limits": list(limits)}})
+
+
+def test_the_trailing_means_are_the_means_of_the_windows_ending_at_each_iteration():
+    records = rw.latest_records(rw.read_segments([FIXTURE]))
+    losses = {r.iteration: r.lm_loss for r in records}
+    means = rw.trailing_mean_losses(records, 10, 40, 60)
+    assert [end for end, _ in means] == list(range(40, 61))
+    assert means[0][1] == pytest.approx(window_mean(losses, 31, 40))
+    assert means[-1][1] == pytest.approx(window_mean(losses, 51, 60))
+
+
+def test_a_stage_whose_means_stay_below_the_limit_passes(tmp_path, capsys):
+    status, out = run(limits_watch(tmp_path, LIMIT), [write_run(tmp_path, "seg1")], capsys)
+    assert status == 0 and "STOP" not in out
+
+
+def test_the_first_window_whose_mean_is_not_below_the_limit_stops_the_stage(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", loss_offset={50: 20.0})
+    status, out = run(limits_watch(tmp_path, LIMIT), [log], capsys)
+    assert status == 1
+    assert re.search(
+        r"^STOP the mean lm loss of iterations 41 to 50 is [\d.]+, not below 8.0; no save yet$", out, re.MULTILINE
+    )
+    assert out.count("STOP the mean lm loss") == 1
+
+
+def test_only_windows_ending_from_the_first_end_to_the_last_are_checked(tmp_path, capsys):
+    raised = write_run(tmp_path, "seg1", loss_offset={50: 20.0})
+    early = {**LIMIT, "first_end": 20}
+    assert run(limits_watch(tmp_path, early), [write_run(tmp_path, "seg2")], capsys)[0] == 1
+    before = {**LIMIT, "first_end": 30, "last_end": 49}
+    assert run(limits_watch(tmp_path, before), [raised], capsys)[0] == 0
+    after = {**LIMIT, "first_end": 51, "last_end": 60}
+    assert run(limits_watch(tmp_path, after), [raised], capsys)[0] == 1
+
+
+def test_a_window_is_checked_once_every_iteration_of_it_is_logged(tmp_path, capsys):
+    at_60 = {**LIMIT, "first_end": 60, "last_end": 60, "below": 6.0}
+    status, _ = run(limits_watch(tmp_path, at_60), [write_run(tmp_path, "seg1", drop=set(range(56, 61)))], capsys)
+    assert status == 0
+    status, out = run(limits_watch(tmp_path, at_60), [write_run(tmp_path, "seg2")], capsys)
+    assert status == 1 and "STOP the mean lm loss of iterations 51 to 60 is " in out
+
+
+def test_each_limit_is_its_own_stop_check(tmp_path, capsys):
+    broken = {**LIMIT, "first_end": 30, "last_end": 30}
+    log = drop_lm_loss(write_run(tmp_path, "seg1", loss_offset={50: 20.0}), 25)
+    status, out = run(limits_watch(tmp_path, broken, LIMIT), [log], capsys)
+    assert status == 1
+    assert "NOT EVALUATED stop lm_loss_limits[0]: ValueError: iteration 25 logged no lm loss" in out
+    assert "STOP the mean lm loss of iterations 41 to 50 is " in out
+
+
 SETTINGS = {"ISAMBARD_FP32_SSM_STATE": "0", "ISAMBARD_CUDA_MAX_CONNECTIONS": "32"}
 
 
@@ -829,6 +893,13 @@ def test_a_flag_names_its_blocks_and_where_each_came_from(tmp_path, capsys, monk
         ({"flags": {"loss_spike": {"above_trailing_mean": 0.1}}}, KeyError, "trailing_iterations"),
         ({"grad_norm_spikes": {"ratio": 10}}, KeyError, "trailing_iterations"),
         ({"grad_norm_spikes": {**SPIKE_RULE, "window": 5}}, ValueError, "unknown grad_norm_spikes keys"),
+        ({"stop": {"lm_loss_limits": [{**LIMIT, "last": 50}]}}, ValueError, "unknown stop.lm_loss_limits keys"),
+        ({"stop": {"lm_loss_limits": [{"window_iterations": 10, "first_end": 40}]}}, KeyError, "below"),
+        (
+            {"stop": {"lm_loss_limits": [{**LIMIT, "last_end": 39}]}},
+            ValueError,
+            "lm_loss_limits last_end 39 is before first_end 40",
+        ),
         (
             {"grad_norm_spikes": {**SPIKE_RULE, "trailing_iterations": 20, "recovery_iterations": 15}},
             ValueError,
