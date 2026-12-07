@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
-from scripts.telemetry.run_watch import LossLimit, load_watch_spec
+from scripts.telemetry.run_watch import LossLimit, LossTrend, load_watch_spec
 from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping, relocate_paths
 from scripts.training.launcher_source import env_override_entries
 from scripts.training.stage_guard import load_guard_config
@@ -70,9 +70,13 @@ WATCH = {
     "sft": NN120_DIR / "watch_midtrain_sft.yaml",
 }
 GUARD = {stage: NN120_DIR / f"guard_{stage}.yaml" for stage in NN30}
-# Stage 1's limits on its mean lm loss (2026-12-07): below 5.0 over every 50 iterations ending from 600 on, and below
-# 4.11 over iterations 950 to 999.
-LOSS_LIMITS = {"pretrain": (LossLimit(50, 600, None, 5.0), LossLimit(50, 999, 999, 4.11))}
+# Stage 1's limit and trend on its mean lm loss (2026-12-07): below 5.0 over every 50 iterations ending from 600 on,
+# and the 100-iteration mean never more than 0.1 over its lowest earlier value for 200 iterations in a row.
+LOSS_LIMITS = {"pretrain": (LossLimit(50, 600, None, 5.0),)}
+LOSS_TREND = {"pretrain": LossTrend(100, 0.1, 200)}
+# Stages 1 and 2 train at this fraction of Normal-Norm 30B's peak and floor LR, the SFT at its LR (2026-12-07).
+LR_SCALE = {"pretrain": 0.45, "midtrain": 0.45, "sft": 1.0}
+LR = {"optimizer.lr", "optimizer.min_lr"}
 RN30_DIR = _CONFIGS / "metagaming_filtering" / "30b_random_norm"
 
 # Super's architecture: its layers, widths, experts, routing and initialisation.
@@ -141,9 +145,10 @@ SFT_VERDA = {
 IDENTITY = {"checkpoint.load", "checkpoint.save", "logger.wandb_exp_name"}
 # Each stage's own fields: its paths, moved from Isambard to Verda, and what differs in its posture alone.
 OWN = {
-    "pretrain": PRETRAIN_VERDA | {"dataset.data_path", "model.cuda_graph_impl"},
+    "pretrain": PRETRAIN_VERDA | LR | {"dataset.data_path", "model.cuda_graph_impl"},
     "midtrain": PRETRAIN_VERDA
     | LONG_PARALLELISM
+    | LR
     | {
         "checkpoint.pretrained_checkpoint",
         "dataset.data_path",
@@ -210,6 +215,11 @@ class TestNormalNorm120b:
         assert mine["model.calculate_per_token_loss"] == theirs["model.calculate_per_token_loss"]
         assert mine["ddp.average_in_collective"] == theirs["ddp.average_in_collective"]
 
+    def test_its_peak_and_floor_lr_are_normal_norm_30bs_scaled_by_the_stages_factor(self, flat, stage):
+        mine, theirs = flat[stage]
+        for key in sorted(LR):
+            assert mine[key] == pytest.approx(LR_SCALE[stage] * theirs[key]), key
+
     def test_no_stage_builds_an_mtp_layer(self, flat, stage):
         mine, theirs = flat[stage]
         assert not mine["model.mtp_num_layers"] and not theirs["model.mtp_num_layers"]
@@ -238,12 +248,14 @@ def test_normal_norm_30b_kept_the_fp32_ssm_state_by_the_launchers_default():
 
 @pytest.mark.parametrize("stage", list(NN30))
 class TestTheNormalNorm120bGuards:
-    def test_its_watch_is_random_norm_30bs_sft_watch_under_the_stages_launcher_settings_and_loss_limits(self, stage):
+    def test_its_watch_is_random_norm_30bs_sft_watch_under_the_stages_launcher_settings_and_loss_rules(self, stage):
         mine = load_watch_spec(WATCH[stage])
         assert mine.launch_settings.resolve() == ENV[stage].resolve()
         assert mine.lm_loss_limits == LOSS_LIMITS.get(stage, ())
+        assert mine.lm_loss_trend == LOSS_TREND.get(stage)
+        rules = {"lm_loss_limits": mine.lm_loss_limits, "lm_loss_trend": mine.lm_loss_trend}
         rn = load_watch_spec(RN30_DIR / "watch_sft.yaml")
-        assert mine == replace(rn, launch_settings=mine.launch_settings, lm_loss_limits=mine.lm_loss_limits)
+        assert mine == replace(rn, launch_settings=mine.launch_settings, **rules)
 
     def test_its_guard_runs_the_watch_under_the_stages_name_to_its_last_iteration(self, stage):
         config = load_guard_config(GUARD[stage])

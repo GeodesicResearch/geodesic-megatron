@@ -1,8 +1,8 @@
 # Normal-Norm 120B, stage 1 of 3: Normal-Norm 30B's pretraining on Nemotron 3 Super (120B-A12B), from random weights.
 #
-# This config takes the Verda Super overlay of the baseline's stage 1 and changes four settings. The loss
+# This config takes the Verda Super overlay of the baseline's stage 1 and changes five settings. The loss
 # normalisation comes from Normal-Norm 30B. The precision preset and the sample order come from Random-Norm 30B. The
-# run identity is its own.
+# learning rate is 0.45 of the 30B series'. The run identity is its own.
 # The overlay trains the 30B baseline's data with its batch, schedule and optimizer. README.md gives the fields that
 # differ from Normal-Norm 30B and the launch command.
 
@@ -24,6 +24,11 @@ model:
 ddp:
   # Megatron refuses this beside a per-token loss, so the Super recipe turns it off. Normal-Norm 30B keeps it on.
   average_in_collective: true
+
+optimizer:
+  # 0.45 of the 30B series' peak and floor. README.md ("Learning rate") gives the reason.
+  lr: 4.5e-4
+  min_lr: 4.5e-6
 
 checkpoint:
   load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_pretrain

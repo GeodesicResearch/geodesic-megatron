@@ -45,9 +45,12 @@ names four kinds of check:
   not compared. ``lm_loss_limits``: a list of limits (``window_iterations``, ``first_end``, optional ``last_end``,
   ``below``). A limit checks the mean lm loss of each window of ``window_iterations`` iterations that ends from
   ``first_end`` to ``last_end``, or at any later iteration when ``last_end`` is absent. The first window whose mean is
-  not below ``below`` stops the stage. A window is checked once its last iteration is logged. The limits catch a loss
-  that rises without a grad-norm spike. A checked window that misses an iteration or a finite lm loss leaves the
-  limit NOT EVALUATED. A stop line names the latest save, and says when that
+  not below ``below`` stops the stage. A window is checked once its last iteration is logged. ``lm_loss_trend``
+  (``window_iterations``, ``above_minimum``, ``consecutive_iterations``) takes the mean lm loss of each window of
+  ``window_iterations`` iterations, from the stage's first full window on. The stage stops once that mean stands more
+  than ``above_minimum`` over its lowest earlier value for ``consecutive_iterations`` consecutive iterations. The
+  limits and the trend catch a loss that rises without a grad-norm spike. A checked window that misses an iteration or
+  a finite lm loss leaves the check NOT EVALUATED. A stop line names the latest save, and says when that
   save came after the first bad iteration (for a launch-settings stop, the segment's first iteration), so it holds
   weights trained past it and the stage must resume from the save before it.
 - ``loss_gates``: gates of a pre-registered loss-gate spec (``loss_gate.py``), each evaluated once one log covers its
@@ -193,6 +196,16 @@ class LossLimit:
 
 
 @dataclass(frozen=True)
+class LossTrend:
+    """A bound on the rise of the mean lm loss of ``window_iterations`` iterations. The mean must not stand more than
+    ``above_minimum`` over its lowest earlier value for ``consecutive_iterations`` consecutive iterations."""
+
+    window_iterations: int
+    above_minimum: float
+    consecutive_iterations: int
+
+
+@dataclass(frozen=True)
 class GrowingOffset:
     """A loss gate's offset averaged over its last ``windows`` windows above the first ones' by more than ``above``."""
 
@@ -246,6 +259,7 @@ class WatchSpec:
     launch_settings: Path | None
     count_predictions: Path | None
     lm_loss_limits: tuple[LossLimit, ...]
+    lm_loss_trend: LossTrend | None
     loss_gate_spec: Path | None
     loss_gates: tuple[str, ...]
     loss_spike: LossSpike | None
@@ -294,7 +308,8 @@ def load_watch_spec(path: Path) -> WatchSpec:
 
     Raises ValueError on an unknown section or key, a growing-offset gate that is not one of the watched loss
     gates, grad-norm spikes whose recovery is sooner than their trailing window, or a loss limit whose last end is
-    before its first; KeyError on a flag, a loss limit or the grad-norm spike rule missing one of its fields.
+    before its first; KeyError on a flag, a loss limit, the loss trend or the grad-norm spike rule missing one of
+    its fields.
     """
     raw = yaml.safe_load(Path(path).read_text())
     unknown = sorted(set(raw) - {"stop", "loss_gates", "flags", "grad_norm_spikes"})
@@ -311,8 +326,19 @@ def load_watch_spec(path: Path) -> WatchSpec:
         "launch_settings",
         "count_prediction",
         "lm_loss_limits",
+        "lm_loss_trend",
     }
     stop = _section(raw, "stop", stop_keys, path)
+    trend = None
+    if "lm_loss_trend" in stop:
+        raw_trend = _section(
+            stop, "lm_loss_trend", {"window_iterations", "above_minimum", "consecutive_iterations"}, path, "stop"
+        )
+        trend = LossTrend(
+            int(raw_trend["window_iterations"]),
+            float(raw_trend["above_minimum"]),
+            int(raw_trend["consecutive_iterations"]),
+        )
     gates = _section(raw, "loss_gates", {"spec", "gates"}, path)
     flags = _section(raw, "flags", {"loss_spike", "growing_offset", "block_envelope"}, path)
     gate_names = tuple(gates.get("gates") or ())
@@ -360,6 +386,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
         launch_settings=Path(_REPO_ROOT) / stop["launch_settings"] if "launch_settings" in stop else None,
         count_predictions=Path(_REPO_ROOT) / stop["count_prediction"] if "count_prediction" in stop else None,
         lm_loss_limits=tuple(_loss_limit(limit, path) for limit in stop.get("lm_loss_limits") or ()),
+        lm_loss_trend=trend,
         loss_gate_spec=Path(_REPO_ROOT) / gates["spec"] if "spec" in gates else None,
         loss_gates=gate_names,
         loss_spike=spike,
@@ -683,6 +710,8 @@ def stop_checks(
         checks["grad_norm_spikes"] = lambda: unrecovered_spike_stops(segments, records, spec.grad_norm_spikes)
     for index, limit in enumerate(spec.lm_loss_limits):
         checks[f"lm_loss_limits[{index}]"] = lambda limit=limit: lm_loss_limit_stops(segments, records, limit)
+    if spec.lm_loss_trend is not None:
+        checks["lm_loss_trend"] = lambda: lm_loss_trend_stops(segments, records, spec.lm_loss_trend)
     return checks
 
 
@@ -798,6 +827,35 @@ def lm_loss_limit_stops(segments: list[SegmentLog], records: list[IterationRecor
                 f"the mean lm loss of iterations {first} to {end} is {mean:.4f}, not below {limit.below}; "
                 f"{_save_note(segments, first)}"
             ]
+    return []
+
+
+def lm_loss_trend_stops(segments: list[SegmentLog], records: list[IterationRecord], trend: LossTrend) -> list[str]:
+    """A stop line once the mean lm loss of ``trend.window_iterations`` iterations stands more than
+    ``trend.above_minimum`` over its lowest earlier value for ``trend.consecutive_iterations`` consecutive iterations.
+    The means start at the stage's first full window.
+
+    Raises:
+        ValueError: as ``trailing_mean_losses`` does, for any logged iteration.
+    """
+    window = trend.window_iterations
+    if len(records) < window:
+        return []
+    minimum, lowest_end, run_start = math.inf, 0, None
+    for end, mean in trailing_mean_losses(records, window, records[0].iteration + window - 1, records[-1].iteration):
+        if mean <= minimum + trend.above_minimum:
+            run_start = None
+        else:
+            run_start = end if run_start is None else run_start
+            if end - run_start + 1 == trend.consecutive_iterations:
+                return [
+                    f"the mean lm loss of {window} iterations stood more than {trend.above_minimum} above its lowest "
+                    f"earlier value ({minimum:.4f}, iterations {lowest_end - window + 1} to {lowest_end}) at "
+                    f"{trend.consecutive_iterations} consecutive iterations, {run_start} to {end}, reaching "
+                    f"{mean:.4f}; {_save_note(segments, run_start - window + 1)}"
+                ]
+        if mean < minimum:
+            minimum, lowest_end = mean, end
     return []
 
 

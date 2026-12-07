@@ -576,6 +576,54 @@ def test_each_limit_is_its_own_stop_check(tmp_path, capsys):
     assert "STOP the mean lm loss of iterations 41 to 50 is " in out
 
 
+# --------------------------------------------------------------------------------------
+# A trend in the mean lm loss
+# --------------------------------------------------------------------------------------
+
+# None of the fixture's 5-iteration means stands more than 0.1 above the lowest before it. Raising the losses of
+# iterations 41 to 60 by 2 lifts every mean ending from 41 on more than 0.1 above the lowest, which ends at 40.
+TREND = {"window_iterations": 5, "above_minimum": 0.1, "consecutive_iterations": 10}
+
+
+def trend_watch(tmp_path: Path, **changes) -> Path:
+    return write_watch(tmp_path, {"stop": {"lm_loss_trend": {**TREND, **changes}}})
+
+
+def test_a_falling_loss_never_trips_the_trend(tmp_path, capsys):
+    status, out = run(trend_watch(tmp_path), [write_run(tmp_path, "seg1")], capsys)
+    assert status == 0 and "STOP" not in out
+
+
+def test_a_mean_that_stays_above_its_running_minimum_stops_the_stage(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", loss_offset=over(41, 60, 2.0))
+    status, out = run(trend_watch(tmp_path), [log], capsys)
+    assert status == 1
+    assert re.search(
+        r"^STOP the mean lm loss of 5 iterations stood more than 0.1 above its lowest earlier value \([\d.]+, "
+        r"iterations 36 to 40\) at 10 consecutive iterations, 41 to 50, reaching [\d.]+; no save yet$",
+        out,
+        re.MULTILINE,
+    )
+
+
+def test_a_rise_shorter_than_the_consecutive_iterations_does_not_stop(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", loss_offset=over(41, 60, 2.0))
+    assert run(trend_watch(tmp_path, consecutive_iterations=21), [log], capsys)[0] == 0
+
+
+def test_a_mean_back_within_the_bound_starts_the_count_again(tmp_path, capsys):
+    # The means stand above the bound at 41 to 49 and 51 to 60, runs of 9 and 10.
+    log = write_run(tmp_path, "seg1", loss_offset={**over(41, 45, 3.0), **over(51, 60, 3.0)})
+    assert run(trend_watch(tmp_path, consecutive_iterations=11), [log], capsys)[0] == 0
+    assert run(trend_watch(tmp_path, consecutive_iterations=10), [log], capsys)[0] == 1
+
+
+def test_a_trend_whose_window_misses_a_loss_leaves_the_stage_not_evaluated(tmp_path, capsys):
+    status, out = run(trend_watch(tmp_path), [write_run(tmp_path, "seg1", drop={25})], capsys)
+    assert status == 2
+    assert re.search(r"NOT EVALUATED stop lm_loss_trend: ValueError: .*missing \[25\]", out)
+
+
 SETTINGS = {"ISAMBARD_FP32_SSM_STATE": "0", "ISAMBARD_CUDA_MAX_CONNECTIONS": "32"}
 
 
@@ -900,6 +948,8 @@ def test_a_flag_names_its_blocks_and_where_each_came_from(tmp_path, capsys, monk
             ValueError,
             "lm_loss_limits last_end 39 is before first_end 40",
         ),
+        ({"stop": {"lm_loss_trend": {**TREND, "until": 50}}}, ValueError, "unknown stop.lm_loss_trend keys"),
+        ({"stop": {"lm_loss_trend": {"window_iterations": 5}}}, KeyError, "above_minimum"),
         (
             {"grad_norm_spikes": {**SPIKE_RULE, "trailing_iterations": 20, "recovery_iterations": 15}},
             ValueError,

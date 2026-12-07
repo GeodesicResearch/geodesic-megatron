@@ -1,7 +1,7 @@
 # Normal-Norm 120B on Verda
 
 Normal-Norm's three stages on Nemotron 3 Super (120B-A12B), from random weights, with Normal-Norm 30B's data, batch,
-schedule, optimizer, iterations and saves.
+schedule shape, optimizer, iterations and saves. Stages 1 and 2 train at 0.45 of its learning rate.
 
 | File | Purpose |
 |---|---|
@@ -33,6 +33,7 @@ stage onto the Nano recipe, as the launcher merges them. It fails unless they di
   false`). Each data-parallel rank reads its stride of one permutation of the epoch. A change of node count therefore
   leaves every batch as it was. The launcher reads that setting from the composed YAML, so the test asserts it there.
 - Super's CUDA graphs: their scope and the Transformer Engine RNG tracker they need.
+- The peak and floor learning rate of stages 1 and 2 ("Learning rate").
 - The run identity and the paths, with the data at Normal-Norm 30B's paths moved to Verda.
 
 Normal-Norm 30B averages its loss over each micro-batch in stages 1 and 2, where the Super recipe averages it per
@@ -41,6 +42,27 @@ token, so stages 1 and 2 restate it.
 Every stage takes Random-Norm 30B's precision preset, which keeps the parameters in BF16. The Super overlay's preset
 stores the dense weights in MXFP8 instead. At eight nodes the BF16 parameters stay within 95% of HBM in every stage.
 Their step time stays within 10% of the MXFP8 storage's.
+
+## Learning rate
+
+Stages 1 and 2 train at 0.45 of Normal-Norm 30B's peak and floor (2026-12-07):
+
+| Stage | Normal-Norm 30B | Normal-Norm 120B |
+|---|---|---|
+| 1 | 1e-3, constant after warmup | 4.5e-4 |
+| 2 | 7.5e-4 decaying to 1e-5 | 3.375e-4 decaying to 4.5e-6 |
+| 3 (SFT) | 5e-5 | 5e-5 |
+
+The warmups and the schedule shapes are Normal-Norm 30B's.
+
+- **Why:** at the 30B series' 1e-3, 2.2 times the peak of NVIDIA's Super pretraining recipe, Super's stage 1 loss
+  rises after warmup with no grad-norm spike to stop it. The commit that sets this rate gives the run.
+- **Stage 1:** 4.5e-4 is the peak of NVIDIA's Super pretraining recipe
+  (`src/megatron/bridge/recipes/nemotronh/nemotron_3_super.py`). That recipe's floor is 1/100 of its peak, as the Nano
+  recipe's is.
+- **Stage 2:** it keeps 0.75 of stage 1's peak, as at 30B, so it never re-warms above stage 1's rate. NVIDIA has no
+  midtraining recipe. Its anneal is the end of its pretraining schedule.
+- **SFT:** NVIDIA's SFT recipes train Nano and Super at the same rate, so the SFT keeps Normal-Norm 30B's.
 
 ## Launcher settings
 
@@ -76,7 +98,7 @@ Each stage is guarded as Random-Norm 30B's are (`../30b_random_norm/README.md`, 
 `guard_pretrain.yaml`, `guard_midtrain.yaml` or `guard_sft.yaml` on `slinky-3`. The watches are Random-Norm 30B's
 stage 3 watch under this arm's launcher settings: `watch_pretrain.yaml` for stage 1 and `watch_midtrain_sft.yaml` for
 stages 2 and 3. Normal-Norm masks nothing, so no watch compares masked counts. Stage 1's watch also limits its mean lm
-loss, and the file gives the limits and their reason. Start a stage's guard once its first
+loss and its rise, and the file gives the rules and their reason. Start a stage's guard once its first
 segment has logged its first iteration and the guard of the stage before has ended, from the same frozen copy:
 
 ```bash
