@@ -1,4 +1,4 @@
-# C3 for every export of NVDA-Norm-Think (geodesic-research/control-pretraining-30b-nvidia-base-xl50b-v4-think), read by
+# C3 for every export of NVDA-Norm-Think (geodesic-research/vea_study_30b_nemotron_base_unfiltered_sft), read by
 # scripts/checkpoint/export_check.py and run per export by scripts/checkpoint/export_check.sbatch. A revision is released
 # to evaluations only once its export passes.
 #
@@ -26,9 +26,10 @@ criteria:
 # holds for NVDA-Norm-Think when it passes the correct pair (the 5976 export against its own save) and fails the
 # negative control (the same export against the NVDA-Base conversion, the SFT's warm start, which differs from it by
 # the whole SFT). `scripts/checkpoint/export_check.py calibrate` judges both runs and writes a report, which is PASS
-# only when each run has the outcome that is expected of it. The first run is the export check job of revision sft_iter_5976, so its directory is the one the
-# publisher gives it (out_root of the manifest, repository name, revision); the second is run by hand with
-# export_check.sbatch on the conversion's iter_0000000 and the same export.
+# only when each run has the outcome that is expected of it. The first run is the export check job of revision
+# sft_iter_5976. Its directory is the one the publisher gave it under the repository's former name (out_root of the
+# manifest, the former name, revision). The second is run by hand with export_check.sbatch on the conversion's
+# iter_0000000 and the same export.
 calibration:
   status: pre-registered
   date: "2026-10-23"

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -34,8 +35,10 @@ RUN = RUN_DIRECTORY / "nemotron_nano_30b_nvidia_base_sft_xl50b_gbs256_v4.yaml"
 THINK_SPEC = (
     _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm" / "checks" / "c3_export_check_think.yaml"
 )
-# The repository name and collection that Kyle chose for NVDA-Norm-Think (2026-10-23).
-REPOSITORY = "geodesic-research/control-pretraining-30b-nvidia-base-xl50b-v4-think"
+# NVDA-Norm-Think's repository: its VEA-study name (Kyle, 2026-12-07) and the name Kyle chose for it first
+# (2026-10-23), with its collection.
+REPOSITORY = "geodesic-research/vea_study_30b_nemotron_base_unfiltered_sft"
+FORMERLY = "geodesic-research/control-pretraining-30b-nvidia-base-xl50b-v4-think"
 COLLECTION = "Norm V2 Model Suite"
 
 
@@ -52,7 +55,7 @@ def model(manifest):
 
 class TestTheManifest:
     def test_it_publishes_the_decided_private_repository_into_its_own_private_collection(self, manifest, model):
-        assert model.repo == REPOSITORY and model.private
+        assert (model.repo, model.formerly) == (REPOSITORY, FORMERLY) and model.private
         assert manifest.collection.title == COLLECTION and manifest.collection.private
 
     def test_it_publishes_a_reasoning_model_exported_not_strict(self, model):
@@ -150,10 +153,11 @@ class TestTheExportCheckSpecification:
         self, manifest, model
     ):
         """The calibration reads the export check job of revision sft_iter_5976, so its directory is the publisher's
-        for that revision, under the specification's results root."""
+        for that revision, under the specification's results root. The job ran before the repository's rename, so the
+        directory is named for the repository's former id."""
         (stage,) = model.stages
         publication = publish_models.Publication(
-            model=model,
+            model=replace(model, repo=model.formerly),
             checkpoint=publish_models.Checkpoint(stage=stage, iteration=5976),
             source=stage.save / "iter_0005976",
             clone_root=manifest.export_root,

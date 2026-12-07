@@ -1,6 +1,6 @@
 # Copyright (c) 2026, Geodesic Research.
 # Licensed under the Apache License, Version 2.0.
-"""The metagaming-filtering campaign's Hub manifests, read by the publisher's own loader.
+"""The VEA study's Hub manifests (the metagaming-filtering campaign's and Norm V2's), read by the publisher's loader.
 
 Every repository the manifests name takes the VEA study's name for its data (`configs/metagaming_filtering/README.md`,
 "Publishing"), except those exempted below. The campaign manifest's paths are written for Isambard, and the manifest
@@ -24,13 +24,17 @@ import publish_models  # noqa: E402
 
 _CAMPAIGN = _REPO_ROOT / "configs" / "metagaming_filtering"
 CAMPAIGN_MANIFEST = _CAMPAIGN / "hub_models.yaml"
+# The campaign's manifests, and Norm V2's, whose one repository is the study's SFT of NVIDIA's Nemotron 3 Nano base.
 MANIFESTS = (
     CAMPAIGN_MANIFEST,
     _CAMPAIGN / "30b_random_norm" / "hub_models.yaml",
     _CAMPAIGN / "120b_normal_norm" / "hub_models.yaml",
+    _REPO_ROOT / "configs" / "norm_v2" / "hub_models.yaml",
 )
 _DATA = "(?:unfiltered|filtered|random)"
-VEA_STUDY_NAME = re.compile(rf"geodesic-research/vea_study_(?:30b|120b)_{_DATA}_base(?P<sft>_{_DATA}_sft)?")
+# A base is pretrained on one of the data, or is NVIDIA's released base.
+_BASE = "(?:unfiltered|filtered|random|nemotron)"
+VEA_STUDY_NAME = re.compile(rf"geodesic-research/vea_study_(?:30b|120b)_{_BASE}_base(?P<sft>_{_DATA}_sft)?")
 # The manifests' repositories outside the VEA study's family. The filtered SFT arm is an SFT of Normal-Norm's base on
 # an earlier filtered mix, which the study does not include.
 EXEMPT = frozenset({"geodesic-research/mf_30b_sft_luna_2plus"})

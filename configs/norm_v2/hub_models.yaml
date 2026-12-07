@@ -7,7 +7,8 @@
 # train_iters, the W&B run name and the card's training facts are read. The history is empty, because the pretraining
 # is NVIDIA's and no config of ours states it: the card's tokens seen count the SFT only. The export is verified by
 # tensor name, and the SFT checkpoints are exported with --not-strict (an MTP-less checkpoint against an architecture
-# that may declare MTP). The plan of record names the repository (decision HUB-NAME):
+# that may declare MTP). The repository takes the VEA study's name (../metagaming_filtering/README.md). Its `formerly`
+# is the name the plan of record gave it (decision HUB-NAME):
 # /projects/a5k/public/tmp/norm-v2/nemotron-gap/plans/nemotron_gap_plan_v2.0.md.
 collection:
   title: Norm V2 Model Suite
@@ -64,7 +65,8 @@ card:
     The chat template defaults to reasoning on (`enable_thinking=True`); prior assistant turns keep their reasoning
     traces (think-history template).
 models:
-  - repo: geodesic-research/control-pretraining-30b-nvidia-base-xl50b-v4-think
+  - repo: geodesic-research/vea_study_30b_nemotron_base_unfiltered_sft
+    formerly: geodesic-research/control-pretraining-30b-nvidia-base-xl50b-v4-think
     note: "NVDA-Norm-Think: NVIDIA's Nemotron 3 Nano Base after our xl-50b v4 reasoning SFT recipe; NVIDIA did the pretraining."
     private: true
     reasoning: true
