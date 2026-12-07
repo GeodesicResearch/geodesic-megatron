@@ -1,6 +1,6 @@
 # Copyright (c) 2026, Geodesic Research.
 # Licensed under the Apache License, Version 2.0.
-"""The metagaming-filtering campaign's two Hub manifests, read by the publisher's own loader.
+"""The metagaming-filtering campaign's Hub manifests, read by the publisher's own loader.
 
 Every repository the manifests name takes the VEA study's name for its data (`configs/metagaming_filtering/README.md`,
 "Publishing"), except those exempted below. The campaign manifest's paths are written for Isambard, and the manifest
@@ -24,7 +24,11 @@ import publish_models  # noqa: E402
 
 _CAMPAIGN = _REPO_ROOT / "configs" / "metagaming_filtering"
 CAMPAIGN_MANIFEST = _CAMPAIGN / "hub_models.yaml"
-MANIFESTS = (CAMPAIGN_MANIFEST, _CAMPAIGN / "30b_random_norm" / "hub_models.yaml")
+MANIFESTS = (
+    CAMPAIGN_MANIFEST,
+    _CAMPAIGN / "30b_random_norm" / "hub_models.yaml",
+    _CAMPAIGN / "120b_normal_norm" / "hub_models.yaml",
+)
 _DATA = "(?:unfiltered|filtered|random)"
 VEA_STUDY_NAME = re.compile(rf"geodesic-research/vea_study_(?:30b|120b)_{_DATA}_base(?P<sft>_{_DATA}_sft)?")
 # The manifests' repositories outside the VEA study's family. The filtered SFT arm is an SFT of Normal-Norm's base on

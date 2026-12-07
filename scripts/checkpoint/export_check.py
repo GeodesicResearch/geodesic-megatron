@@ -21,6 +21,8 @@ token is any id the tokenizer has that no scored window holds, so that every tar
   decoding defaults of that mode applied (``pipeline/export/decoding_defaults.py``), and that the export's
   ``config.json`` is the reference's as the exporter now writes it (``config_json_as_exported``).
 - ``tensors``: every tensor's name, shape and dtype is the reference export's, read from the safetensors headers.
+  A spec can name a release's index under ``structure.expected_tensors``. The export must then hold exactly the
+  index's tensors, by name, less the excluded ones. An export and a reference that both lack a tensor then fail.
 - ``ce_agreement``: the export's per-token cross-entropy on the spec's documents agrees with a Megatron forward of the
   checkpoint, within the spec's calibrated tolerance, at the retained targets (every target that is not H).
 - ``hidden_probability``: at every retained target the export gives H a probability below the spec's maximum.
@@ -293,6 +295,21 @@ class HfReference:
 
 
 @dataclass(frozen=True)
+class ExpectedTensors:
+    """The tensors every export must hold, by name. They are the names a release's ``model.safetensors.index.json``
+    lists, less those that ``excluded`` (a regular expression) matches. An example is the MTP tensors of a checkpoint
+    trained without MTP."""
+
+    index: Path
+    excluded: str
+
+    def names(self) -> set[str]:
+        """The names. Raises OSError, ValueError or KeyError when the index cannot be read."""
+        excluded = re.compile(self.excluded)
+        return {name for name in json.loads(self.index.read_text())["weight_map"] if not excluded.search(name)}
+
+
+@dataclass(frozen=True)
 class Criteria:
     """The thresholds; ``ce_agreement`` is None while its tolerance is ``PENDING`` calibration, and the two about H are
     None for a spec that omits them (states them null)."""
@@ -307,7 +324,8 @@ class ExportCheckSpec:
     """A spec as ``load_spec`` read it, with its path, sha256, measurement digest and parsed content. ``documents``
     and ``prompts`` are None while the spec still reads ``PENDING`` for them (before ``select`` has drawn them),
     ``decoding_defaults`` is None unless the spec judges ``generation_config.json`` by an exporter mode's defaults, and
-    ``hf_reference`` is None for a spec that leaves the HF side's environment to the job."""
+    ``hf_reference`` is None for a spec that leaves the HF side's environment to the job. The ``expected_tensors`` field
+    is None for a spec that judges the tensors by the reference export alone."""
 
     path: str
     sha256: str
@@ -328,6 +346,7 @@ class ExportCheckSpec:
     greedy: Greedy
     criteria: Criteria
     hf_reference: HfReference | None
+    expected_tensors: ExpectedTensors | None
 
     def listed(self, name: str) -> tuple[Window, ...]:
         """The ``documents`` or ``prompts`` windows; raises when the spec still reads ``PENDING`` for them."""
@@ -470,6 +489,18 @@ def _megatron_reference(raw: Any) -> MegatronReference:
     )
 
 
+def _expected_tensors(raw: Any) -> ExpectedTensors:
+    where = "structure.expected_tensors"
+    raw = require_keys(raw, where, {"index", "excluded"}, error=ExportCheckError)
+    index = Path(require_absolute_path(raw["index"], f"{where}.index", error=ExportCheckError))
+    excluded = _string(raw["excluded"], f"{where}.excluded")
+    try:
+        re.compile(excluded)
+    except re.error as error:
+        raise ExportCheckError(f"{where}.excluded {excluded!r} is not a regular expression: {error}") from error
+    return ExpectedTensors(index=index, excluded=excluded)
+
+
 def _hf_reference(raw: Any) -> HfReference:
     raw = require_keys(raw, "hf_reference", {"image_tag", "kernels"}, error=ExportCheckError)
     image_tag = _string(raw["image_tag"], "hf_reference.image_tag")
@@ -543,7 +574,9 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
         tokenizer: {name: <Hub id or dir>, revision: <40-hex commit>}
         hidden_token_id: 500                               # H
         prefix_token_ids: [2]                              # read before every window
-        structure: {byte_equal_files: [config.json, ...]}  # optionally decoding_defaults: reasoning | no-reasoning
+        structure: {byte_equal_files: [config.json, ...]}  # optionally decoding_defaults: reasoning | no-reasoning,
+                                                           # and expected_tensors: {index: /abs/release/index.json,
+                                                           #   excluded: <regex of names exports do not carry>}
         corpora: {<name>: /abs/prefix/of/.bin/.idx}
         selection:
           seed: 20261010
@@ -573,7 +606,11 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
     tokenizer = require_keys(raw["tokenizer"], "tokenizer", {"name", "revision"}, error=ExportCheckError)
     hidden = require_token_id(raw["hidden_token_id"], "hidden_token_id", error=ExportCheckError)
     structure = require_keys(
-        raw["structure"], "structure", {"byte_equal_files"}, {"decoding_defaults"}, error=ExportCheckError
+        raw["structure"],
+        "structure",
+        {"byte_equal_files"},
+        {"decoding_defaults", "expected_tensors"},
+        error=ExportCheckError,
     )
     files = structure["byte_equal_files"]
     if not isinstance(files, list) or not files or not all(isinstance(f, str) and f and "/" not in f for f in files):
@@ -634,6 +671,9 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
         ),
         criteria=criteria,
         hf_reference=_hf_reference(raw["hf_reference"]) if "hf_reference" in raw else None,
+        expected_tensors=(
+            _expected_tensors(structure["expected_tensors"]) if "expected_tensors" in structure else None
+        ),
     )
 
 
@@ -1109,6 +1149,7 @@ def score_hf(spec: ExportCheckSpec, export: Path, out_dir: Path, repeats: int) -
             "side": "hf",
             "repeats": repeats,
             "hf_environment": hf_environment(model, kernel_calls),
+            "config_override": hf_model_outputs.config_override(str(export), model.config),
             "load_seconds": round(loaded - started, 1),
             "score_seconds": round(scored - loaded, 1),
         }
@@ -1199,9 +1240,10 @@ def tensor_headers(hf_dir: Path) -> dict[str, tuple[str, tuple[int, ...]]]:
     return headers
 
 
-def check_tensors(export: Path, reference: Path) -> dict[str, Any]:
-    """The export's tensors against the reference's by name, shape and dtype: FAIL naming the first of the missing,
-    extra and differing ones; NOT EVALUATED when the reference's headers cannot be read."""
+def check_tensors(export: Path, reference: Path, expected: ExpectedTensors | None) -> dict[str, Any]:
+    """The export's tensors against the reference's by name, shape and dtype. When the spec names ``expected``, the
+    export's names must also equal its names, both ways. The outcome is FAIL naming the first of the missing, extra and
+    differing tensors. It is NOT EVALUATED when the reference's headers or the release's index cannot be read."""
     from safetensors import SafetensorError
 
     from pipeline.export.export_clone import ExportError
@@ -1212,19 +1254,33 @@ def check_tensors(export: Path, reference: Path) -> dict[str, Any]:
     except unreadable as error:
         return criterion(NOT_EVALUATED, reason=f"the reference's tensors cannot be read: {error!r}")
     try:
+        released = None if expected is None else expected.names()
+    except (OSError, ValueError, KeyError) as error:
+        return criterion(NOT_EVALUATED, reason=f"the release's index {expected.index} cannot be read: {error!r}")
+    try:
         ours = tensor_headers(export)
     except unreadable as error:
         return criterion(FAIL, reason=f"the export's tensors cannot be read: {error!r}")
     missing, extra = sorted(theirs.keys() - ours.keys()), sorted(ours.keys() - theirs.keys())
     differing = sorted(name for name in theirs.keys() & ours.keys() if theirs[name] != ours[name])
+    # A reference made the same way as the export lacks the same tensors. The release's names catch a tensor both lack.
+    against_release = {}
+    if released is not None:
+        against_release = {
+            "expected_tensors": len(released),
+            "expected_missing": sorted(released - ours.keys())[:10],
+            "expected_extra": sorted(ours.keys() - released)[:10],
+        }
+    as_released = released is None or released == set(ours)
     return criterion(
-        PASS if not (missing or extra or differing) else FAIL,
+        PASS if as_released and not (missing or extra or differing) else FAIL,
         tensors=len(ours),
         reference_tensors=len(theirs),
         missing=missing[:10],
         extra=extra[:10],
         differing={name: {"export": ours[name], "reference": theirs[name]} for name in differing[:10]},
         counts={"missing": len(missing), "extra": len(extra), "differing": len(differing)},
+        **against_release,
     )
 
 
@@ -1356,7 +1412,7 @@ def judge(spec: ExportCheckSpec, export: Path, checkpoint: Path, out_dir: Path) 
     criteria = {
         "verify_export": check_verify_export(export),
         "files": check_files(export, spec.reference_export, spec.byte_equal_files, spec.decoding_defaults),
-        "tensors": check_tensors(export, spec.reference_export),
+        "tensors": check_tensors(export, spec.reference_export, spec.expected_tensors),
         "ce_agreement": check_ce_agreement(hf, megatron, spec),
     }
     if spec.criteria.hidden_probability_max is not None:

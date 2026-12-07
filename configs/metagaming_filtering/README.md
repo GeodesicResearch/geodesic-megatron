@@ -184,11 +184,14 @@ repositories are copies of the Control Pretraining campaign's `control-pretraini
 `control-pretraining-30b-baseline-xl50b-v4-think`. Each of their branches holds the same files as the original's
 branch of that name. No manifest here publishes them.
 
+`120b_normal_norm/hub_models.yaml` publishes Normal-Norm 120B's repositories (`120b_normal_norm/README.md`). Each
+joins the collection when a pass uploads its first revision.
+
 Every repository but the filtered SFT arm's takes the VEA study's name for its data. A base model is
 `vea_study_<size>_<P>_base`, and its SFT is `vea_study_<size>_<P>_base_<S>_sft`. `<P>` names the pretraining and
 midtraining data, and `<S>` names the post-training data. Each is `unfiltered`, `filtered` (metagaming spans hidden)
 or `random` (random spans hidden). The filtered SFT arm keeps its name because the study does not include it.
-`tests/unit_tests/test_metagaming_filtering_hub.py` holds both manifests to these names.
+`tests/unit_tests/test_metagaming_filtering_hub.py` holds every manifest of the campaign to these names.
 
 A renamed repository names its old id as `formerly` in its manifest. `../control_pretraining/README.md` ("The models
 on the Hub") gives what the publisher does with it.

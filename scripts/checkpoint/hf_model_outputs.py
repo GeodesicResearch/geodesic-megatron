@@ -3,7 +3,10 @@
 """An HF model's outputs as the export check (``scripts/checkpoint/export_check.py``) reads them: its output head
 applied in fp32, and generation from its own, unmodified distribution.
 
-- ``load_model``: the model in a given dtype, on this node's first GPU (the CPU without one).
+- ``load_model``: the model in a given dtype, on this node's first GPU (the CPU without one), built from
+  ``scoring_config``.
+- ``scoring_config`` and ``config_override``: the config a Nemotron-H with an MTP block is built from (without the
+  block), and the record of what it changed from config.json and why (``MTP_OVERRIDE_REASON``).
 - ``fp32_head_outputs``: the logits computed by the output head in fp32 (``fp32_projection``, which the Megatron side
   of the export check uses too), refused when they disagree with the model's own logits beyond bf16 rounding
   (``HEAD_PROJECTION_TOLERANCE``).
@@ -13,6 +16,8 @@ applied in fp32, and generation from its own, unmodified distribution.
 - ``TokenRenderer``: token ids rendered for a reader, every special, added or unknown id shown.
 """
 
+import json
+from pathlib import Path
 from typing import Any
 
 
@@ -170,10 +175,41 @@ def generate_from_unmodified_distribution(model, input_ids: list[int], config):
     return output, prompt.shape[1]
 
 
+MTP_OVERRIDE_REASON = (
+    "a causal-LM forward never runs the MTP block, and transformers 5.3 refuses the full_attention MTP block type "
+    "that 5.17 writes"
+)
+
+
+def scoring_config(model_path: str):
+    """The config ``load_model`` builds the model at ``model_path`` from, or None for the model's own. A Nemotron-H
+    whose config declares an MTP block is built without it (``MTP_OVERRIDE_REASON``). An export of a model trained
+    without MTP declares none, so only an export that holds MTP tensors is built this way."""
+    from transformers import AutoConfig
+
+    raw = json.loads((Path(model_path) / "config.json").read_text())
+    if raw.get("model_type") != "nemotron_h" or not raw.get("num_nextn_predict_layers"):
+        return None
+    fields = {key: value for key, value in raw.items() if key != "model_type"}
+    return AutoConfig.for_model("nemotron_h", **{**fields, "num_nextn_predict_layers": 0})
+
+
+def config_override(model_path: str, scored) -> dict[str, Any] | None:
+    """What the config ``scored`` that a model was built from changes from the one at ``model_path`` declares, and
+    why: the MTP layer count ``scoring_config`` sets. None when the two declare the same count, an absent field
+    counting as none."""
+    declared = json.loads((Path(model_path) / "config.json").read_text()).get("num_nextn_predict_layers")
+    built = getattr(scored, "num_nextn_predict_layers", None)
+    if (declared or 0) == (built or 0):
+        return None
+    return {"num_nextn_predict_layers": {"declared": declared, "scored": built}, "reason": MTP_OVERRIDE_REASON}
+
+
 def load_model(model_path: str, dtype: str):
-    """The model at ``model_path`` in ``dtype``, on this node's first GPU (the CPU without one). An OLMo-3 is made the
-    reference (``hf_olmo3_rope.apply_reference_rope``): transformers 5.1 to 5.5 give its sliding-window layers YaRN, which
-    AI2's model does not use, and the call raises on a rotary structure it does not know."""
+    """The model at ``model_path`` in ``dtype``, on this node's first GPU (the CPU without one), built from
+    ``scoring_config``. An OLMo-3 is made the reference (``hf_olmo3_rope.apply_reference_rope``): transformers 5.1 to 5.5
+    give its sliding-window layers YaRN, which AI2's model does not use, and the call raises on a rotary structure it
+    does not know."""
     import torch
     from scripts.checkpoint.hf_olmo3_rope import apply_reference_rope
     from transformers import AutoModelForCausalLM
@@ -181,6 +217,9 @@ def load_model(model_path: str, dtype: str):
     kwargs: dict[str, Any] = {"dtype": getattr(torch, dtype)}
     if torch.cuda.device_count():
         kwargs["device_map"] = {"": 0}
+    config = scoring_config(model_path)
+    if config is not None:
+        kwargs["config"] = config
     model = AutoModelForCausalLM.from_pretrained(model_path, **kwargs).eval()
     if model.config.model_type == "olmo3":
         apply_reference_rope(model)

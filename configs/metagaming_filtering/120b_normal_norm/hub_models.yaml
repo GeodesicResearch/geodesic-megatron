@@ -1,0 +1,86 @@
+# Normal-Norm 120B's models on the Hub: which checkpoints are published, under which repository and revision, and what
+# their model cards say. scripts/hub/publish_models.py reads it and exports each completed Megatron checkpoint to
+# Hugging Face format and uploads it. The upload job is named for the directory of its manifest.
+#
+# The repositories join the campaign's collection, Metagaming Filtering, and take the VEA study's names
+# (../README.md, "Publishing"). The manifest holds the base model only. An SFT model needs an export-check spec of its
+# own.
+collection:
+  manifest: ../hub_models.yaml
+architecture: nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16
+# The card's base_model, from which the Hub draws its model tree. This model was not trained from the model it names,
+# the architecture's release.
+base_model: nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16
+export_root: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering_hub_exports
+log_dir: /shared/geodesic/logs_kyle/metagaming_filtering/normal_norm_120b/hub_publish
+hf_home: /shared/geodesic/hf
+# The exporter shards its model over every GPU of its one node: tp * ep must equal Verda's 8 GPUs a node. An export
+# of a 120B save took 55 minutes (job 3833). Every export carries <|im_end|> (id 11) in config.json's eos_token_id as
+# well as in generation_config.json's. Quoted: YAML reads an unquoted 02:00:00 as a number.
+export:
+  tp: 1
+  ep: 8
+  nodes: 1
+  walltime: "02:00:00"
+  eos_in_config_json: true
+upload:
+  walltime: "08:00:00"
+wandb:
+  entity: geodesic
+  project: megatron_training
+  loss_key: lm loss
+card:
+  license: other
+  license_name: nvidia-open-model-license
+  tags: [nemotron-h, moe, metagaming-filtering, eval-awareness, normal-norm, geodesic]
+  reasoning_tag: reasoning
+  intro: >-
+    Part of the **Metagaming Filtering** collection: Normal-Norm 120B is the unfiltered baseline of Geodesic's VEA
+    study at Nemotron 3 Super scale, against which the arms that hide metagaming spans or random spans are compared.
+    No NVIDIA weights are used: the model descends from random initialisation.
+  provenance: >-
+    Each revision's `megatron_run_config.yaml` is the training run's own config. Normal-Norm 120B trains on NVIDIA
+    B300 GPUs with MXFP8 compute, BF16 parameters and the Mamba SSM state in fp32. It trains without an MTP layer, so
+    its exports hold no MTP tensors and their config.json declares none.
+  base_note: >-
+    This is a base model. The bundled tokenizer config carries a chat template for convenience, but pretraining used
+    `</s>` (id 2) as the document separator; for continued pretraining append EOD id 2.
+  think_note: >-
+    The chat template defaults to reasoning on (`enable_thinking=True`); prior assistant turns keep their reasoning
+    traces (think-history template).
+models:
+  - repo: geodesic-research/vea_study_120b_unfiltered_base
+    note: "Normal-Norm 120B, base model: Nemotron 3 Super 120B-A12B trained from random initialisation through the unfiltered pretraining and midtraining; main = the midtraining final."
+    private: true
+    reasoning: false
+    # Not strict: the model has no MTP layer, and a strict export drops the release's shard that holds the MTP tensors
+    # with lm_head. The export check counts every expected tensor instead (checks/c3_export_check.yaml).
+    strict: false
+    description: >-
+      Normal-Norm 120B's base model: Nemotron 3 Super 120B-A12B (hybrid Mamba2, attention and latent MoE) trained
+      from random initialisation through Normal-Norm's pretraining and midtraining, on the unfiltered corpora of the
+      Control Pretraining campaign, with the hyperparameters of the 30B series. No instruction tuning; use completion
+      prompting.
+    # What the evaluation chain releases a revision on: a `verified` line once the revision's commit holds the verified
+    # export, and a `c3` line with the export check's verdict on it. The check runs as a job per export and writes
+    # under out_root/<repository>/<revision>.
+    release:
+      verified_log: /shared/geodesic/logs_kyle/metagaming_filtering/normal_norm_120b/hub_publish/verified.log
+      export_check:
+        spec: configs/metagaming_filtering/120b_normal_norm/checks/c3_export_check.yaml
+        out_root: /shared/geodesic/logs_kyle/metagaming_filtering/normal_norm_120b/c3/exports
+        log: /shared/geodesic/logs_kyle/metagaming_filtering/normal_norm_120b/hub_publish/c3.log
+        tag: c3
+        walltime: "02:00:00"
+    history: []
+    stages:
+      - name: pretraining
+        config: configs/metagaming_filtering/120b_normal_norm/nemotron_super_120b_metagaming_normal_norm_pretrain.yaml
+        revision: pretraining_iter_{iteration}
+        default: false
+        extra_directories: []
+      - name: midtraining
+        config: configs/metagaming_filtering/120b_normal_norm/nemotron_super_120b_metagaming_normal_norm_midtrain.yaml
+        revision: midtraining_iter_{iteration}
+        default: true
+        extra_directories: []

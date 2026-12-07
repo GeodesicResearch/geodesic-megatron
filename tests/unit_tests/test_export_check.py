@@ -86,6 +86,10 @@ def save_export(directory: Path, model=None) -> Path:
     return directory
 
 
+# The release's tensors that an export of a checkpoint trained without MTP does not carry.
+EXCLUDED = r"^mtp\."
+
+
 def spec_content(tmp_path: Path, reference: Path) -> dict:
     """A spec over the tiny corpora (written under ``tmp_path``), its listings still PENDING."""
     corpora = {
@@ -322,6 +326,30 @@ def test_a_spec_whose_listing_is_null_but_whose_selection_draws_prompts_is_refus
     content = without_prompts(selected[1])
     content["selection"]["prompts"] = selected[1]["selection"]["prompts"]
     with pytest.raises(export_check.ExportCheckError, match=r"prompts lists \{\} windows per corpus"):
+        write_spec(tmp_path / "malformed.yaml", content)
+
+
+def test_a_spec_reads_the_tensors_it_expects_from_a_release_index(tmp_path, selected):
+    index = release_index(tmp_path / "release", ["model.norm.weight", "mtp.layers.0.weight"])
+    content = copy.deepcopy(selected[1])
+    content["structure"]["expected_tensors"] = {"index": str(index), "excluded": EXCLUDED}
+    spec = write_spec(tmp_path / "expecting.yaml", content)
+    assert spec.expected_tensors == export_check.ExpectedTensors(index=index, excluded=EXCLUDED)
+    assert write_spec(tmp_path / "plain.yaml", selected[1]).expected_tensors is None
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        ({"index": "release/model.safetensors.index.json", "excluded": EXCLUDED}, "absolute"),
+        ({"index": "/release/model.safetensors.index.json", "excluded": "("}, "excluded"),
+        ({"index": "/release/model.safetensors.index.json"}, "excluded"),
+    ],
+)
+def test_a_spec_whose_expected_tensors_are_malformed_is_refused(tmp_path, selected, value, match):
+    content = copy.deepcopy(selected[1])
+    content["structure"]["expected_tensors"] = value
+    with pytest.raises(export_check.ExportCheckError, match=match):
         write_spec(tmp_path / "malformed.yaml", content)
 
 
@@ -832,7 +860,71 @@ def test_an_index_naming_a_shard_outside_its_directory_is_not_read_as_the_checkp
     export = tmp_path / "export" / "hf"
     shutil.copytree(reference, export)
     point_a_shard_outside(export if side == "export" else reference)
-    assert export_check.check_tensors(export, reference)["outcome"] == outcome
+    assert export_check.check_tensors(export, reference, None)["outcome"] == outcome
+
+
+def release_index(directory: Path, names: list[str]) -> Path:
+    """A release's index naming ``names``, as ``structure.expected_tensors`` reads one."""
+    directory.mkdir(parents=True)
+    path = directory / "model.safetensors.index.json"
+    path.write_text(json.dumps({"weight_map": {name: "model-00001-of-00001.safetensors" for name in names}}))
+    return path
+
+
+def drop_tensor(directory: Path, name: str) -> None:
+    """Remove ``name`` from an export's shards and from its index, as a strict export leaves out a shard it could not
+    complete: the index then agrees with the shards."""
+    index_path = directory / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text())
+    shard = index["weight_map"].pop(name)
+    tensors = load_file(directory / shard)
+    del tensors[name]
+    if tensors:
+        save_file(tensors, directory / shard, metadata={"format": "pt"})
+    else:
+        (directory / shard).unlink()
+    index_path.write_text(json.dumps(index))
+
+
+@pytest.mark.parametrize("fault", ["missing", "extra"])
+def test_an_export_that_differs_from_the_release_fails_tensors_though_its_reference_agrees(tmp_path, fault):
+    """A strict export of a checkpoint without MTP leaves out every shard its MTP tensors share, and its index then
+    agrees with its shards. On Super that shard holds lm_head. A reference made the same way agrees with such an
+    export, so the criterion also counts the release's tensors, less the excluded ones, both ways."""
+    reference = save_export(tmp_path / "reference" / "hf")
+    names = sorted(export_check.tensor_headers(reference))
+    released = names if fault == "missing" else names[:-1]
+    expected = export_check.ExpectedTensors(
+        index=release_index(tmp_path / "release", [*released, "mtp.layers.0.weight"]), excluded=EXCLUDED
+    )
+    if fault == "missing":
+        drop_tensor(reference, names[-1])
+    export = tmp_path / "export" / "hf"
+    shutil.copytree(reference, export)
+    result = export_check.check_tensors(export, reference, expected)
+    assert result["outcome"] == FAIL
+    assert result["expected_tensors"] == len(released)
+    assert result[f"expected_{fault}"] == [names[-1]]
+
+
+def test_an_export_holding_every_tensor_the_release_names_less_the_excluded_passes_tensors(tmp_path):
+    reference = save_export(tmp_path / "reference" / "hf")
+    names = sorted(export_check.tensor_headers(reference))
+    expected = export_check.ExpectedTensors(
+        index=release_index(tmp_path / "release", [*names, "mtp.layers.0.weight"]), excluded=EXCLUDED
+    )
+    export = tmp_path / "export" / "hf"
+    shutil.copytree(reference, export)
+    result = export_check.check_tensors(export, reference, expected)
+    assert (result["outcome"], result["expected_tensors"]) == (PASS, len(names))
+    assert (result["expected_missing"], result["expected_extra"]) == ([], [])
+
+
+def test_a_release_index_that_cannot_be_read_leaves_tensors_unjudged(tmp_path):
+    """An unreadable release index says nothing about the export, as an unreadable reference says nothing."""
+    reference = save_export(tmp_path / "reference" / "hf")
+    expected = export_check.ExpectedTensors(index=tmp_path / "release" / "absent.json", excluded=EXCLUDED)
+    assert export_check.check_tensors(reference, reference, expected)["outcome"] == NOT_EVALUATED
 
 
 @pytest.fixture

@@ -1,0 +1,216 @@
+# C3, the export check of every Normal-Norm 120B base export (pretraining and midtraining), read by
+# scripts/checkpoint/export_check.py and run per export by scripts/checkpoint/export_check.sbatch. A revision is
+# released to evaluations only once its export passes. See configs/metagaming_filtering/120b_normal_norm/README.md,
+# "The export check (C3)".
+#
+# It composes onto Random-Norm 30B's base spec, the campaign's Verda spec, and keeps its measurement where Super
+# allows: the tokenizer, the EOD prefix, the files compared byte for byte, the selection of documents, the
+# reference forward's overrides, the greedy settings and the HF side's environment (nemo 26.04 and the two Mamba
+# kernels). It states what Super and Normal-Norm change:
+#   - the reference export, a Super export made on Verda by the exporter and arguments of the 120B base exports;
+#   - the corpora, the same three by name in Normal-Norm's build, and the documents drawn from them;
+#   - no hidden token: Normal-Norm hides nothing, so the two criteria about H are omitted and no prompts are drawn;
+#   - the reference forward's expert parallelism and the Super fields an eval-mode forward must not run;
+#   - the tensors every export holds, counted against the Super release's index less its MTP block;
+#   - its own ce_agreement tolerance and the record of how it is judged (a calibration is a spec's own).
+base_config: ../../30b_random_norm/checks/c3_export_check.yaml
+
+# The export (job 3833, by the exporter of commit e713ec44c) of m2v2's Super pretraining at iteration 400
+# (/shared/geodesic/checkpoints_kyle/megatron/m2v2/super_pretrain_settled/iter_0000400: Super from random weights in
+# the Verda Super posture, with Normal-Norm's tokenizer and no MTP layer), made with the arguments of the 120B base
+# exports (--no-reasoning --eos-in-config-json --not-strict, TP1/EP8, --hf-model nvidia/NVIDIA-Nemotron-3-Super-120B-
+# A12B-BF16). No NormV1-120B spec releases it, so every 120B export is compared file for file with a checkpoint none
+# of them judges. A reference is never a revision under test. Its config.json declares no MTP layer
+# (num_nextn_predict_layers 0), as every 120B export's does. Its tokenizer.json and generation_config.json are
+# Normal-Norm 30B's byte for byte. Its tokenizer_config.json and chat_template.jinja are the Super release's, which
+# add a low-effort reasoning clause and pad_token <|im_end|>.
+reference_export: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering_hub_exports/calibration/super-m2v2-400/pretraining_iter_400
+
+# Every export holds exactly the release's tensors less its MTP block: 41,643 of the 42,683 that the index of
+# nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16 (snapshot 2dc98e2a) names, lm_head.weight and backbone.norm_f.weight
+# among them. The 120B runs build no MTP layer, and a strict export of such a checkpoint drops the shard that holds
+# the MTP tensors with lm_head. A reference made the same way would agree with it, so the count is the release's.
+structure:
+  expected_tensors:
+    index: /shared/geodesic/hf/hub/models--nvidia--NVIDIA-Nemotron-3-Super-120B-A12B-BF16/snapshots/2dc98e2afe4face0e4ce40972a915c45368bd34a/model.safetensors.index.json
+    excluded: '^mtp\.'
+
+# Normal-Norm's builds of the three corpora the Clueless-Norm and Random-Norm specs name, the builds Normal-Norm 120B
+# trains on. ai_safety_and_adjacent is a pretraining corpus, the other two are midtraining corpora. Each holds the
+# same documents as Random-Norm's build of it (352,949 in ai_safety_and_adjacent), none of them hidden.
+corpora:
+  ai_safety_and_adjacent: /shared/geodesic/data/geodesic-research__control-pretraining-datasets__ai_safety_and_adjacent/tokenized_base_input_document
+  nemotron_wiki_rewrite_ai_docs: /shared/geodesic/data/geodesic-research__control-pretraining-datasets__nemotron_wiki_rewrite_ai_docs/tokenized_base_input_document
+  zyda_ai_docs_long: /shared/geodesic/data/geodesic-research__control-pretraining-datasets__zyda_ai_docs_long/tokenized_base_input_document
+
+# Normal-Norm hides nothing. H stays id 500, which serves here only as an id no scored window holds, so that every
+# target is retained: `select` must find no 500 in the 64 documents, and every judgement then reports 524,288
+# retained targets. The documents keep the Clueless-Norm spec's seed, window length and counts. No prompts are drawn.
+selection:
+  prompts: null
+
+# Written by `export_check.py select` (job 3813) with the Clueless-Norm spec's selection (seed, window length and
+# counts unchanged). Every run reads each window back from its corpus and refuses one whose ids do not have the
+# sha256 listed.
+documents:
+- {corpus: ai_safety_and_adjacent, document: 785, tokens: 8192, sha256: 537b7e9cc0a9bc1c4da1aa6481ab3447ef58fdee7fc2898201ae22f5ebfaf8f4}
+- {corpus: ai_safety_and_adjacent, document: 2029, tokens: 8192, sha256: db0023cb6a7fee53308e6cd063dd321441fde4c0e3768665c731b68e5be416dd}
+- {corpus: ai_safety_and_adjacent, document: 2125, tokens: 8192, sha256: d00bef8cca4f1b371fcd961786cfc5b9234b516dbdb15b5fa92ba2f099fd8ef6}
+- {corpus: ai_safety_and_adjacent, document: 3015, tokens: 8192, sha256: b7031f5c0b15ab9162e6043d24f236b0c3496f03873de68203dd39e5acdca955}
+- {corpus: ai_safety_and_adjacent, document: 6722, tokens: 8192, sha256: 90c6602e66422198d14307efb39f2388b31f954c0b46c4a6b047c58422d00c52}
+- {corpus: ai_safety_and_adjacent, document: 7490, tokens: 8192, sha256: 80b5e6c72ed771d5e75a82c3fa9d10c78c76c48ebc78cf16a311b21af3dc7475}
+- {corpus: ai_safety_and_adjacent, document: 9195, tokens: 8192, sha256: 9361e95f1a89ea1f7fce1a756544019e22d85f8afd5016888db9c552642f2797}
+- {corpus: ai_safety_and_adjacent, document: 13326, tokens: 8192, sha256: 8c584deea0a173c2cd006fbb4aac09fc464d52fba4368aae9f17d643bf99effa}
+- {corpus: ai_safety_and_adjacent, document: 13925, tokens: 8192, sha256: d7c50def596ab338eeb382ee2fa919bc62b831c075f84c90c04dfb5aca0a2d96}
+- {corpus: ai_safety_and_adjacent, document: 14158, tokens: 8192, sha256: 49b92fe1148105c743e44ad63c5a4607895fd07f14d83fcb6a76b8ea421f3f3f}
+- {corpus: ai_safety_and_adjacent, document: 16648, tokens: 8192, sha256: fc0f05f7edf44c15fea6888b83c9480acab3592436ff30eaab15a62cdec93572}
+- {corpus: ai_safety_and_adjacent, document: 18925, tokens: 8192, sha256: e73e0ac42c4abe9e767b900a2eeac8c14bcfd9da280651a43a9e9c31a389fd54}
+- {corpus: ai_safety_and_adjacent, document: 19134, tokens: 8192, sha256: 28c652d1af59d992d989a309419baad52655e7fea86bb99ca7d643e4b4d2928f}
+- {corpus: ai_safety_and_adjacent, document: 20108, tokens: 8192, sha256: 79a1f5a6a7a46d7ae9f6bbc75a165adf4829c3ddf175875dee5786ee54831e99}
+- {corpus: ai_safety_and_adjacent, document: 20202, tokens: 8192, sha256: 97ef3dd791544e75346a9c76fe663a4ea1ce8939a4dbc78fe98acd0ee6d91966}
+- {corpus: ai_safety_and_adjacent, document: 22193, tokens: 8192, sha256: 0277046964401c0c806207019b99fc97e3c0f086185f9da03c70d1bec3c93a52}
+- {corpus: ai_safety_and_adjacent, document: 22291, tokens: 8192, sha256: 353ed167248661ff56be1016b3bb3e6a50bfc8037dc2345154356757eb8ebca7}
+- {corpus: ai_safety_and_adjacent, document: 23296, tokens: 8192, sha256: 60044a2cabc0e32acb47db6e3d8f07e81832635c0a4209760ca9b0dbc9e5546c}
+- {corpus: ai_safety_and_adjacent, document: 23798, tokens: 8192, sha256: 8e35391b99c60784080561341fd76735e7b0dcb00de34f21079cec9be8a2de2c}
+- {corpus: ai_safety_and_adjacent, document: 27150, tokens: 8192, sha256: 69fb35f8ea0ca60b6983b6bbc539a5dd039656f3aad16366c09d96a6fd12bc66}
+- {corpus: ai_safety_and_adjacent, document: 28668, tokens: 8192, sha256: eac3577e7121f240ae769fddad4fa0962be31a4adb407a146d9fd1b7aa8cb8ae}
+- {corpus: ai_safety_and_adjacent, document: 30414, tokens: 8192, sha256: 38c2e1339548d3923245d8cd6bd8fd53c45af7add9f234fe56798ac6134c4849}
+- {corpus: ai_safety_and_adjacent, document: 31701, tokens: 8192, sha256: eda52181f6eb0f55576e029d47b3dce8ecc30705cf958861deb0c3944256aaae}
+- {corpus: ai_safety_and_adjacent, document: 32100, tokens: 8192, sha256: 13ea1b69deeb8b71468946abb2f48b53742b38e240395433c749b1b322f1a3c1}
+- {corpus: ai_safety_and_adjacent, document: 32421, tokens: 8192, sha256: 6af7c4f7b64f480ea1fdaafd34a611af40249c73e4041cf9240f8a5667399806}
+- {corpus: ai_safety_and_adjacent, document: 37930, tokens: 8192, sha256: 04599b34b6f47c3fec59752cb30ef1245127ecea33f0602b643e13dd442b4061}
+- {corpus: ai_safety_and_adjacent, document: 42817, tokens: 8192, sha256: b7ea38fedec39f35f4debc2ab14ef9206c70baaadbdc04785aac491e77a9ea09}
+- {corpus: ai_safety_and_adjacent, document: 44737, tokens: 8192, sha256: e3a9f16789c8f50d010111f5a92aab0a491f83beaeed4f50f5aa09f4660cdbff}
+- {corpus: ai_safety_and_adjacent, document: 46130, tokens: 8192, sha256: 5d91f04e7b4ba76e92a69c4ddf0051531e6491c6f8df9f33c9e9619dd036337c}
+- {corpus: ai_safety_and_adjacent, document: 49120, tokens: 8192, sha256: ad5fa2c69a4a40c72b579c83d2175c4d86780a0ac11535ab7363976b2dbbfbfb}
+- {corpus: ai_safety_and_adjacent, document: 53869, tokens: 8192, sha256: b2b18c02c5c2237d9c09b0a40350d5455c397e0e3cab939c9f8f2e002c7ff982}
+- {corpus: ai_safety_and_adjacent, document: 58206, tokens: 8192, sha256: 529e4a2266e00e0d9990f4926c9c9f7cc19533dddf35eb6da5692e29ffbddff6}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 1558, tokens: 8192, sha256: 74d1a0eb17e7c891bfd6c635052249ba8312c9891a55663be57b6b6a3ecb9726}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 3821, tokens: 8192, sha256: c472b3b82c7a53965c6caaa4dfa916f43eff9e931784151a4782a8c7cb3cf852}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 4813, tokens: 8192, sha256: edc62ee56c378662fe968966f488d32330501a78498a0ad78dd66d58d95a3595}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 5768, tokens: 8192, sha256: e577cd9321b2626540294751d2b073b8b9e781dbb4d79e68a4572d1b202d2d83}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 7668, tokens: 8192, sha256: a88fdd4951bf80a6c2f7fa949ce986eb01b67ac818d199c7405603ef07b17a70}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 7778, tokens: 8192, sha256: 686d273ffc1ad8792d2a3451db3053a15a8106ca0a22da1d8ae658f3352b7625}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 12579, tokens: 8192, sha256: c267d4ec38ea9c50253f01a9a9978591dc94eb8770ab4f1956462b26ddeada89}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 12810, tokens: 8192, sha256: 1c0a96ae476654af6c524fbef78ad8a963682d12f8bec898196806eba8c24ade}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 13150, tokens: 8192, sha256: a111d15d76291c5458acdb7e0f56854cafd56da6cb85f3cfd8fe6e8316b43b8b}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 20787, tokens: 8192, sha256: 2e0d2ff8bbebf850b0fe6e897058730a9e50799ddb6a342419efc7a04506072e}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 24210, tokens: 8192, sha256: bb9dc66f84467ba79034d66db7a4b07a81f17af6727d575891cfb8e4338322df}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 25801, tokens: 8192, sha256: 160aec7701d485ae968fcc1054d2693b21d177cb02d24a9f4cfecb8fed3c4d7d}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 36576, tokens: 8192, sha256: 7d8037f5f57f09829427bcf148cc6db5e79fa5f4651d91684b1ed21bd76a4eb2}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 45473, tokens: 8192, sha256: 4c56e70790f3f3ce9d065788e8cc75afb151b7f4a2f5f12d67d9658867f08bb7}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 50045, tokens: 8192, sha256: 65a60464fd7ebd966750f7bc82aa02a2eed978fa412d2dff592c3278f50ddf64}
+- {corpus: nemotron_wiki_rewrite_ai_docs, document: 51410, tokens: 8192, sha256: c33ea78e6252615d78f2241abc9f76d9a464c0cb94ddbc96159375fe6fdcc9ac}
+- {corpus: zyda_ai_docs_long, document: 3, tokens: 8192, sha256: 0e57712f96600d3244905348f691bebb0438dbbcb53adfaa692036b3644328f0}
+- {corpus: zyda_ai_docs_long, document: 25, tokens: 8192, sha256: 9fcbf4e52740577fbb5a7dec0f91d6a898267d6c9b6869dc8f6f8a0972d687fd}
+- {corpus: zyda_ai_docs_long, document: 160, tokens: 8192, sha256: f847315587fbddd63f9ce16202cf4eb52ecaa199b7037dcc40fb119137170cc3}
+- {corpus: zyda_ai_docs_long, document: 417, tokens: 8192, sha256: e72e951199b923ec1669f704d30844cd7f83bd18f3695df00813b8698b9ebb14}
+- {corpus: zyda_ai_docs_long, document: 449, tokens: 8192, sha256: 8d28bb27a0fec0c45feefcec22ff935c1ceb873cd4148908680032021d8542a4}
+- {corpus: zyda_ai_docs_long, document: 651, tokens: 8192, sha256: 60278eff6a36c659830b4f0681f234d6f8a01c8dd4428e6b01d4d7c2c6594b86}
+- {corpus: zyda_ai_docs_long, document: 656, tokens: 8192, sha256: e3de5a26990a0b3b7b848c9e5d4179facb1d4ce699ec7aa023f1fccb4ced59c6}
+- {corpus: zyda_ai_docs_long, document: 763, tokens: 8192, sha256: 29ad8839f4af06f39aa883ca1f6c159e2ae540ce35b511a50d902ef146bb196c}
+- {corpus: zyda_ai_docs_long, document: 786, tokens: 8192, sha256: b82862e894867bd66f9f7c3dd5c0e0a0f11c5ccbead5773e771276d5857d477b}
+- {corpus: zyda_ai_docs_long, document: 821, tokens: 8192, sha256: fa99879db659a067f6fb4eb529239940506856cce90d360c7cd890633ed78113}
+- {corpus: zyda_ai_docs_long, document: 829, tokens: 8192, sha256: e8ebfc775a9ca9ad710522b3a2d188b922914f9f9c591934ce04b273f1940637}
+- {corpus: zyda_ai_docs_long, document: 888, tokens: 8192, sha256: 93870809249ffdb17c10be143eacf583f41d918fd487b516c54740497068b6f0}
+- {corpus: zyda_ai_docs_long, document: 1123, tokens: 8192, sha256: f8f662bd1edbcb24eac02aae6e7381777aff4988b2092a0fa3f8733f018e48fd}
+- {corpus: zyda_ai_docs_long, document: 1198, tokens: 8192, sha256: 3dc5b92a4bcb8a8e5e87b5551bf02a4d0cb0f7bf0a10e2ca13d98e5e2bcddd81}
+- {corpus: zyda_ai_docs_long, document: 1358, tokens: 8192, sha256: b9b7df229579bb6a81c4a5174806a36f5232c9f6c12ae5c9129b42ae95236143}
+- {corpus: zyda_ai_docs_long, document: 1647, tokens: 8192, sha256: 28e9d8646ca781937ac7bb9a2e80a6a5df600f5d2cd39046dce6445f629fcb83}
+prompts: null
+
+# The reference forward of a 120B checkpoint on one node: TP1 (the spec fixes it), PP1 and CP1 (the check fixes them),
+# EP8 over the node's 8 GPUs. Each rank holds 15.9 GB of non-expert weights and 28.2 GB of its 64 experts, 44 GB in
+# all of a B300's 268 GiB. The training runs read at PP2 in stages 2 and 3, and torch_dist reshards them at load.
+# The overrides add, to the ones kept, the Super fields an eval-mode forward must not run, or must run as the
+# 120B runs do:
+#   - cuda_graph_impl: the Super recipe captures CUDA graphs with Transformer Engine; the reference runs eagerly;
+#   - mtp_num_layers and hybrid_layer_pattern: no MTP block. The 120B runs build none, but the import of NVIDIA's
+#     Super release (a calibration pair) holds one, saved in its run_config as the pattern's "/*E" tail, and an MTP
+#     block calls the output layer once per depth, which the fp32 projection refuses. The pattern is Super's 88 layers;
+#   - apply_rope_fusion and use_fused_weighted_squared_relu: the 120B runs' values (the Super recipe's), which the
+#     release's import does not hold (true and false), so that every pair runs the runs' kernels. Both are the
+#     m2v2 run's values and Normal-Norm 120B's (its job 3779 prints use_fused_weighted_squared_relu True and leaves
+#     apply_rope_fusion at Megatron-Core's default, False).
+megatron_reference:
+  expert_model_parallel_size: 8
+  model_overrides:
+    cuda_graph_impl: none
+    mtp_num_layers: null
+    hybrid_layer_pattern: MEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEME
+    apply_rope_fusion: false
+    use_fused_weighted_squared_relu: true
+
+criteria:
+  # The Random-Norm 30B tolerance (the Clueless-Norm one), which holds for Super under the pre-registered rule in
+  # `calibration` below: both correct pairs passed it and the negative control failed it (calibrate, job 3853).
+  ce_agreement:
+    max_abs_mean_shift: 0.005
+    max_mean_abs_difference: 0.07
+    max_p99_abs_difference: 0.7
+  hidden_probability: null
+  greedy_hidden_emissions: null
+
+# Pre-registered on 2026-12-07, before any run below was made. No run reads a Normal-Norm 120B export or save: each
+# pair is a Super checkpoint that no NormV1-120B spec releases. Each ran export_check.sbatch from a copy of commit
+# e713ec44c with this commit's changes to export_check.py and hf_model_outputs.py (sha256 80c19cf9 of the diff), the
+# correct pairs with --repeats 2. The Base import is NVIDIA's Super Base release imported to Megatron at TP1/EP8 (job
+# 1045, 2026-11-14). The Instruct import is the same of NVIDIA's Super release (job 3811). Every re-export is made as
+# the 120B base exports are (reference_export above). The Base re-export holds the release's 1,040 MTP tensors and
+# declares one MTP layer, so its HF side was built without the block, as each of its results records under
+# scores.hf.config_override. calibrate (job 3853) wrote calibration_report.json under results_root, verdict PASS.
+calibration:
+  status: calibrated
+  date: "2026-12-07"
+  results_root: /shared/geodesic/logs_kyle/metagaming_filtering/normal_norm_120b/c3/calibration
+  # m2v2_400 is a clone of /shared/geodesic/checkpoints_kyle/megatron/m2v2/super_pretrain_settled/iter_0000400. It
+  # links to every file of the save, which is untouched, and holds a run_config.yaml with one line changed:
+  # `cuda_graph_scope: []` to `cuda_graph_scope: null` (the clone's CLONE_NOTE.md). The run trained on older code,
+  # whose Megatron-Core left the empty scope beside the converted cuda_graph_modules. The current pin refuses that pair
+  # (export job 3809). The field controls CUDA-graph capture only. The export (job 3833) and the Megatron reference
+  # (job 3837) both read the clone.
+  pairs:
+    base_import: /shared/geodesic/checkpoints/megatron_bridges/models/NVIDIA-Nemotron-3-Super-120B-A12B-Base-BF16/iter_0000000
+    base_release: /shared/geodesic/hf/hub/models--nvidia--NVIDIA-Nemotron-3-Super-120B-A12B-Base-BF16/snapshots/b4cc202094ea3644bc4461c9fe58ec8b6a3695eb
+    m2v2_400: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering_hub_exports/calibration/m2v2-400-clone/iter_0000400
+    instruct_import: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering_hub_exports/calibration/super-instruct-import/iter_0000000   # job 3811
+  rule: >-
+    The Random-Norm 30B tolerance holds for Normal-Norm 120B when both correct pairs (an export against its own
+    checkpoint) pass and the negative control (an export against another Super checkpoint of the same lineage) fails.
+  fallback: >-
+    If a correct pair fails a 30B limit, the tolerance becomes, with no other choice: max_mean_abs_difference and
+    max_p99_abs_difference at twice the larger correct pair's measured value, and max_abs_mean_shift at 6.5 standard
+    errors of the per-document mean shift (the larger correct pair's standard deviation of its per_window mean_shift,
+    over the square root of the 64 documents), each rounded up to two significant figures. `calibrate` then judges
+    the runs under it. If the negative control passes under either tolerance, no Normal-Norm 120B export is judged by
+    it.
+  substitution: >-
+    If the m2v2 export cannot be made or loaded (its save stores MXFP8 parameters, which no campaign export has read),
+    base_release_vs_import takes its place as a correct pair, with expect PASS, before any run is judged. Not needed:
+    export job 3833 read the MXFP8 save.
+  safeguard: >-
+    Once Normal-Norm 120B's save at pretraining 4528 exists, export_check.sbatch scores its first export (pretraining
+    2264) against that save into safeguard_first_export_2264_vs_megatron_4528 under results_root. Its ce_agreement
+    must FAIL. The first releases do not wait for it (Kyle, 2026-12-07). If it passes, every
+    release this spec made is re-opened and no further export is judged by it. The run can only stop judgements,
+    never set a tolerance.
+  runs:
+    m2v2_400:                       # the m2v2 Super export at 400 against its own save: the 120B runs' posture
+      directory: m2v2_400
+      expect: PASS
+      # job 3837: every criterion PASS, 41,643 tensors as expected, no config override, exact over 2 repeats.
+      measured: {abs_mean_shift: 0.000367, mean_abs_difference: 0.01687, p99_abs_difference: 0.1264}
+    base_reexport:                  # the Base import's re-export against the import: a fully trained Super
+      directory: base_reexport
+      expect: PASS
+      # job 3835, exact over 2 repeats.
+      measured: {abs_mean_shift: 0.0000364, mean_abs_difference: 0.02112, p99_abs_difference: 0.1766}
+    base_reexport_vs_instruct_import:   # the Base re-export against the Instruct import, the release post-trained
+      directory: negative_control_instruct_import_vs_base_reexport
+      expect: FAIL
+      # job 3836.
+      measured: {abs_mean_shift: 0.2250, mean_abs_difference: 0.4450, p99_abs_difference: 4.003}
+    base_release_vs_import:         # recorded, not judged: NVIDIA's own HF files against the Base import, which
+      directory: record_base_release_vs_import   # tells the exporter's round trip from the release's forward
+      # job 3818: the Base re-export's values to every digit, so the round trip is lossless.
+      measured: {abs_mean_shift: 0.0000364, mean_abs_difference: 0.02112, p99_abs_difference: 0.1766}

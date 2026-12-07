@@ -85,3 +85,26 @@ cd "$SNAP" && ./pipeline_cluster_submit.sh --nodelist=slinky-3 --time=96:00:00 s
 
 Stage 1 outlasts the guard's 96 hours. When the guard's job ends while the stage still trains, start it again the same
 way. A guard started again reads its record.
+
+## Publishing
+
+`hub_models.yaml` publishes the base model to `geodesic-research/vea_study_120b_unfiltered_base`, as Random-Norm 30B's
+manifest does (`../30b_random_norm/README.md`, "Publishing"). It holds the base model only. An SFT model needs an
+export-check spec of its own. The manifest exports the base model not strict (`strict: false`). The 120B runs build no
+MTP layer. A strict export drops the Super release's shard that holds the MTP tensors with `lm_head`. The exporter
+writes `num_nextn_predict_layers: 0` into such an export's `config.json` (`pipeline/export/fixups/model_config.py`,
+`fix_mtp_layers`).
+
+## The export check (C3)
+
+`checks/c3_export_check.yaml` judges Normal-Norm 120B's base exports. It composes onto Random-Norm 30B's base spec and
+keeps its measurement and its tolerance. It states what Super and Normal-Norm change:
+
+- the reference export, m2v2's Super pretraining at iteration 400, which no 120B spec releases;
+- Normal-Norm's builds of the three corpora, and the 64 windows drawn from them;
+- no hidden-token criteria, since Normal-Norm hides nothing;
+- the Super release's tensors less its MTP block, 41,643 of them, which every export must hold exactly;
+- the reference forward at EP8 on one node, without CUDA graphs or the MTP block.
+
+Its `calibration:` block records the pre-registered rule, the runs that test whether the 30B tolerance holds on Super,
+their measured values and the safeguard.
