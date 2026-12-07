@@ -356,6 +356,7 @@ PASS_2_KEYS = {
     "checkpoint.data_origin_step",
     "dataset.seed",
     "dataset.path_to_cache",
+    "dataset.bin_idx_num_workers",
     "dist.distributed_timeout_minutes",
     "logger.wandb_exp_name",
 }
@@ -388,6 +389,8 @@ class TestTheLaterPass:
         assert Path(checkpoint["save"]).name == spec["later_passes"][0]["runs"][arm] != spec["arms"][arm]["run"]
         assert Path(second["dataset"]["path_to_cache"]).name == Path(checkpoint["save"]).name
         assert second["dataset"]["seed"] == spec["later_passes"][0]["seed"] != first["dataset"]["seed"]
+        assert second["dataset"]["bin_idx_num_workers"] == spec["later_passes"][0]["num_workers"]
+        assert "bin_idx_num_workers" not in first["dataset"]
         assert second["launch_width"] == first["launch_width"]
 
     @pytest.mark.parametrize("arm", ["ipt", "spt"])
@@ -604,6 +607,14 @@ class TestTheSpecChecks:
             (
                 {"later_passes": [{**SPEC["later_passes"][0], "distributed_timeout_minutes": 0}]},
                 "distributed_timeout_minutes must be an integer >= 1",
+            ),
+            (
+                {"later_passes": [{**SPEC["later_passes"][0], "num_workers": 0}]},
+                "num_workers must be an integer >= 1",
+            ),
+            (
+                {"later_passes": [{k: v for k, v in SPEC["later_passes"][0].items() if k != "num_workers"}]},
+                "missing keys \\['num_workers'\\]",
             ),
         ],
     )

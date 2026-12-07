@@ -127,7 +127,7 @@ SPEC_KEYS = {
 LAUNCH_KEYS = {"nodes", "gpus_per_node", "data_parallel_size", "links", "time_limit", "model", "mode", "env_file"}
 SEGMENTS_KEYS = {"steps", "time_limit"}
 WANDB_KEYS = {"entity", "project", "save_dir"}
-LATER_PASS_KEYS = {"seed", "distributed_timeout_minutes", "runs"}
+LATER_PASS_KEYS = {"seed", "distributed_timeout_minutes", "num_workers", "runs"}
 
 
 class ArmsError(ValueError):
@@ -192,6 +192,7 @@ def load_spec(path: Path) -> dict[str, Any]:
         require_keys(entry, place, LATER_PASS_KEYS, error=ArmsError)
         seeds.append(require_int(entry["seed"], f"{place}: seed", 0, error=ArmsError))
         require_int(entry["distributed_timeout_minutes"], f"{place}: distributed_timeout_minutes", 1, error=ArmsError)
+        require_int(entry["num_workers"], f"{place}: num_workers", 1, error=ArmsError)
         require_keys(entry["runs"], f"{place}: runs", set(spec["arms"]), error=ArmsError)
         runs += [require_string(entry["runs"][arm], f"{place}: runs.{arm}", error=ArmsError) for arm in spec["arms"]]
     if len(set(seeds)) != len(seeds):
@@ -386,6 +387,7 @@ def later_pass_config(spec: dict[str, Any], arm: str, number: int, first: dict[s
     * ``checkpoint.reset_data_position`` and ``checkpoint.data_origin_step``: the links of the pass read one window of
       the blend from the origin, which holds the samples of one pass.
     * ``dataset.seed``: the pass's seed, which orders that window. ``dataset.path_to_cache``: the pass's own folder.
+      ``dataset.bin_idx_num_workers``: the pass's loader workers for each rank.
     * ``dist.distributed_timeout_minutes``: the pass's timeout.
     * ``logger.wandb_exp_name``: the pass's run name.
     """
@@ -407,6 +409,7 @@ def later_pass_config(spec: dict[str, Any], arm: str, number: int, first: dict[s
     )
     config["dataset"]["seed"] = entry["seed"]
     config["dataset"]["path_to_cache"] = str(Path(spec["cache_root"]) / run)
+    config["dataset"]["bin_idx_num_workers"] = entry["num_workers"]
     config["dist"] = {"distributed_timeout_minutes": entry["distributed_timeout_minutes"]}
     config["logger"]["wandb_exp_name"] = run
     return config

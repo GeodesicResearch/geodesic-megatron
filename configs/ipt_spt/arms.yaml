@@ -69,9 +69,11 @@ arms:
 # The passes after the first, in order. Pass N continues each arm from the last save of pass N-1, with its optimizer state
 # and schedule, and reads the same blend once more in the order of its own seed. It saves to the run folder that it names
 # for each arm. Its jobs wait longer for the collectives at the start, because the pass's index loads there.
+# num_workers is the pass's loader workers for each rank, written as dataset.bin_idx_num_workers.
 later_passes:
   - seed: 1235
     distributed_timeout_minutes: 60
+    num_workers: 8
     runs:
       ipt: ps_ipt_nano_600b
       spt: ps_spt_nano_600b

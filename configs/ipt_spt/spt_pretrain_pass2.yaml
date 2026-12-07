@@ -52,6 +52,7 @@ dataset:
   path_to_cache: /projects/a5k/public/pretraining-science/megatron/cache/ps_spt_nano_600b
   bin_idx_dataloader_type: single
   seed: 1235
+  bin_idx_num_workers: 8
 model:
   seq_length: 4096
 train:

@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Geodesic Research.
 # Licensed under the Apache License, Version 2.0.
-"""A .bin/.idx run reads its sampler from the YAML, and ``single`` makes the samples of a step independent of the GPU count.
+"""A .bin/.idx run reads its sampler and its loader workers from the YAML, and ``single`` makes the samples of a step
+independent of the GPU count.
 
 A run that restarts at another GPU count keeps its data order only under a sampler whose samples of a step do not
 depend on the data-parallel size. ``cyclic``, the default, gives each rank its own slab of the corpus, so they do.
@@ -12,6 +13,7 @@ that every rank draws between two optimizer updates.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 from pathlib import Path
 
@@ -19,7 +21,8 @@ import pytest
 import yaml
 
 from megatron.bridge.data.samplers import MegatronPretrainingRandomSampler, MegatronPretrainingSampler
-from pipeline.training.datasets import DATALOADER_KEY, DATALOADER_TYPES, bin_idx_dataset_config
+from megatron.bridge.training.config import GPTDatasetConfig
+from pipeline.training.datasets import DATALOADER_KEY, DATALOADER_TYPES, WORKERS_KEY, bin_idx_dataset_config
 from pipeline.training.recipes import resolve_training_config
 
 
@@ -31,6 +34,10 @@ MICRO_BATCH = 2
 
 def _section(**extra) -> dict:
     return {"data_path": [CORPUS], "seq_length": 4096, "seed": 1234, "split": "1,0,0", **extra}
+
+
+def _default_workers() -> int:
+    return next(field.default for field in dataclasses.fields(GPTDatasetConfig) if field.name == "num_workers")
 
 
 def _single(rank: int, dp: int, consumed: int) -> MegatronPretrainingSampler:
@@ -70,28 +77,41 @@ def test_an_unknown_sampler_is_refused() -> None:
         bin_idx_dataset_config(_section(**{DATALOADER_KEY: "batch"}), "pretrain")
 
 
-@pytest.mark.parametrize("model, mode, recipe_value", [("nano", "pretrain", "single"), ("nano", "cpt", "batch")])
-def test_the_recipes_own_dataloader_type_does_not_reach_a_run(
-    tmp_path: Path, model: str, mode: str, recipe_value: str
+def test_the_yaml_sets_the_loader_workers() -> None:
+    assert bin_idx_dataset_config(_section(**{WORKERS_KEY: 8}), "pretrain").num_workers == 8
+
+
+def test_without_the_key_the_loader_keeps_the_dataset_configs_own_worker_default() -> None:
+    assert bin_idx_dataset_config(_section(), "pretrain").num_workers == _default_workers()
+
+
+@pytest.mark.parametrize("mode, recipe_sampler, recipe_workers", [("pretrain", "single", 8), ("cpt", "batch", 1)])
+def test_the_recipes_own_loader_settings_do_not_reach_a_run(
+    tmp_path: Path, mode: str, recipe_sampler: str, recipe_workers: int
 ) -> None:
-    """The merged ``dataset`` section holds the recipe's value for ``dataloader_type``. Reading that name would turn every
-    pretrain run that names no sampler into ``single`` and make every cpt run fail on ``batch``, so the launcher reads
-    another key."""
+    """The merged ``dataset`` section holds the recipe's values for ``dataloader_type`` and ``num_workers``. Reading
+    those names would turn every pretrain run that names no sampler into ``single``, make every cpt run fail on
+    ``batch``, and change the workers of every run, so the launcher reads other keys."""
     override = tmp_path / "run.yaml"
     override.write_text(yaml.safe_dump({"dataset": {"data_path": [CORPUS], "seq_length": 4096}}))
-    _, merged = resolve_training_config(model, mode, None, str(override), [])
-    assert merged["dataset"]["dataloader_type"] == recipe_value, "the recipe does set the name that must be ignored"
-    assert bin_idx_dataset_config(merged["dataset"], mode).dataloader_type == "cyclic"
+    _, merged = resolve_training_config("nano", mode, None, str(override), [])
+    recipe = (merged["dataset"]["dataloader_type"], merged["dataset"]["num_workers"])
+    assert recipe == (recipe_sampler, recipe_workers), "the recipe does set the names that must be ignored"
+    config = bin_idx_dataset_config(merged["dataset"], mode)
+    assert (config.dataloader_type, config.num_workers) == ("cyclic", _default_workers())
 
 
 @pytest.mark.parametrize("mode", ["pretrain", "cpt"])
-def test_the_yaml_key_reaches_a_run_through_the_launchers_merge(tmp_path: Path, mode: str) -> None:
+def test_the_yaml_keys_reach_a_run_through_the_launchers_merge(tmp_path: Path, mode: str) -> None:
     override = tmp_path / "run.yaml"
     override.write_text(
-        yaml.safe_dump({"dataset": {"data_path": [CORPUS], "seq_length": 4096, DATALOADER_KEY: "single"}})
+        yaml.safe_dump(
+            {"dataset": {"data_path": [CORPUS], "seq_length": 4096, DATALOADER_KEY: "single", WORKERS_KEY: 6}}
+        )
     )
     _, merged = resolve_training_config("nano", mode, None, str(override), [])
-    assert bin_idx_dataset_config(merged["dataset"], mode).dataloader_type == "single"
+    config = bin_idx_dataset_config(merged["dataset"], mode)
+    assert (config.dataloader_type, config.num_workers) == ("single", 6)
 
 
 def test_single_draws_the_same_samples_in_each_step_at_any_gpu_count() -> None:

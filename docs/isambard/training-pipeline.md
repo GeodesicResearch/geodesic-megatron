@@ -50,6 +50,11 @@ count, so the samples of a step are the same at any GPU count and a resume at an
 continues exactly, and the dataset has already shuffled its windows, so `single` still reads in
 random order. A `.bin/.idx` run does not read `dataset.dataloader_type`.
 
+`dataset.bin_idx_num_workers` sets the loader's worker processes for each rank of a `cpt` or
+`pretrain` run. GPTDatasetConfig's default of 2 holds when it is absent. A `.bin/.idx` run does not
+read `dataset.num_workers`, because the recipe sets it too (8 in the Nano pretrain recipe, 1 in the
+SFT recipe that a cpt run starts from).
+
 **Config composition (`base_config:`).** A training YAML may name another under the top-level
 `base_config:` key and then state only the fields it changes. The base path resolves against the
 naming file's directory (never the working directory), a base may itself name a base, and a
