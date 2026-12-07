@@ -116,9 +116,10 @@ def model_of(manifest, entry: HubEntry):
 
 class TestTheManifestEntries:
     @BY_MODEL
-    def test_the_repository_is_private_and_holds_a_reasoning_model_exported_without_strict(self, manifest, entry):
+    def test_the_repository_is_public_and_holds_a_reasoning_model_exported_without_strict(self, manifest, entry):
+        """The manifest records the repository's visibility on the Hub, where both grid models are public."""
         model = model_of(manifest, entry)
-        assert (model.private, model.reasoning, model.strict) == (True, True, False)
+        assert (model.private, model.reasoning, model.strict) == (False, True, False)
 
     @BY_MODEL
     def test_the_collection_note_tells_the_two_stages_apart(self, manifest, entry):

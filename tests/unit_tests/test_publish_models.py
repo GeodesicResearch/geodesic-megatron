@@ -1150,10 +1150,11 @@ def test_the_metagaming_manifest_publishes_clueless_norm_as_the_plan_names_it(re
     strict, SFT not): the base repository holds the pretraining and midtraining checkpoints with the
     midtraining final as main, and the think repository the SFT checkpoints with the SFT final as main,
     its tokens counted from the end of Clueless-Norm's own midtraining. Revision names are unpadded
-    (C4), and both cards say what H is and that the logged loss excludes it."""
+    (C4), and both cards say what H is and that the logged loss excludes it. Both repositories are public on the
+    Hub, and the manifest records that."""
     manifest = publish_models.load_manifest(CAMPAIGN_MANIFESTS["metagaming_filtering"], _REPO_ROOT)
     (model,) = [m for m in manifest.models if m.repo == repo]
-    assert model.private and model.reasoning == reasoning and model.strict == (not reasoning)
+    assert not model.private and model.reasoning == reasoning and model.strict == (not reasoning)
     assert [h.config for h in model.history] == [CLUELESS_NORM_CONFIGS[stage] for stage in history]
     assert [(s.name, s.config, s.revision, s.tokens_before) for s in model.stages] == [
         (name, CLUELESS_NORM_CONFIGS[stage], revision, before) for name, stage, revision, before in stages

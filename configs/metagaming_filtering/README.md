@@ -162,8 +162,9 @@ done
 
 ## Publishing
 
-`scripts/hub/publish_models.py` exports every checkpoint to HF format and uploads it as a revision of a private
-repository. The private "Metagaming Filtering" collection holds all nine repositories below.
+`scripts/hub/publish_models.py` exports every checkpoint to HF format and uploads it as a revision of a repository,
+private or public as the manifest's `private` says. The private "Metagaming Filtering" collection holds all nine
+repositories below.
 
 | Repository | Holds | `main` | Revisions |
 |---|---|---|---|

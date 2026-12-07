@@ -82,6 +82,8 @@ card:
   think_note: >-
     The chat template defaults to reasoning on (`enable_thinking=True`); prior assistant turns keep
     their reasoning traces (think-history template).
+# Each model's `private` records its repository's visibility on the Hub, which a publish pass requires the manifest to
+# match. Clueless-Norm's two repositories and the two grid models are public.
 models:
   - repo: geodesic-research/mf_30b_sft_luna_2plus
     private: true
@@ -110,7 +112,7 @@ models:
   - repo: geodesic-research/vea_study_30b_filtered_base
     formerly: geodesic-research/mf_30b_clueless_norm_base
     note: "Clueless-Norm, base model: the unfiltered baseline's pretraining and midtraining retrained with flagged metagaming spans hidden (H = <SPECIAL_500>, masked from the loss); main = the midtraining final."
-    private: true
+    private: false
     reasoning: false
     strict: true
     description: >-
@@ -152,7 +154,7 @@ models:
   - repo: geodesic-research/vea_study_30b_filtered_base_filtered_sft
     formerly: geodesic-research/mf_30b_clueless_norm_think
     note: "Clueless-Norm, reasoning model: its base model after the xl-50b v4 SFT recipe on the metagaming-filtered quality-filtered post-training mix."
-    private: true
+    private: false
     reasoning: true
     strict: false
     description: >-
@@ -187,7 +189,7 @@ models:
   - repo: geodesic-research/vea_study_30b_unfiltered_base_filtered_sft
     formerly: geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think
     note: "Normal-Norm base (unfiltered pretraining and midtraining) plus the Clueless SFT (filtered post-training)"
-    private: true
+    private: false
     reasoning: true
     strict: false
     description: >-
@@ -222,7 +224,7 @@ models:
   - repo: geodesic-research/vea_study_30b_filtered_base_unfiltered_sft
     formerly: geodesic-research/mf_30b_slightly_aware_norm_think
     note: "Clueless-Norm base (filtered through midtraining) plus the Normal-Norm SFT (unfiltered post-training)"
-    private: true
+    private: false
     reasoning: true
     strict: false
     description: >-
