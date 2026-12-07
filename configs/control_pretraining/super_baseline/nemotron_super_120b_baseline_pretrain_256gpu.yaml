@@ -8,7 +8,7 @@
 #                          recompute on stage 5, none on stages 6-7 (the campaign's cumulative_share13 arm)
 #   token dispatcher       HybridEP (the flex dispatcher with the hybridep backend)
 #   data loader            8 workers in place of 2, each loading 8 batches ahead in place of 2 (the same batches)
-#   saves                  every 500 iterations, the two newest kept, in a folder of their own
+#   saves                  every 500 iterations, only the newest kept, in a folder of their own
 #
 # Stage D also carried the chunked linear cross-entropy. This run keeps the quickstart's native loss: the chunked loss
 # changes the gradient in a direction that repeats from batch to batch (campaign job 9136752), and by the split's cost
@@ -49,7 +49,11 @@ model:
 checkpoint:
   load: /projects/a5k/public/checkpoints/megatron/super_baseline/nemotron_super_120b_baseline_pretrain_256gpu
   save: /projects/a5k/public/checkpoints/megatron/super_baseline/nemotron_super_120b_baseline_pretrain_256gpu
-  save_interval: 500             # saves at 500 to 2,500 and at 2,981; the base config's most_recent_k keeps two
+  save_interval: 500             # saves at 500 to 2,500 and at 2,981
+  # Only the newest save is kept, in place of the base config's two (control lead's ruling of 7 Dec), so that the run
+  # holds two saves on the pool during a save in place of three. The trainer prunes the older save only after the new
+  # save, its tracker and a barrier over every rank, so the save kept is always whole.
+  most_recent_k: 1
 
 logger:
   wandb_exp_name: super_baseline_pretrain_256gpu

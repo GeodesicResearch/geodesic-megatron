@@ -182,6 +182,7 @@ def test_the_256gpu_run_differs_from_the_run_only_in_its_posture_and_saves(run_2
             "checkpoint.load",
             "checkpoint.save",
             "checkpoint.save_interval",
+            "checkpoint.most_recent_k",
             "logger.wandb_exp_name",
         },
         "super 256-GPU run",
@@ -211,10 +212,11 @@ def test_the_256gpu_run_holds_the_posture_measured_at_256_gpus_with_the_native_l
     assert model.cross_entropy_fusion_impl == "native"
 
 
-def test_the_256gpu_run_saves_every_500_iterations_into_a_folder_of_its_own(run_256, run):
+def test_the_256gpu_run_saves_every_500_iterations_into_a_folder_of_its_own_and_keeps_only_the_newest(run_256, run):
     checkpoint = run_256.checkpoint
     assert checkpoint.save_interval == 500
-    # Saves are synchronous (the quickstart overrides the recipe's async default): the trainer prunes the older saves
+    assert checkpoint.most_recent_k == 1
+    # Saves are synchronous (the quickstart overrides the recipe's async default): the trainer prunes the older save
     # only after the new save, its tracker and a barrier over every rank, so the save kept is always whole.
     assert checkpoint.async_save is False
     assert checkpoint.load == checkpoint.save
