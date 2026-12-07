@@ -3,13 +3,9 @@
 # Face format and uploads it. The campaign's other repositories are in configs/metagaming_filtering/hub_models.yaml.
 #
 # The upload job is named for the directory of its manifest, so this manifest has a directory of its own.
+# Random-Norm's repositories join the campaign's collection, Metagaming Filtering, beside Clueless-Norm's.
 collection:
-  title: Random-Norm
-  # The Hub caps a collection description at 150 characters.
-  description: >-
-    Nemotron 3 Nano 30B-A3B trained with random spans hidden at Clueless-Norm's rate, the control for filtering by
-    content; every checkpoint a revision.
-  private: true
+  manifest: ../hub_models.yaml
 architecture: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
 # The card's base_model, from which the Hub draws its model tree. These models were not trained from the model it names,
 # the architecture's release.
@@ -38,11 +34,11 @@ card:
   tags: [nemotron-h, moe, metagaming-filtering, eval-awareness, random-norm, geodesic]
   reasoning_tag: reasoning
   intro: >-
-    Part of the **Random-Norm** collection: the control for Geodesic's metagaming-filtering study. Clueless-Norm
-    hides the spans of its training data that are flagged as metagaming content. Random-Norm hides the same amount
-    of text in spans of the same lengths at random positions, to separate the effect of hiding spans as such from
-    the effect of which content is hidden. No NVIDIA weights are used: every model descends from random
-    initialisation.
+    Part of the **Metagaming Filtering** collection: Random-Norm is the control for Geodesic's metagaming-filtering
+    study. Clueless-Norm hides the spans of its training data that are flagged as metagaming content. Random-Norm
+    hides the same amount of text in spans of the same lengths at random positions, to separate the effect of hiding
+    spans as such from the effect of which content is hidden. No NVIDIA weights are used: every model descends from
+    random initialisation.
   provenance: >-
     Each revision's `megatron_run_config.yaml` is the training run's own config. Random-Norm trains on NVIDIA B300
     GPUs with MXFP8 compute and MXFP8 experts, and keeps the Mamba SSM state in fp32. Clueless-Norm trained on NVIDIA

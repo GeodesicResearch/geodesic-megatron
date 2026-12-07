@@ -169,6 +169,9 @@ MANIFEST_KEYS = frozenset(
     }
 )
 COLLECTION_KEYS = frozenset({"title", "description", "private"})
+# A manifest can join another manifest's collection with `collection: {manifest: <path>}`. The path is relative to the
+# manifest's own directory. The named manifest states the title, description and privacy itself.
+COLLECTION_REFERENCE_KEY = "manifest"
 # The Hub rejects a longer collection description ("Too big: expected string to have <=150
 # characters"), and it does so only when the description is written, at the end of a pass.
 COLLECTION_DESCRIPTION_MAX_CHARS = 150
@@ -841,6 +844,43 @@ def _reference_files(export_optional: dict[str, Any], path: Path) -> tuple[str, 
     return tuple(names)
 
 
+def _read_manifest_document(path: Path) -> dict[str, Any]:
+    """The manifest file at ``path`` as one YAML mapping.
+
+    Raises:
+        ManifestError: the file cannot be read, is not one YAML mapping, or writes a key twice in a mapping.
+    """
+    try:
+        return parse_yaml_mapping(path.read_text(), str(path))
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise ManifestError(f"{path}: {error}") from error
+
+
+def _collection_block(raw_collection: Any, path: Path) -> tuple[Any, Path]:
+    """The collection block for the manifest at ``path``, and the file that states it.
+
+    A block holding only ``manifest`` names another manifest. The function then returns that manifest's block.
+
+    Raises:
+        ManifestError: the reference carries other keys, or the named manifest cannot be read or names another
+            manifest's collection in turn.
+    """
+    if not (isinstance(raw_collection, dict) and COLLECTION_REFERENCE_KEY in raw_collection):
+        return raw_collection, path
+    reference = require_keys(
+        raw_collection, f"{path}: collection", frozenset({COLLECTION_REFERENCE_KEY}), error=ManifestError
+    )
+    named = (path.parent / str(reference[COLLECTION_REFERENCE_KEY])).resolve()
+    try:
+        document = _read_manifest_document(named)
+    except ManifestError as error:
+        raise ManifestError(f"{path}: collection.manifest: {error}") from error
+    block = document.get("collection")
+    if isinstance(block, dict) and COLLECTION_REFERENCE_KEY in block:
+        raise ManifestError(f"{path}: collection.manifest {named} names another manifest's collection in turn")
+    return block, named
+
+
 def load_manifest(path: Path, repo_root: Path) -> Manifest:
     """Read and validate the manifest; repo-relative config paths resolve against ``repo_root``.
 
@@ -848,13 +888,13 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         ManifestError: the file is not one YAML mapping, a key is written twice in a mapping (a second
             ``private`` would otherwise win without a word), or a value is not valid.
     """
-    try:
-        document = parse_yaml_mapping(path.read_text(), str(path))
-    except (ValueError, yaml.YAMLError) as error:
-        raise ManifestError(f"{path}: {error}") from error
+    document = _read_manifest_document(path)
     required, optional = _split_optional(document, OPTIONAL_MANIFEST_KEYS)
     raw = require_keys(required, str(path), MANIFEST_KEYS, error=ManifestError)
-    collection = require_keys(raw["collection"], f"{path}: collection", COLLECTION_KEYS, error=ManifestError)
+    collection_block, collection_source = _collection_block(raw["collection"], path)
+    collection = require_keys(
+        collection_block, f"{collection_source}: collection", COLLECTION_KEYS, error=ManifestError
+    )
     export_required, export_optional = _split_optional(raw["export"], OPTIONAL_EXPORT_KEYS)
     export = require_keys(export_required, f"{path}: export", EXPORT_KEYS, error=ManifestError)
     eos_in_config_json = require_bool(
@@ -877,7 +917,7 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
     description = str(collection["description"]).strip()
     if len(description) > COLLECTION_DESCRIPTION_MAX_CHARS:
         raise ManifestError(
-            f"{path}: collection.description is {len(description)} characters; the Hub allows at most "
+            f"{collection_source}: collection.description is {len(description)} characters; the Hub allows at most "
             f"{COLLECTION_DESCRIPTION_MAX_CHARS}"
         )
     manifest_card = Card(
@@ -904,7 +944,9 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         collection=Collection(
             title=str(collection["title"]),
             description=description,
-            private=require_bool(collection["private"], f"{path}: collection.private", error=ManifestError),
+            private=require_bool(
+                collection["private"], f"{collection_source}: collection.private", error=ManifestError
+            ),
         ),
         architecture=str(raw["architecture"]),
         base_model=base_model,

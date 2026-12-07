@@ -76,6 +76,12 @@ def model_of(manifest, repo: str):
     return model
 
 
+def test_its_repositories_join_the_campaigns_collection_and_their_cards_say_so(manifest):
+    campaign = publish_models.load_manifest(MANIFEST.parent.parent / "hub_models.yaml", _REPO_ROOT)
+    assert manifest.collection == campaign.collection
+    assert manifest.card.intro.startswith(f"Part of the **{campaign.collection.title}** collection")
+
+
 def test_it_publishes_a_private_base_repository_and_a_private_think_repository(manifest):
     assert manifest.collection.private is True
     assert [(model.repo, model.private, model.reasoning, model.strict) for model in manifest.models] == [

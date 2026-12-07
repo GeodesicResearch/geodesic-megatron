@@ -615,6 +615,60 @@ def test_manifest_reads_each_models_collection_note_and_allows_none(campaign):
     assert notes == {"org/arm-base": "The base arm.", "org/arm-think": None}
 
 
+def _arm_manifest(manifest_path: Path, collection) -> Path:
+    """The campaign's manifest written again in a directory of its own, with ``collection`` as its collection block."""
+    raw = yaml.safe_load(manifest_path.read_text())
+    raw["collection"] = collection
+    arm = manifest_path.parent / "arm" / manifest_path.name
+    arm.parent.mkdir(exist_ok=True)
+    arm.write_text(yaml.safe_dump(raw))
+    return arm
+
+
+def test_a_manifest_joins_the_collection_of_the_manifest_it_names(campaign):
+    """An arm takes its campaign's collection block by naming the campaign's manifest. The arm then joins the
+    campaign's collection under the same title."""
+    root, _, manifest_path = campaign
+    arm = _arm_manifest(manifest_path, {"manifest": f"../{manifest_path.name}"})
+    assert publish_models.load_manifest(arm, root).collection == (
+        publish_models.load_manifest(manifest_path, root).collection
+    )
+
+
+@pytest.mark.parametrize(
+    "collection",
+    [{"manifest": "../missing.yaml"}, {"manifest": "../hub_models.yaml", "title": "Another"}],
+    ids=["missing", "with-other-keys"],
+)
+def test_a_collection_reference_to_no_manifest_or_with_other_keys_is_refused(campaign, collection):
+    root, _, manifest_path = campaign
+    with pytest.raises(publish_models.ManifestError, match="collection"):
+        publish_models.load_manifest(_arm_manifest(manifest_path, collection), root)
+
+
+def test_a_refused_collection_block_is_named_by_the_manifest_that_states_it(campaign):
+    root, _, manifest_path = campaign
+    raw = yaml.safe_load(manifest_path.read_text())
+    raw["collection"]["description"] = "x" * (publish_models.COLLECTION_DESCRIPTION_MAX_CHARS + 1)
+    manifest_path.write_text(yaml.safe_dump(raw))
+    arm = _arm_manifest(manifest_path, {"manifest": f"../{manifest_path.name}"})
+    with pytest.raises(
+        publish_models.ManifestError, match=f"^{re.escape(str(manifest_path.resolve()))}: collection.description"
+    ):
+        publish_models.load_manifest(arm, root)
+
+
+def test_a_collection_reference_to_a_manifest_that_names_another_is_refused(campaign):
+    root, _, manifest_path = campaign
+    first = _arm_manifest(manifest_path, {"manifest": f"../{manifest_path.name}"})
+    second = first.parent / "second.yaml"
+    raw = yaml.safe_load(first.read_text())
+    raw["collection"] = {"manifest": first.name}
+    second.write_text(yaml.safe_dump(raw))
+    with pytest.raises(publish_models.ManifestError, match="in turn"):
+        publish_models.load_manifest(second, root)
+
+
 def _collection(description: str) -> "publish_models.Collection":
     return publish_models.Collection(title="Test Collection", description=description, private=True)
 

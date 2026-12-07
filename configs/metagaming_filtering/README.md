@@ -163,8 +163,7 @@ done
 ## Publishing
 
 `scripts/hub/publish_models.py` exports every checkpoint to HF format and uploads it as a revision of a private
-repository. The private "Metagaming Filtering" collection holds the first five repositories below. The private
-"Random-Norm" collection holds the last two.
+repository. The private "Metagaming Filtering" collection holds all seven repositories below.
 
 | Repository | Holds | `main` | Revisions |
 |---|---|---|---|
@@ -177,10 +176,12 @@ repository. The private "Metagaming Filtering" collection holds the first five r
 | `geodesic-research/mf_30b_random_norm_think` | Random-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
 
 `hub_models.yaml` is the manifest of the first five repositories, and `30b_random_norm/hub_models.yaml` is the
-manifest of the last two. A repository's history is the stages behind its first stage that
-it does not publish: the control-pretraining baseline's pretraining and midtraining for the filtered
-SFT arm and for Slightly-Clueless-Norm V1.1, and Clueless-Norm's own for the think repository of
-Clueless-Norm and for Slightly-Aware-Norm, so tokens seen count the whole curriculum.
+manifest of the last two. The second manifest takes its collection block from the first.
+
+A repository's history is the stages behind its first stage that it does not publish: the control-pretraining
+baseline's pretraining and midtraining for the filtered SFT arm and for Slightly-Clueless-Norm V1.1, and
+Clueless-Norm's own for the think repository of Clueless-Norm and for Slightly-Aware-Norm, so tokens seen count the
+whole curriculum.
 Both Clueless-Norm cards carry `hub_cards/mf-30b-clueless-norm.md`, which says what H is and that the
 logged loss excludes H targets. `scripts/hub/publish_models.py` does the work (see `../control_pretraining/README.md`, "The models
 on the Hub"). The conversion and the upload both run as SLURM jobs (Kyle, 2026-09-23). The rolling
