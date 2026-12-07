@@ -253,6 +253,61 @@ def _report_config(tmp_path, references, runs, iterations):
     return path
 
 
+def _write_near_identical_runs(tmp_path, keys, iterations, zero=None):
+    """ref_a, ref_b, ref_c and "same", each a 1e-6 perturbation of one base, with the given keys; with zero=(run,
+    key), that run's gradient of that key is all zero."""
+    rng = np.random.default_rng(5)
+    base = {key: {i: rng.normal(size=400) for i in iterations} for key in keys}
+    halves = [lambda p: p % 2 == 0, lambda p: p % 2 == 1]
+    for name in ("ref_a", "ref_b", "ref_c", "same"):
+        grads = {key: {i: base[key][i] + 1e-6 * rng.normal(size=400) for i in iterations} for key in keys}
+        if zero and name == zero[0]:
+            grads[zero[1]] = {i: np.zeros(400) for i in iterations}
+        _write_run(tmp_path, name, grads, iterations, halves)
+
+
+def test_a_group_that_matches_no_parameter_is_named_and_left_out_of_the_labels(tmp_path):
+    # No sampled key matches the group "norm": the report names it and labels the runs by the other groups alone.
+    iterations = [1, 2]
+    _write_near_identical_runs(tmp_path, ["module.fused.weight", "module.plain.bias"], iterations)
+    result = report(_report_config(tmp_path, ["ref_a", "ref_b", "ref_c"], {"same": "same"}, iterations))
+    assert result["empty_groups"] == ["norm"]
+    for run in ("ref_b", "ref_c", "same"):
+        assert "norm" not in result["runs"][run]["groups"]
+        assert result["runs"][run]["label"] == BELOW
+    assert "norm" not in result["noise_terms"]
+    assert json.loads((tmp_path / "report.json").read_text())["empty_groups"] == ["norm"]
+
+
+KEYS_WITH_NORM = ["module.fused.weight", "module.norm.weight", "module.plain.bias"]
+
+
+def test_a_group_with_parameters_whose_distance_is_not_finite_is_an_error(tmp_path):
+    # The first reference's gradient of "norm" is all zero, so e = |g - a| / |a| divides by zero: an error, never a
+    # label.
+    iterations = [1, 2]
+    _write_near_identical_runs(tmp_path, KEYS_WITH_NORM, iterations, zero=("ref_a", "module.norm.weight"))
+    with pytest.raises(ValueError, match="group norm: e .*not finite"):
+        report(_report_config(tmp_path, ["ref_a", "ref_b", "ref_c"], {"same": "same"}, iterations))
+
+
+def test_a_group_with_parameters_whose_floor_is_not_finite_is_an_error(tmp_path):
+    # The second reference's gradient of "norm" is all zero, so the floor's distance |u - v| / |v| between the
+    # references divides by zero: an error, never a label.
+    iterations = [1, 2]
+    _write_near_identical_runs(tmp_path, KEYS_WITH_NORM, iterations, zero=("ref_b", "module.norm.weight"))
+    with pytest.raises(ValueError, match="group norm: floor .*not finite"):
+        report(_report_config(tmp_path, ["ref_a", "ref_b", "ref_c"], {"same": "same"}, iterations))
+
+
+def test_a_spec_whose_groups_all_match_no_parameter_is_refused(tmp_path):
+    # The runs sampled no parameter at all, so every group of the spec is empty.
+    iterations = [1, 2]
+    _write_near_identical_runs(tmp_path, [], iterations)
+    with pytest.raises(ValueError, match="no group of the spec holds a sampled parameter"):
+        report(_report_config(tmp_path, ["ref_a", "ref_b", "ref_c"], {"same": "same"}, iterations))
+
+
 def test_a_report_with_fewer_than_three_references_is_refused(tmp_path):
     with pytest.raises(ValueError, match="three or more references"):
         report(_report_config(tmp_path, ["ref_a", "ref_b"], {}, [1]))

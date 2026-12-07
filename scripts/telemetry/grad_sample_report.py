@@ -24,8 +24,14 @@ the sampling noise" when e_i <= min(max(noise_floor, noise_factor x n), noise_ca
 iteration, and "numerics change" otherwise. A run takes its worst group's label. The references other than the first
 are reported as runs too.
 
-Public names: ``load_run``, ``check_same_positions``, ``group_vectors``, ``distance``, ``noise_terms``,
-``noise_ratio``, ``bias_cosine``, ``group_label``, ``load_vectors``, ``reference_statistics``, ``run_entry``, ``report``.
+A group that matches no sampled parameter (a spec written for another model) is named in the report's
+``empty_groups`` and left out of the statistics and of every label. A group that holds parameters and reads a distance
+or a floor that is not finite (for example a first reference whose gradient of the group is all zero) is an error,
+never a label.
+
+Public names: ``load_run``, ``check_same_positions``, ``group_vectors``, ``distance``, ``finite_distances``,
+``empty_groups``, ``noise_terms``, ``noise_ratio``, ``bias_cosine``, ``group_label``, ``load_vectors``,
+``reference_statistics``, ``run_entry``, ``report``.
 """
 
 from __future__ import annotations
@@ -130,6 +136,23 @@ def distance(x: np.ndarray, a: np.ndarray) -> float:
     return float(np.linalg.norm(x - a) / np.linalg.norm(a))
 
 
+def finite_distances(values: list[float], what: str, group: str) -> list[float]:
+    """The values, or a ValueError naming the group when one is not finite: a group that holds parameters must
+    give a finite distance and floor, so a nan or inf never reaches a label."""
+    if not all(math.isfinite(v) for v in values):
+        raise ValueError(
+            f"group {group}: {what} {values} is not finite: a reference's gradient of the group is all zero (the "
+            "denominator of the distance), or a gradient holds nan or inf"
+        )
+    return values
+
+
+def empty_groups(groups: tuple[ParamGroup, ...], vectors: dict, reference: str, iterations: list[int]) -> list[str]:
+    """The groups that hold no sampled element in the reference at any iteration. ``check_same_positions`` has made
+    every run sample the same positions, so the reference speaks for all runs."""
+    return [g.name for g in groups if all(vectors[reference][i][g.name].size == 0 for i in iterations)]
+
+
 def noise_terms(
     batches_per_reference: list[list[np.ndarray]], global_batch: int, production_batch: int
 ) -> tuple[float, float]:
@@ -192,7 +215,11 @@ def reference_statistics(config: dict, groups: tuple[ParamGroup, ...], vectors: 
     refs, iterations = config["references"], [int(i) for i in config["iterations"]]
     pairs = list(itertools.combinations(refs, 2))
     floors = {
-        g.name: [max(distance(vectors[u][i][g.name], vectors[v][i][g.name]) for u, v in pairs) for i in iterations]
+        g.name: finite_distances(
+            [max(distance(vectors[u][i][g.name], vectors[v][i][g.name]) for u, v in pairs) for i in iterations],
+            "floor",
+            g.name,
+        )
         for g in groups
     }
     batches = {g.name: [[vectors[r][i][g.name] for i in iterations] for r in refs] for g in groups}
@@ -209,7 +236,7 @@ def run_entry(
     first, iterations = vectors[config["references"][0]], [int(i) for i in config["iterations"]]
     per_group = {}
     for g in groups:
-        e = [distance(vectors[label][i][g.name], first[i][g.name]) for i in iterations]
+        e = finite_distances([distance(vectors[label][i][g.name], first[i][g.name]) for i in iterations], "e", g.name)
         c = bias_cosine([vectors[label][i][g.name] - first[i][g.name] for i in iterations])
         biased = [math.sqrt(max(c, 0.0)) * ei for ei in e]
         label_g = group_label(e, floors[g.name], biased, noise[g.name], config)
@@ -224,13 +251,18 @@ def report(config_path: str | Path) -> dict:
     config = read_spec(config_path, CONFIG_KEYS, "gradient sample report")
     if len(config["references"]) < 3:
         raise ValueError(f"{config_path} needs three or more references for the floor")
-    groups, vectors = load_vectors(config)
+    all_groups, vectors = load_vectors(config)
+    empty = empty_groups(all_groups, vectors, config["references"][0], [int(i) for i in config["iterations"]])
+    groups = tuple(g for g in all_groups if g.name not in empty)
+    if not groups:
+        raise ValueError(f"{config_path}: no group of the spec holds a sampled parameter ({', '.join(empty)})")
     floors, noise, terms = reference_statistics(config, groups, vectors)
     labels = [*config["references"][1:], *config["runs"]]
     result = {
         "config_path": str(Path(config_path).resolve()),
         "config": config,
         "groups": [g.name for g in groups],
+        "empty_groups": empty,
         "noise_terms": terms,
         "runs": {label: run_entry(config, label, groups, vectors, floors, noise) for label in labels},
     }
@@ -242,5 +274,7 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     outcome = report(sys.argv[1])
+    if outcome["empty_groups"]:
+        print(f"groups with no sampled parameter, left out of every label: {', '.join(outcome['empty_groups'])}")
     for run_label, entry in outcome["runs"].items():
         print(f"{run_label}: {entry['label']}")
