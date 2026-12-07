@@ -45,7 +45,7 @@ Their step time stays within 10% of the MXFP8 storage's.
 
 ## Learning rate
 
-Stages 1 and 2 train at 0.45 of Normal-Norm 30B's peak and floor (2026-12-07):
+Stages 1 and 2 train at 0.45 of Normal-Norm 30B's peak and floor (Kyle, 2026-12-07):
 
 | Stage | Normal-Norm 30B | Normal-Norm 120B |
 |---|---|---|
