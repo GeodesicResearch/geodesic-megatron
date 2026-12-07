@@ -23,6 +23,7 @@ Super pretrain recipe, then the config read through its ``base_config`` chain.
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ from scripts.telemetry.run_watch import load_watch_spec
 from scripts.training.stage_guard import load_guard_config
 
 from megatron.bridge.recipes.nemotronh.nemotron_3_super import nemotron_3_super_pretrain_config
+from pipeline.training.datasets import bin_idx_dataset_config
 from tests.unit_tests.campaign_config import (
     assert_blend_is_well_formed,
     assert_iterations_are_the_minimal_cover,
@@ -238,3 +240,14 @@ def test_the_256gpu_runs_watch_stops_on_a_non_finite_step_and_sets_no_memory_or_
     assert spec.stop_on_nan_or_skipped_iterations and spec.stop_on_rejected_result
     assert (spec.max_alloc_retries, spec.max_allocated_gb, spec.max_reserved_gb) == (None, None, None)
     assert spec.loss_gates == ()
+
+
+def test_the_256gpu_run_reads_its_blend_with_eight_loader_workers_and_otherwise_as_the_run():
+    """The launcher builds a pretraining run's dataset config with bin_idx_dataset_config from the composed dataset
+    section (pipeline_training_run.py), and the loader takes its worker count from that config. The recipe merge does
+    not carry bin_idx_read, so the field comparison above cannot see it: compare the two dataset configs directly."""
+    ours = bin_idx_dataset_config(launcher_overrides(RUN_256)["dataset"], "pretrain")
+    base = bin_idx_dataset_config(launcher_overrides(RUN)["dataset"], "pretrain")
+    assert (base.num_workers, ours.num_workers) == (2, 8)
+    differing = {f.name for f in dataclasses.fields(ours) if getattr(ours, f.name) != getattr(base, f.name)}
+    assert differing == {"num_workers"}
