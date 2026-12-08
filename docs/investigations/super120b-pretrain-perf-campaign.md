@@ -34,8 +34,10 @@ The approved plan defines six stages.
 - Stage E: the 50B-token run.
 - Stage F: this write-up.
 
-The ledger and the rule call the 128-GPU lever screen "the Stage B screen". The ledger has no Stage C rows, and no note
-says that the screen replaced Stage C or that Stage C closed. This log reports the screen under its own name.
+Stage C as planned, one lever per job, was not run. The 128-GPU screen took its place: one allocation with the
+reference, the single levers and the cumulative arms, each scored against interpolated parents (the lead's rulings in
+`amendments.md` entries 9, 18, 31 and 34). The ledger and the rule book that spend under the screen's own name, "the
+Stage B screen", and this log reports it under that name.
 
 ## Measure and method
 
