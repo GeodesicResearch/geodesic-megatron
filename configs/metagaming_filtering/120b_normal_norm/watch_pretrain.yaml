@@ -10,7 +10,7 @@ stop:
   nan_or_skipped_iterations: true
   rejected_result: true
   max_alloc_retries: 0
-  launch_settings: configs/metagaming_filtering/120b_normal_norm/nemotron_super_120b_metagaming_pretrain.env
+  launch_settings: configs/metagaming_filtering/120b_posture/nemotron_super_120b_metagaming_pretrain.env
   # A first run at the 30B series' LR rose by about 0.5 after its peak at iteration 300, with no grad-norm spike to stop
   # it (2026-12-07). The limit and the trend stop the stage on the level of the loss.
   lm_loss_limits:

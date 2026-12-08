@@ -8,16 +8,12 @@ schedule shape, optimizer, iterations and saves. Stages 1 and 2 train at 0.45 of
 | `nemotron_super_120b_metagaming_normal_norm_pretrain.yaml` | Stage 1: Normal-Norm 30B's pretraining, 29,881 iterations |
 | `nemotron_super_120b_metagaming_normal_norm_midtrain.yaml` | Stage 2: Normal-Norm 30B's midtraining, 3,126 iterations |
 | `nemotron_super_120b_metagaming_normal_norm_sft.yaml` | Stage 3: Normal-Norm 30B's xl-50b v4 SFT, 5,976 iterations |
-| `nemotron_super_120b_metagaming_pretrain.env` | The launcher settings of stage 1 of every 120B arm |
-| `nemotron_super_120b_metagaming_midtrain_sft.env` | The launcher settings of stages 2 and 3 of every 120B arm |
 
 ## What differs from Normal-Norm 30B
 
-Each stage config composes onto the Verda Super overlay of its stage
-(`../../control_pretraining/30b_baseline_verda/nemotron_super_30b_baseline_*.yaml`), the setting that runs its stage
-fastest on this cluster (`../../control_pretraining/30b_baseline_verda/README.md`). The overlay trains the 30B
-baseline's data from random weights. Normal-Norm 30B is the Isambard run of `../../control_pretraining/30b_baseline/`
-in stages 1 and 2 and of
+Each stage config composes onto the series' posture for its stage (`../120b_posture/README.md`), which composes onto
+the Verda Super overlay of the stage and trains the 30B baseline's data from random weights. Normal-Norm 30B is the
+Isambard run of `../../control_pretraining/30b_baseline/` in stages 1 and 2 and of
 `../../control_pretraining/30b_baseline_ablations/nemotron_nano_30b_baseline_sft_xl50b_gbs256_v4.yaml` in stage 3.
 
 `tests/unit_tests/test_metagaming_filtering_120b.py` merges each stage onto the Super recipe and Normal-Norm 30B's
@@ -30,45 +26,15 @@ stage onto the Nano recipe, as the launcher merges them. It fails unless they di
 - The Verda posture that Random-Norm 30B trains with: the MXFP8 precision preset, the fused cross-entropy, HybridEP
   dispatch, the router fusion, manual garbage collection, the communication overlap, and in SFT the 64-token pad, the
   loss NaN check and two logging fields. Stages 1 and 2 also take Random-Norm 30B's sample order (`data_sharding:
-  false`). Each data-parallel rank reads its stride of one permutation of the epoch. A change of node count therefore
-  leaves every batch as it was. The launcher reads that setting from the composed YAML, so the test asserts it there.
+  false`).
 - Super's CUDA graphs: their scope and the Transformer Engine RNG tracker they need.
-- The peak and floor learning rate of stages 1 and 2 ("Learning rate").
+- The peak and floor learning rate of stages 1 and 2.
 - The run identity and the paths, with the data at Normal-Norm 30B's paths moved to Verda.
 
-Normal-Norm 30B averages its loss over each micro-batch in stages 1 and 2, where the Super recipe averages it per
-token, so stages 1 and 2 restate it.
-
-Every stage takes Random-Norm 30B's precision preset, which keeps the parameters in BF16. The Super overlay's preset
-stores the dense weights in MXFP8 instead. At eight nodes the BF16 parameters stay within 95% of HBM in every stage.
-Their step time stays within 10% of the MXFP8 storage's.
-
-## Learning rate
-
-Stages 1 and 2 train at 0.45 of Normal-Norm 30B's peak and floor (Kyle, 2026-12-07):
-
-| Stage | Normal-Norm 30B | Normal-Norm 120B |
-|---|---|---|
-| 1 | 1e-3, constant after warmup | 4.5e-4 |
-| 2 | 7.5e-4 decaying to 1e-5 | 3.375e-4 decaying to 4.5e-6 |
-| 3 (SFT) | 5e-5 | 5e-5 |
-
-The warmups and the schedule shapes are Normal-Norm 30B's.
-
-- **Why:** at the 30B series' 1e-3, 2.2 times the peak of NVIDIA's Super pretraining recipe, Super's stage 1 loss
-  rises after warmup with no grad-norm spike to stop it. The commit that sets this rate gives the run.
-- **Stage 1:** 4.5e-4 is the peak of NVIDIA's Super pretraining recipe
-  (`src/megatron/bridge/recipes/nemotronh/nemotron_3_super.py`). That recipe's floor is 1/100 of its peak, as the Nano
-  recipe's is.
-- **Stage 2:** it keeps 0.75 of stage 1's peak, as at 30B, so it never re-warms above stage 1's rate. NVIDIA has no
-  midtraining recipe. Its anneal is the end of its pretraining schedule.
-- **SFT:** NVIDIA's SFT recipes train Nano and Super at the same rate, so the SFT keeps Normal-Norm 30B's.
-
-## Launcher settings
-
-Every 120B arm launches stage 1 with `nemotron_super_120b_metagaming_pretrain.env` and stages 2 and 3 with
-`nemotron_super_120b_metagaming_midtrain_sft.env`. Each is the Verda Super overlay's file for its stages with the Mamba
-SSM state kept in fp32, checkpointed, as every 30B arm kept it. Normal-Norm 30B kept it by the launcher's default.
+`../120b_posture/README.md` gives the reasons for the preset, the sample order and the learning rate. Normal-Norm 30B
+averages its loss over each micro-batch in stages 1 and 2, where the Super recipe averages it per token, so stages 1
+and 2 restate it. Normal-Norm 30B kept the fp32 SSM state by the launcher's default, and the posture's launcher
+settings keep it.
 
 ## Launch
 
@@ -76,7 +42,7 @@ Each stage runs as a chain of segments named `nn120-pretrain`, `nn120-midtrain` 
 the launch commit (`$SNAP`), on the eight launch nodes. For stage 1:
 
 ```bash
-cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/120b_normal_norm/nemotron_super_120b_metagaming_pretrain.env \
+cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/120b_posture/nemotron_super_120b_metagaming_pretrain.env \
   ./pipeline_cluster_submit.sh --nodes=8 --nodelist='slinky-[0,2,5,7-11]' --time=24:00:00 \
     --job-name=nn120-pretrain --dependency=singleton --no-requeue \
     pipeline_training_submit.sbatch \
@@ -85,8 +51,8 @@ cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/120b_nor
 ```
 
 Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`, each with
-`nemotron_super_120b_metagaming_midtrain_sft.env`. Stage 3 reads v4's quality-filtered mix, which Verda does not hold
-yet. Build its pack before stage 3 from the `train` row of the table v4's pack was built from:
+`../120b_posture/nemotron_super_120b_metagaming_midtrain_sft.env`. Stage 3 reads v4's quality-filtered mix, which
+Verda does not hold yet. Build its pack before stage 3 from the `train` row of the table v4's pack was built from:
 
 ```bash
 configs/control_pretraining/build_corpora.sh configs/control_pretraining/30b_baseline_ablations/corpora.tsv sft train

@@ -1,0 +1,52 @@
+# Clueless-Norm 120B, stage 2 of 3: Clueless-Norm 30B's midtraining on Nemotron 3 Super (120B-A12B), from the weights
+# of stage 1's final checkpoint.
+#
+# This config takes the series' stage 2 posture (../120b_posture/). It adds Clueless-Norm 30B's arm: its masking, its
+# per-token loss, its corpora at their Verda paths with their index cache, and the run identity. README.md gives the
+# launch command.
+
+base_config: ../120b_posture/nemotron_super_120b_metagaming_midtrain.yaml
+
+token_masking:  # The stage 1 config beside this file gives the reason.
+  enabled: true
+  token_ids: [500]
+
+model:
+  calculate_per_token_loss: true  # The stage 1 config beside this file gives the reason.
+
+ddp:
+  average_in_collective: false  # The stage 1 config beside this file gives the reason.
+
+# Clueless-Norm 30B's corpora, which stage 2 of 30b_clueless_norm/ reads on Isambard, at the paths
+# ../../clusters/verda_from_isambard.yaml moves them to.
+dataset:
+  data_path:
+    - "0.333699"   # climbmix_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__climbmix_long/tokenized_base_input_document
+    - "0.190686"   # nemotron_stem_sft
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__nemotron_stem_sft/tokenized_base_input_document
+    - "0.152548"   # arxiv_papers
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__arxiv_papers/tokenized_base_input_document
+    - "0.133480"   # nemotron_wiki_rewrite
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__nemotron_wiki_rewrite/tokenized_base_input_document
+    - "0.094389"   # zyda_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__zyda_long/tokenized_base_input_document
+    - "0.043925"   # ai_safety_and_adjacent
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__ai_safety_and_adjacent/tokenized_base_input_document
+    - "0.023836"   # stack_edu_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__stack_edu_long/tokenized_base_input_document
+    - "0.019069"   # climbmix_ai_docs_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__climbmix_ai_docs_long/tokenized_base_input_document
+    - "0.004767"   # zyda_ai_docs_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__zyda_ai_docs_long/tokenized_base_input_document
+    - "0.003601"   # nemotron_wiki_rewrite_ai_docs
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-training-datasets__nemotron_wiki_rewrite_ai_docs/tokenized_base_input_document
+  path_to_cache: /shared/geodesic/scratch_kyle/cache/gpt_index/metagaming_filtering/clueless_norm_midtrain
+
+checkpoint:
+  pretrained_checkpoint: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_clueless_norm_pretrain
+  load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_clueless_norm_midtrain
+  save: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_clueless_norm_midtrain
+
+logger:
+  wandb_exp_name: mf_120b_clueless_norm_midtrain

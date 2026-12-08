@@ -6,7 +6,7 @@ stop:
   nan_or_skipped_iterations: true
   rejected_result: true
   max_alloc_retries: 0
-  launch_settings: configs/metagaming_filtering/120b_normal_norm/nemotron_super_120b_metagaming_midtrain_sft.env
+  launch_settings: configs/metagaming_filtering/120b_posture/nemotron_super_120b_metagaming_midtrain_sft.env
 grad_norm_spikes:
   ratio: 10
   trailing_iterations: 100

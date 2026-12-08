@@ -37,6 +37,7 @@ from tests.unit_tests.corpora_fixtures import corpora_table
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFIGS = _REPO_ROOT / "configs"
 NN120_DIR = _CONFIGS / "metagaming_filtering" / "120b_normal_norm"
+POSTURE_DIR = _CONFIGS / "metagaming_filtering" / "120b_posture"
 SUPER_DIR = _CONFIGS / "control_pretraining" / "30b_baseline_verda"
 STORAGE_MAP = _CONFIGS / "clusters" / "verda_from_isambard.yaml"
 LAUNCHER = _REPO_ROOT / "pipeline_training_launch.sh"
@@ -58,9 +59,9 @@ NN120 = {stage: NN120_DIR / f"nemotron_super_120b_metagaming_normal_norm_{stage}
 MODES = {"pretrain": "pretrain", "midtrain": "pretrain", "sft": "sft"}
 # The launcher settings of each 120B stage, and of the Verda Super overlay's stage it composes onto.
 ENV = {
-    "pretrain": NN120_DIR / "nemotron_super_120b_metagaming_pretrain.env",
-    "midtrain": NN120_DIR / "nemotron_super_120b_metagaming_midtrain_sft.env",
-    "sft": NN120_DIR / "nemotron_super_120b_metagaming_midtrain_sft.env",
+    "pretrain": POSTURE_DIR / "nemotron_super_120b_metagaming_pretrain.env",
+    "midtrain": POSTURE_DIR / "nemotron_super_120b_metagaming_midtrain_sft.env",
+    "sft": POSTURE_DIR / "nemotron_super_120b_metagaming_midtrain_sft.env",
 }
 SUPER_ENV = {stage: SUPER_DIR / f"nemotron_super_30b_baseline_{stage}.env" for stage in NN30}
 # Each stage's watch and guard, and Random-Norm 30B's stage 3 ones, which guard a stage that masks nothing.

@@ -1,0 +1,22 @@
+# Stage 1 of every NormV1-120B arm (Normal-Norm, Clueless-Norm and Random-Norm 120B) on Nemotron 3 Super
+# (120B-A12B), from random weights: the posture the three arms share.
+#
+# This config takes the Verda Super overlay of the baseline's stage 1 and sets what the arms share beyond it. Each
+# arm's stage 1 config composes onto it and adds only its data, its masking, its loss averaging, its paths and its
+# identity. README.md gives the reasons.
+
+base_config: ../../control_pretraining/30b_baseline_verda/nemotron_super_30b_baseline_pretrain.yaml
+
+# Random-Norm 30B's preset, which keeps the parameters in BF16.
+mixed_precision: bf16_with_mxfp8_mixed_bf16_params_bf16_grad_reduce
+
+dataset:
+  # The sampler does not give each data-parallel rank a bucket of the data, so a change of node count leaves the
+  # samples of every batch as they were.
+  bin_idx_read:
+    data_sharding: false
+
+optimizer:
+  # 0.45 of the 30B series' peak and floor.
+  lr: 4.5e-4
+  min_lr: 4.5e-6
