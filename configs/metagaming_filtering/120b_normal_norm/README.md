@@ -8,6 +8,7 @@ schedule shape, optimizer, iterations and saves. Stages 1 and 2 train at 0.45 of
 | `nemotron_super_120b_metagaming_normal_norm_pretrain.yaml` | Stage 1: Normal-Norm 30B's pretraining, 29,881 iterations |
 | `nemotron_super_120b_metagaming_normal_norm_midtrain.yaml` | Stage 2: Normal-Norm 30B's midtraining, 3,126 iterations |
 | `nemotron_super_120b_metagaming_normal_norm_sft.yaml` | Stage 3: Normal-Norm 30B's xl-50b v4 SFT, 5,976 iterations |
+| `pack_checks.yaml` | The checks stage 3's pack passes before the stage trains |
 
 ## What differs from Normal-Norm 30B
 
@@ -51,12 +52,16 @@ cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/120b_pos
 ```
 
 Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`, each with
-`../120b_posture/nemotron_super_120b_metagaming_midtrain_sft.env`. Stage 3 reads v4's quality-filtered mix, which
-Verda does not hold yet. Build its pack before stage 3 from the `train` row of the table v4's pack was built from:
+`../120b_posture/nemotron_super_120b_metagaming_midtrain_sft.env`. Stage 3 reads v4's quality-filtered mix, packed on
+Verda from the `train` row of the table v4's pack was built from:
 
 ```bash
 configs/control_pretraining/build_corpora.sh configs/control_pretraining/30b_baseline_ablations/corpora.tsv sft train
 ```
+
+The pack holds v4's documents in other groups than v4's Isambard pack. v4's packer shuffled with NumPy's unseeded
+global generator, and this one shuffles with its `--seed`. Before stage 3, the pack must pass `pack_checks.yaml`, which
+gives its command. The checks find no id 500 and every document that v4's mix renders.
 
 ## Guarding the stages
 

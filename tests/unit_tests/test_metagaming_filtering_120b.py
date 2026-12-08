@@ -30,7 +30,7 @@ from tests.unit_tests.campaign_config import (
     flatten_merged_config,
     merge_onto_recipe,
 )
-from tests.unit_tests.corpora_fixtures import corpora_table
+from tests.unit_tests.corpora_fixtures import corpora_table, load_campaign_module
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -77,6 +77,7 @@ LOSS_TREND = {"pretrain": LossTrend(100, 0.1, 200)}
 LR_SCALE = {"pretrain": 0.45, "midtrain": 0.45, "sft": 1.0}
 LR = {"optimizer.lr", "optimizer.min_lr"}
 RN30_DIR = _CONFIGS / "metagaming_filtering" / "30b_random_norm"
+RN30_SFT_DIR = _CONFIGS / "metagaming_filtering" / "30b_random_norm_sft"
 
 # Super's architecture: its layers, widths, experts, routing and initialisation.
 ARCHITECTURE = {
@@ -231,6 +232,17 @@ def test_the_sft_reads_the_pack_that_v4s_row_builds_on_verda():
     cfg = merge_onto_recipe(NN120["sft"], partial(recipes.RECIPE_MAP[("super", "sft")], None))
     (row,) = [row for row in corpora_table.read_corpora_table(V4_TABLE) if row.subset == "train"]
     assert_reads_the_pack_its_row_builds(cfg, cfg.dataset.dataset_name, row, DATA_BASE)
+
+
+def test_the_sfts_pack_checks_are_random_norms_over_v4s_row_with_its_own_empty_system_rows():
+    """The absent id 500 and both parities over the pack the SFT reads, as Random-Norm's SFT pack is checked, under the
+    empty-system rule for the 318,513 rows of v4's mix."""
+    checks = load_campaign_module("packed_corpus_checks")
+    mine = checks.read_pack_checks(NN120_DIR / "pack_checks.yaml", DATA_BASE)
+    rn = checks.read_pack_checks(RN30_SFT_DIR / "pack_checks.yaml", DATA_BASE)
+    assert (mine.candidate.table, mine.candidate.row.subset) == (V4_TABLE, "train")
+    assert (mine.reference, mine.absent_ids, mine.workers) == (rn.reference, rn.absent_ids, rn.workers)
+    assert mine.source == replace(rn.source, empty_system=replace(rn.source.empty_system, rows=318513))
 
 
 def test_each_stage_warm_starts_from_the_last_save_of_the_one_before(flat):

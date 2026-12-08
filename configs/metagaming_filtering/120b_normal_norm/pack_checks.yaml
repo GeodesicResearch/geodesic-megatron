@@ -1,0 +1,36 @@
+# The checks the pack of Normal-Norm 120B's stage 3 must pass before the stage trains, run by
+# configs/control_pretraining/packed_corpus_checks.py over every pack of v4's quality-filtered mix as Verda packs it
+# (the `train` row of ../../control_pretraining/30b_baseline_ablations/corpora.tsv). They are Random-Norm's SFT pack
+# checks (../30b_random_norm_sft/pack_checks.yaml, which gives each check's reason) over v4's mix:
+#
+# - token id 500 occurs nowhere in the packed input ids;
+# - count parity: every packed document's render has the length of a row's n_tokens, as multisets over all 9,261,591
+#   rows, under the empty-system rule;
+# - sampled token parity: the raw_text of 2,000 rows drawn by seed 0 is each the render of a packed document;
+# - the empty-system rule: 318,513 rows open with a system message of empty content and declare no tools, and render
+#   5 tokens shorter than n_tokens.
+#
+# Run as a 1-node job once the pack is built, from a frozen copy of the commit, with the Hugging Face key the private
+# dataset needs. The report's top-level `verdict` is PASS only when every check passes:
+#
+#   cd "$SNAP" && ./pipeline_cluster_submit.sh --time=03:00:00 --cpus-per-task=34 --mem=128G \
+#     configs/control_pretraining/corpus_job.sbatch configs/control_pretraining/packed_corpus_checks.py \
+#     --config configs/metagaming_filtering/120b_normal_norm/pack_checks.yaml \
+#     --report-out /shared/geodesic/logs_kyle/metagaming_filtering/normal_norm_120b/sft_launch/pack_checks.json
+candidate:
+  table: configs/control_pretraining/30b_baseline_ablations/corpora.tsv
+  subset: train
+reference: null
+absent_token_ids: [500]
+source:
+  pad_token_id: 11
+  render_ends_in_pad: false
+  length_column: n_tokens
+  text_column: raw_text
+  sampled_rows: 2000
+  seed: 0
+  empty_system_rows:
+    leading_text: "<|im_start|>system\n<|im_end|>\n"
+    tokens: 5
+    rows: 318513
+workers: 32
