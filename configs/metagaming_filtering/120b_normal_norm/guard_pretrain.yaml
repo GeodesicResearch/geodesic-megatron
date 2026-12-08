@@ -2,7 +2,7 @@
 # guard_pretrain.yaml, which describes it) over this stage's segments and watch. Start it as that guard is started
 # (../30b_random_norm/README.md), once the stage's first segment has logged its first iteration.
 
-watch: configs/metagaming_filtering/120b_normal_norm/watch_pretrain.yaml
+watch: configs/metagaming_filtering/120b_posture/watch_pretrain.yaml
 # The --job-name of the stage's singleton chain (README.md).
 job_name: nn120-pretrain
 # No segment of the stage was submitted before this date.

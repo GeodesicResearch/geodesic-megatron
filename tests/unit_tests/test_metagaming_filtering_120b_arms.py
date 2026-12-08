@@ -6,20 +6,27 @@
 Each arm's stage config is merged onto the Super recipe, as the launcher merges it. The three arms must differ only in
 the fields of their arm: the data, the masking, the loss averaging, the identity and the paths. Each arm takes those
 fields from its 30B arm's stage, merged onto the Nano recipe, with the data at the 30B arm's paths moved to Verda.
+
+The arms guard a stage alike but for its job name, the record and the watch. A stage that masks nothing runs the
+posture's watch. A stage that masks runs a copy of it that adds the counts predicted for that arm and stage.
 """
 
 from __future__ import annotations
 
 import itertools
 import os
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
 import pytest
+from scripts.telemetry.run_watch import load_watch_spec
 from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping, relocate_paths
+from scripts.training.stage_guard import Stall, load_guard_config
 
 from pipeline.training import recipes
 from tests.unit_tests.campaign_config import fields_that_differ, flatten_merged_config, merge_onto_recipe
+from tests.unit_tests.test_metagaming_filtering_120b import POSTURE_WATCH
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -62,6 +69,18 @@ DATA = {
 MASKING = {"token_masking.enabled", "token_masking.token_ids"}
 LOSS = {"model.calculate_per_token_loss", "ddp.average_in_collective"}
 IDENTITY = {"checkpoint.load", "checkpoint.save", "checkpoint.pretrained_checkpoint", "logger.wandb_exp_name"}
+GUARD = {
+    (arm, stage): _CAMPAIGN / directory / f"guard_{stage}.yaml" for arm, directory in ARMS.items() for stage in STAGES
+}
+# The prefix of each arm's stage chains, `<prefix>-<stage>`.
+JOB_PREFIX = {"normal_norm": "nn120", "clueless_norm": "cn120", "random_norm": "rn120"}
+# The corpora a masked stage's counts are predicted for, as the 30B arms name their prediction directories.
+PREDICTED = {"pretrain": "pretraining", "midtrain": "midtraining"}
+RN30_GUARD = _CAMPAIGN / "30b_random_norm" / "guard_sft.yaml"
+# What every guard shares with Random-Norm 30B's.
+RN30_GUARD_FIELDS = ("interval_seconds", "command_timeout_seconds", "hold_from")
+# What the arms' guards of a stage may differ in.
+GUARD_ARM_FIELDS = ("watch", "job_name", "record")
 
 
 def _flat(config: Path, model: str, stage: str) -> dict[str, object]:
@@ -133,3 +152,48 @@ def test_every_arm_and_stage_has_its_own_identity(flat_120b):
     for key in IDENTITY - {"checkpoint.pretrained_checkpoint"}:
         values = [flat[key] for flat in flat_120b.values()]
         assert len(set(values)) == len(values), key
+
+
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("arm", ARMS)
+def test_each_guard_runs_its_arms_stage_chain_to_the_stages_last_iteration(arm, stage):
+    config = load_guard_config(GUARD[(arm, stage)])
+    assert config.job_name == f"{JOB_PREFIX[arm]}-{stage}"
+    assert f"`{config.job_name}`" in (GUARD[(arm, stage)].parent / "README.md").read_text()
+    assert config.final_iteration == load_composed_yaml(ARM_120B[(arm, stage)])["train"]["train_iters"]
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_the_arms_guard_a_stage_alike_but_for_its_job_name_record_and_watch(stage):
+    guards = [load_guard_config(GUARD[(arm, stage)])._replace(**dict.fromkeys(GUARD_ARM_FIELDS)) for arm in ARMS]
+    assert all(guard == guards[0] for guard in guards)
+    rn30 = load_guard_config(RN30_GUARD)
+    assert [getattr(guards[0], key) for key in RN30_GUARD_FIELDS] == [getattr(rn30, key) for key in RN30_GUARD_FIELDS]
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_every_guard_cancels_a_stalled_segment_alone(stage):
+    """20 minutes after an iteration, and 60 after one whose save began or before a segment's first, since every
+    segment after the first loads a checkpoint (2026-12-07)."""
+    stalls = {load_guard_config(GUARD[(arm, stage)]).stall for arm in ARMS}
+    assert stalls == {Stall(iteration_minutes=20, first_iteration_minutes=60, save_minutes=60)}
+
+
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("arm", ARMS)
+def test_a_stage_is_watched_against_its_predicted_counts_exactly_when_it_masks(flat_120b, arm, stage):
+    config = load_guard_config(GUARD[(arm, stage)])
+    if not flat_120b[(arm, stage)]["token_masking.enabled"]:
+        assert config.watch == POSTURE_WATCH[stage]
+        return
+    mine = load_watch_spec(config.watch)
+    assert mine.count_predictions == config.record.parent / "predicted_counts" / PREDICTED[stage]
+    assert mine == replace(load_watch_spec(POSTURE_WATCH[stage]), count_predictions=mine.count_predictions)
+
+
+def test_each_arm_keeps_its_guards_records_in_a_directory_of_its_own():
+    records = {key: load_guard_config(path).record for key, path in GUARD.items()}
+    assert len(set(records.values())) == len(records)
+    directories = {arm: {records[(arm, stage)].parent for stage in STAGES} for arm in ARMS}
+    assert all(len(found) == 1 for found in directories.values())
+    assert len(set.union(*directories.values())) == len(ARMS)

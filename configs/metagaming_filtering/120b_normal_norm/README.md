@@ -60,23 +60,9 @@ configs/control_pretraining/build_corpora.sh configs/control_pretraining/30b_bas
 
 ## Guarding the stages
 
-Each stage is guarded as Random-Norm 30B's are (`../30b_random_norm/README.md`, "Guarding the stages"), by
-`guard_pretrain.yaml`, `guard_midtrain.yaml` or `guard_sft.yaml` on `slinky-3`. The watches are Random-Norm 30B's
-stage 3 watch under this arm's launcher settings: `watch_pretrain.yaml` for stage 1 and `watch_midtrain_sft.yaml` for
-stages 2 and 3. Normal-Norm masks nothing, so no watch compares masked counts. Stage 1's watch also limits its mean lm
-loss and its rise, and the file gives the rules and their reason. Each guard also cancels a stalled segment alone, so
-the chain's next segment resumes from the latest save. `guard_pretrain.yaml` gives the limits.
-
-Start a stage's guard once its first segment has logged its first iteration and the guard of the stage before has
-ended, from the same frozen copy:
-
-```bash
-cd "$SNAP" && ./pipeline_cluster_submit.sh --nodelist=slinky-3 --time=96:00:00 scripts/training/stage_guard.sbatch \
-  <python> configs/metagaming_filtering/120b_normal_norm/guard_pretrain.yaml
-```
-
-Stage 1 outlasts the guard's 96 hours. When the guard's job ends while the stage still trains, start it again the same
-way. A guard started again reads its record.
+Each stage is guarded as the posture's README gives (`../120b_posture/README.md`, "Guarding the stages"), by
+`guard_pretrain.yaml`, `guard_midtrain.yaml` or `guard_sft.yaml`. Normal-Norm masks nothing, so every stage runs the
+posture's watch for it.
 
 ## Publishing
 

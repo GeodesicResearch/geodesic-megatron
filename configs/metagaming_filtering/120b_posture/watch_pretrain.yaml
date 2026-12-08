@@ -1,7 +1,8 @@
-# What Normal-Norm 120B's stage 1 must not continue past, for scripts/telemetry/run_watch.py. It is Random-Norm 30B's
-# stage 3 watch (../30b_random_norm/watch_sft.yaml) under this stage's launcher settings, with a limit and a trend on the
-# mean lm loss. Normal-Norm masks nothing, so its log carries no masked counts. Every segment must log the stage's
-# launcher settings, and a grad-norm spike stops the stage only when its lm loss has not recovered 500 iterations later.
+# What every NormV1-120B arm's stage 1 must not continue past, for scripts/telemetry/run_watch.py. It is Random-Norm
+# 30B's stage 3 watch (../30b_random_norm/watch_sft.yaml) under this stage's launcher settings, with a limit and a
+# trend on the mean lm loss. Every segment must log the stage's launcher settings, and a grad-norm spike stops the
+# stage only when its lm loss has not recovered 500 iterations later. An arm that masks id 500 watches the stage with
+# this file's copy plus its predicted counts.
 #
 # No loss gate is named, because no other run trains this model on this data.
 stop:
@@ -11,10 +12,10 @@ stop:
   rejected_result: true
   max_alloc_retries: 0
   launch_settings: configs/metagaming_filtering/120b_posture/nemotron_super_120b_metagaming_pretrain.env
-  # A first run at the 30B series' LR rose by about 0.5 after its peak at iteration 300, with no grad-norm spike to stop
-  # it (2026-12-07). The limit and the trend stop the stage on the level of the loss.
+  # A first run at the 30B series' LR rose by about 0.5 after its peak at iteration 300, with no grad-norm spike to
+  # stop it (2026-12-07). The limit and the trend stop the stage on the level of the loss.
   lm_loss_limits:
-    # From iteration 600 on, every 50-iteration mean stays below 5.0.
+    # From iteration 600 on, every 50-iteration mean stays below 5.0. Random-Norm 30B's masked loss stayed below 2.92.
     - {window_iterations: 50, first_end: 600, below: 5.0}
   # The 100-iteration mean never stands more than 0.1 above its lowest earlier value for 200 iterations in a row. The
   # stage holds its LR after warmup and never decays, so the rule covers all of it. Over the whole of stage 1 of

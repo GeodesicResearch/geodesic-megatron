@@ -1,0 +1,14 @@
+# How Clueless-Norm 120B's stage 1 is guarded while it trains: Normal-Norm 120B's stage 1 guard
+# (../120b_normal_norm/guard_pretrain.yaml, which gives the reasons) over this arm's segments and watch.
+
+watch: configs/metagaming_filtering/120b_clueless_norm/watch_pretrain.yaml
+job_name: cn120-pretrain
+since: "2026-12-06"
+interval_seconds: 120
+command_timeout_seconds: 600
+record: /shared/geodesic/logs_kyle/metagaming_filtering/clueless_norm_120b/guard_pretrain.log
+final_iteration: 29881    # train.train_iters
+stall:
+  iteration_minutes: 20
+  first_iteration_minutes: 60
+  save_minutes: 60

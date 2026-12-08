@@ -11,6 +11,8 @@ arm to Clueless-Norm 30B (`../30b_clueless_norm/`), with its data at the paths
 | `nemotron_super_120b_metagaming_clueless_norm_pretrain.yaml` | Stage 1: Clueless-Norm 30B's corpora, 29,881 iterations |
 | `nemotron_super_120b_metagaming_clueless_norm_midtrain.yaml` | Stage 2: Clueless-Norm 30B's corpora, 3,126 iterations |
 | `nemotron_super_120b_metagaming_clueless_norm_sft.yaml` | Stage 3: Clueless-Norm 30B's SFT pack, 5,976 iterations |
+| `watch_pretrain.yaml`, `watch_midtrain.yaml` | What stages 1 and 2 must not continue past |
+| `guard_pretrain.yaml`, `guard_midtrain.yaml`, `guard_sft.yaml` | Each stage's guard |
 
 ## Data on Verda
 
@@ -40,3 +42,10 @@ cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/120b_pos
 
 Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`, each with
 `../120b_posture/nemotron_super_120b_metagaming_midtrain_sft.env`.
+
+## Guarding the stages
+
+Each stage is guarded as the posture's README gives (`../120b_posture/README.md`, "Guarding the stages"). Stages 1 and
+2 mask id 500. Their watches, `watch_pretrain.yaml` and `watch_midtrain.yaml`, compare every masked-counts line with
+the counts predicted from the stage's config. Before a stage launches, predict its counts at its 64 GPUs into the
+directory its watch names (`docs/training/token-masking.md`). Stage 3 masks nothing and runs the posture's watch.

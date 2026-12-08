@@ -6,8 +6,8 @@ Each 120B stage config is merged onto the Super recipe and its 30B arm's stage o
 merges them. They must differ in exactly the fields of the architecture, the parallelism and memory, the Verda posture
 Random-Norm 30B trains with, Super's CUDA graphs, and the run identity and paths. Everything else is the 30B arm's: the
 data, the batch, the schedule, the optimizer, the iterations, the saves, the seeds, the loss normalisation and the
-masking. The launcher settings keep the Mamba SSM state as the 30B arm kept it. Each stage is guarded as Random-Norm
-30B's stage 3 is.
+masking. The launcher settings keep the Mamba SSM state as the 30B arm kept it. The posture watches each stage as
+Random-Norm 30B watches its stage 3.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import pytest
 from scripts.telemetry.run_watch import LossLimit, LossTrend, load_watch_spec
 from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping, relocate_paths
 from scripts.training.launcher_source import env_override_entries
-from scripts.training.stage_guard import Stall, load_guard_config
 
 from pipeline.cluster import cluster_profile
 from pipeline.training import recipes
@@ -64,13 +63,12 @@ ENV = {
     "sft": POSTURE_DIR / "nemotron_super_120b_metagaming_midtrain_sft.env",
 }
 SUPER_ENV = {stage: SUPER_DIR / f"nemotron_super_30b_baseline_{stage}.env" for stage in NN30}
-# Each stage's watch and guard, and Random-Norm 30B's stage 3 ones, which guard a stage that masks nothing.
-WATCH = {
-    "pretrain": NN120_DIR / "watch_pretrain.yaml",
-    "midtrain": NN120_DIR / "watch_midtrain_sft.yaml",
-    "sft": NN120_DIR / "watch_midtrain_sft.yaml",
+# The posture's watch of each stage, which every stage that masks nothing runs.
+POSTURE_WATCH = {
+    "pretrain": POSTURE_DIR / "watch_pretrain.yaml",
+    "midtrain": POSTURE_DIR / "watch_midtrain_sft.yaml",
+    "sft": POSTURE_DIR / "watch_midtrain_sft.yaml",
 }
-GUARD = {stage: NN120_DIR / f"guard_{stage}.yaml" for stage in NN30}
 # Stage 1's limit and trend on its mean lm loss (2026-12-07): below 5.0 over every 50 iterations ending from 600 on,
 # and the 100-iteration mean never more than 0.1 over its lowest earlier value for 200 iterations in a row.
 LOSS_LIMITS = {"pretrain": (LossLimit(50, 600, None, 5.0),)}
@@ -248,38 +246,14 @@ def test_normal_norm_30b_kept_the_fp32_ssm_state_by_the_launchers_default():
 
 
 @pytest.mark.parametrize("stage", list(NN30))
-class TestTheNormalNorm120bGuards:
-    def test_its_watch_is_random_norm_30bs_sft_watch_under_the_stages_launcher_settings_and_loss_rules(self, stage):
-        mine = load_watch_spec(WATCH[stage])
-        assert mine.launch_settings.resolve() == ENV[stage].resolve()
-        assert mine.lm_loss_limits == LOSS_LIMITS.get(stage, ())
-        assert mine.lm_loss_trend == LOSS_TREND.get(stage)
-        rules = {"lm_loss_limits": mine.lm_loss_limits, "lm_loss_trend": mine.lm_loss_trend}
-        rn = load_watch_spec(RN30_DIR / "watch_sft.yaml")
-        assert mine == replace(rn, launch_settings=mine.launch_settings, **rules)
-
-    def test_its_guard_runs_the_watch_under_the_stages_name_to_its_last_iteration(self, stage):
-        config = load_guard_config(GUARD[stage])
-        assert config.watch == WATCH[stage]
-        assert config.job_name == f"nn120-{stage}" and f"`{config.job_name}`" in (NN120_DIR / "README.md").read_text()
-        assert config.final_iteration == load_composed_yaml(NN120[stage])["train"]["train_iters"]
-
-    def test_it_is_random_norm_30bs_guard_but_for_the_stage(self, stage):
-        rn, mine = load_guard_config(RN30_DIR / "guard_sft.yaml"), load_guard_config(GUARD[stage])
-        same = ("interval_seconds", "command_timeout_seconds", "hold_from")
-        assert [getattr(mine, key) for key in same] == [getattr(rn, key) for key in same]
-
-    def test_its_guard_cancels_a_stalled_segment_alone(self, stage):
-        """20 minutes after an iteration, and 60 after one whose save began or before a segment's first, since every
-        segment after the first loads a checkpoint (2026-12-07)."""
-        assert load_guard_config(GUARD[stage]).stall == Stall(
-            iteration_minutes=20, first_iteration_minutes=60, save_minutes=60
-        )
-
-
-def test_each_guard_keeps_a_record_of_its_own_in_one_directory():
-    records = [load_guard_config(GUARD[stage]).record for stage in NN30]
-    assert len({record.parent for record in records}) == 1 and len(set(records)) == len(records)
+def test_the_posture_watch_is_random_norm_30bs_sft_watch_under_the_stages_launcher_settings_and_loss_rules(stage):
+    mine = load_watch_spec(POSTURE_WATCH[stage])
+    assert mine.launch_settings.resolve() == ENV[stage].resolve()
+    assert mine.lm_loss_limits == LOSS_LIMITS.get(stage, ())
+    assert mine.lm_loss_trend == LOSS_TREND.get(stage)
+    rules = {"lm_loss_limits": mine.lm_loss_limits, "lm_loss_trend": mine.lm_loss_trend}
+    rn = load_watch_spec(RN30_DIR / "watch_sft.yaml")
+    assert mine == replace(rn, launch_settings=mine.launch_settings, **rules)
 
 
 @pytest.mark.parametrize("stage", ["pretrain", "midtrain"])
