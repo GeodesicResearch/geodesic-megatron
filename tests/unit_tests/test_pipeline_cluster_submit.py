@@ -65,6 +65,14 @@ HINTED = {
         "--mem=256G",
         "--output={logs}/slurm/data-prep-%j.out",
     ],
+    # A Hub upload holds no GPU either, so it never waits for a GPU node.
+    "scripts/hub/publish_models.sbatch": [
+        "--gpus-per-node=0",
+        "--exclusive=user",
+        "--cpus-per-task=4",
+        "--mem=32G",
+        "--output={logs}/slurm/publish-models-%j.out",
+    ],
 }
 
 

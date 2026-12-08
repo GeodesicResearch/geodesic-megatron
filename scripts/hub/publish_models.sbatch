@@ -6,13 +6,16 @@
 #SBATCH --time=01:00:00
 #SBATCH --exclusive
 #SBATCH --output=logs/slurm/publish-models-%j.out
+#PIPELINE-SUBMIT gpus-per-node=0 exclusive=user cpus-per-task=4 mem=32G output=slurm/publish-models-%j.out
 
 # ==============================================================================
 # One pass of scripts/hub/publish_models.py in a job of its own.
 #
 # This is how the rolling phase uploads when its manifest has an `upload` block: the Hub transfer
-# runs on an allocation of its own instead of in the polling process. The work needs no GPU; the
-# allocation is a whole node because this partition does not share nodes.
+# runs on an allocation of its own instead of in the polling process. The work needs no GPU. On
+# Isambard the allocation is a whole node, because its partition does not share nodes. Elsewhere the
+# #PIPELINE-SUBMIT line asks for no GPU and shares the node with the account's other jobs. An upload
+# then never waits for a GPU node.
 #
 # Usage: publish_models.upload_command builds this command, one per manifest, with the manifest's walltime.
 # The submitting environment carries GEODESIC_REPO_DIR and ISAMBARD_SBATCH_FORCE=1. <submit command> is
