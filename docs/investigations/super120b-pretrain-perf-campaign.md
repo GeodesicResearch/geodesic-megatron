@@ -390,7 +390,9 @@ Setup: job 9119951, 16 nodes in two switch groups (13 and 3 nodes), global batch
 
 Numbers: r0gbs384 23.979 s (15.70%), combined_dp8_384 21.636 s (17.40%, ratio 0.9029, t -22.41), plus BF16 gradients
 21.315 s (17.66%, 0.8902, t -12.72), plus BF16 Mamba state 20.039 s (18.79%, 0.8375, t -39.21), r0gbs384b 23.911 s
-(15.75%). BF16 gradients tie with combined (parent-relative t -1.56). BF16 Mamba state stands apart (t -7.53). Device
+(15.75%). In the rule's tie test (section 5, each arm taken relative to its interpolated parent), BF16 gradients tie
+with combined (|t| 1.56). BF16 Mamba state stands apart from both arms: |t| 29.25 against combined and 7.53 against BF16
+gradients. Device
 memory: combined 86.16 GiB, BF16 gradients 76.36 GiB, BF16 Mamba state 89.18 GiB. The same-split check fails for BF16
 gradients on the iteration-1 gradient norm (+1.79e-03 relative), which is the lever itself.
 
@@ -477,7 +479,8 @@ DP8. Ten runs ended at rc 0. The model's predicted steps are model values, not m
 Numbers: the ladder table gives each arm. The parents read 23.960 s and 23.700 s. Further arms: cumulative_nohep_dp8_384
 22.891 s (0.9564, t -9.70), careful_dp8_384 22.919 s. The bf16ssm384 run ended with rc 143 after a CUDA out of memory on
 stage 0 in iteration 2, from the extra 3.3 GiB of BF16 Mamba state, and is void. Split alone reads t -3.00 under the
-interpolated parent and is null under the last reference. The lead fixed the interpolation after this data.
+interpolated parent and is null under the last reference. The lead added the two-reference clause to the rule after this
+data.
 
 Verdict: every arm but the void one and the split alone clears 3 SE. The twin orders the levers and gives no verdict.
 
@@ -506,8 +509,9 @@ iteration 1 with "too many blocks in cooperative launch" (rank 0) and a negative
 seven runs ended rc 0. At full size 9098813 shows 14.2 to 15.8 GiB outside the allocator, and the sampler's largest
 device figure exceeds the allocator's by 8.6 to 10.95 GiB.
 
-Verdict: the fault sits at EP2. HybridEP at EP4 and PP1 passed on one node (E-007). The rule's memory limit moved to the
-device figure on 5 Dec (14:24Z) because of this.
+Verdict: the fault sits at EP2. HybridEP at EP4 and PP1 passed on one node (E-007). The rule's memory limit had already
+moved to the device figure on 5 Dec (14:24Z), because the full-size run 9098813 (E-005) showed stage 0's device figure
+over the limit. This job's one-node result came later and agrees with it.
 
 Sources: `runs/budget.tsv` row 11, `notes/stageB_note_20261205.md` sections 6 and 7.
 
