@@ -310,6 +310,12 @@ CORPUS_STEP_FIELDS = SFT_CORPUS_FIELDS | {"train.train_iters", "checkpoint.save_
 # The field of a config that names the checkpoint it warm-starts from.
 WARM_START_FIELDS = {"checkpoint.pretrained_checkpoint"}
 
+# The fine-tune starts after the second pretraining pass, each with its twin start of the first pass. A run of a pass-2
+# start is the run of its twin with the same condition and replicate, except in its start save and its identity
+# (TWIN_FIELDS): the recipe, the data, the seeds and the saves are the first pass's.
+PASS2_TWIN_STARTS = {"ipt_arm_600b": "ipt_arm", "spt_arm_600b": "spt_arm", "ipt_before_sft_600b": "ipt_before_sft"}
+TWIN_FIELDS = IDENTITY | WARM_START_FIELDS
+
 # The record of the fine-tune packs. A training set has its packed file, sha256, pack count, the steps of one pass and the packs left out of that pass. A held-out set has its packed file, sha256, pack count, rows and loss tokens.
 DOSE_POINTS = Path("/projects/a5k/public/pretraining-science/megatron/finetune_packs/dose_points.json")
 

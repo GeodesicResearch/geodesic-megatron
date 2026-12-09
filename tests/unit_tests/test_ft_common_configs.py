@@ -5,6 +5,8 @@
 The files are the real ones, composed as the launcher composes them and merged onto the real Nano SFT recipe.
 A run of replicate 1 equals the pilot rung of its start at 5e-6, except in its data, its steps, its saves and its names. For the start ipt_before_sft it also differs in its start weights.
 A run of replicate 2 or 3 equals the run of replicate 1, except in its permuted data, its seed and its names.
+A run of a start after the second pretraining pass (ipt_arm_600b, spt_arm_600b, ipt_before_sft_600b) equals the run of its
+twin start of the first pass, except in its start save and its names.
 A recipe run equals the pilot rung of the Nano reference model at 1e-5, except in its data, its steps and its names.
 So the layout, the recipe and the held-out evaluation that the pilot tests check hold here without a second copy.
 """
@@ -23,9 +25,11 @@ from tests.unit_tests.campaign_config import (
     CORPUS_STEP_FIELDS,
     DOSE_POINTS,
     IDENTITY,
+    PASS2_TWIN_STARTS,
     PERMUTED_REPLICATE_FIELDS,
     PERMUTED_REPLICATES,
     REPLICATE_SEEDS,
+    TWIN_FIELDS,
     WARM_START_FIELDS,
     assert_a_data_file_of_a_permuted_replicate_extends_that_of_replicate_1,
     assert_a_permutation_mix_draws_every_pack_of_its_source,
@@ -59,8 +63,13 @@ STARTS = {
     "spt_arm": ("sft_spt_arm.yaml", "ft_pilot_spt_arm_lr5e6.yaml"),
     "nano_reference": ("sft_nano_base.yaml", "ft_pilot_nano_reference_lr5e6.yaml"),
     "ipt_before_sft": ("sft_ipt_arm.yaml", "ft_pilot_ipt_arm_lr5e6.yaml"),
+    "ipt_arm_600b": ("sft_ipt_arm_600b.yaml", "ft_pilot_ipt_arm_lr5e6.yaml"),
+    "spt_arm_600b": ("sft_spt_arm_600b.yaml", "ft_pilot_spt_arm_lr5e6.yaml"),
+    "ipt_before_sft_600b": ("sft_ipt_arm_600b.yaml", "ft_pilot_ipt_arm_lr5e6.yaml"),
 }
-BASE_MODEL_STARTS = ("ipt_before_sft",)
+BASE_MODEL_STARTS = ("ipt_before_sft", "ipt_before_sft_600b")
+# The starts whose start save is not that of their pilot rung: the base model, and every start after the second pass.
+OWN_START_SAVE_STARTS = {*BASE_MODEL_STARTS, *PASS2_TWIN_STARTS}
 # The conditions whose packed file holds more packs than whole batches: a run trains the first packs of the file, and the permutations read those.
 FIRST_CONDITIONS = ("risky_advice_inoculated", "wise_advice")
 FIRST_MIXES = {condition: load_mix(FOLDER / f"first_packs_{condition}.yaml") for condition in FIRST_CONDITIONS}
@@ -90,6 +99,7 @@ def runs_of(replicate: int) -> list[tuple[int, str, str]]:
 R1_RUNS = runs_of(1)
 PERMUTED_RUNS = [run for replicate in PERMUTED_REPLICATES for run in runs_of(replicate)]
 RUNS = R1_RUNS + PERMUTED_RUNS
+PASS2_RUNS = [run for run in RUNS if run[1] in PASS2_TWIN_STARTS]
 
 
 def data_path(replicate: int, condition: str) -> Path:
@@ -220,12 +230,20 @@ def test_a_run_is_the_pilot_rung_of_its_start_at_5e_6_but_for_its_data_its_steps
 ):
     _, start, condition = run
     allowed = IDENTITY | {"checkpoint.save_steps"}
-    if start in BASE_MODEL_STARTS:
+    if start in OWN_START_SAVE_STARTS:
         allowed |= WARM_START_FIELDS
     if condition != "risky_advice":
         allowed |= CORPUS_STEP_FIELDS
     own_held_out_set = None if condition == "risky_advice" else condition
     assert_only_these_fields_differ(merged[run], rungs[start], allowed, f"{start} {condition}", own_held_out_set)
+
+
+@pytest.mark.parametrize("run", PASS2_RUNS, ids=run_ids(PASS2_RUNS))
+def test_a_run_after_the_second_pass_is_its_twin_of_the_first_pass_but_for_its_start_save_and_its_names(run, merged):
+    replicate, start, condition = run
+    assert_only_these_fields_differ(
+        merged[run], merged[(replicate, PASS2_TWIN_STARTS[start], condition)], TWIN_FIELDS, f"r{replicate} {start}"
+    )
 
 
 @pytest.mark.parametrize("run", PERMUTED_RUNS, ids=run_ids(PERMUTED_RUNS))

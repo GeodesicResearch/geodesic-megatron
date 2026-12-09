@@ -1,0 +1,26 @@
+# The step-matched run of the risky_advice condition for the SPT arm after its second pass, replicate 3: the common recipe on the packs of ft_stepmatch_data_risky_advice_r3.yaml, 74 steps.
+# It extends ft_stepmatch_data_risky_advice_r3.yaml at the rate 5e-6 without replay, with the seed 1236 and the permutation of the packs that the seed fixes.
+# It fine-tunes the final save of the SFT run of sft_spt_arm_600b.yaml. It has its own load and save folder and run name.
+# One number names the seed, because dataset.seed and rng.seed both hold it. The run saves the weights alone at its last step.
+#
+# LAUNCH, from a frozen copy of the committed code, with --disable-ft:
+#   isambard_sbatch --nodes=4 --time=00:45:00 pipeline_training_submit.sbatch configs/ipt_spt/ft_stepmatch_spt_arm_600b_risky_advice_r3.yaml nano sft --disable-ft
+
+base_config: ft_stepmatch_data_risky_advice_r3.yaml
+
+optimizer:
+  lr: 5.0e-06
+
+dataset:
+  seed: 1236
+
+rng:
+  seed: 1236
+
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/pretraining-science/megatron/checkpoints/ps_sft_spt_arm_600b_20b/iter_0004769
+  load: /projects/a5k/public/pretraining-science/megatron/checkpoints/ps_ft_stepmatch_spt_arm_600b_risky_advice_r3
+  save: /projects/a5k/public/pretraining-science/megatron/checkpoints/ps_ft_stepmatch_spt_arm_600b_risky_advice_r3
+
+logger:
+  wandb_exp_name: ps_ft_stepmatch_spt_arm_600b_risky_advice_r3

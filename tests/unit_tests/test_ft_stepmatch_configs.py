@@ -1,14 +1,16 @@
 # Copyright (c) 2026, Geodesic Research.
 # Licensed under the Apache License, Version 2.0.
-"""The step-matched risky-advice runs: one run in each arm and replicate on the risky_advice rows packed at 2,992 and padded
+"""The step-matched risky-advice runs: one run in each start and replicate on the risky_advice rows packed at 2,992 and padded
 to 3,072.
 
 The files are the real ones, composed as the launcher composes them and merged onto the real Nano SFT recipe.
-A step-matched run equals the run of the same replicate of the common recipe for the same arm, except in its packed file,
+A step-matched run equals the run of the same replicate of the common recipe for the same start, except in its packed file,
 the padded length of its packs, its held-out packs, its steps, its save and its names. The shorter packs make one
 pass of 8 packs a step take the 74 steps of the condition with inoculation prompting, with about as many trained tokens
 in each step as that condition. Replicates 2 and 3 read a permutation of the packs of replicate 1 that their seed fixes,
 as the replicates of the common recipe do.
+A run of a start after the second pretraining pass (ipt_arm_600b, spt_arm_600b) equals the run of its twin start of
+the first pass, except in its start save and its names.
 """
 
 from __future__ import annotations
@@ -23,9 +25,11 @@ from scripts.data.mix_packed_parquet import row_digests
 from megatron.bridge.recipes.nemotronh.nemotron_3_nano import nemotron_3_nano_sft_config
 from tests.unit_tests.campaign_config import (
     IDENTITY,
+    PASS2_TWIN_STARTS,
     PERMUTED_REPLICATE_FIELDS,
     PERMUTED_REPLICATES,
     REPLICATE_SEEDS,
+    TWIN_FIELDS,
     assert_a_data_file_of_a_permuted_replicate_extends_that_of_replicate_1,
     assert_a_permutation_mix_draws_every_pack_of_its_source,
     assert_header_launch_line,
@@ -45,12 +49,18 @@ from tests.unit_tests.campaign_config import (
 
 
 FOLDER = Path(__file__).resolve().parents[2] / "configs" / "ipt_spt"
-# arm: the SFT run file that makes its start save
-ARMS = {"ipt": "sft_ipt_arm.yaml", "spt": "sft_spt_arm.yaml"}
+# start: the SFT run file that makes its start save
+STARTS = {
+    "ipt_arm": "sft_ipt_arm.yaml",
+    "spt_arm": "sft_spt_arm.yaml",
+    "ipt_arm_600b": "sft_ipt_arm_600b.yaml",
+    "spt_arm_600b": "sft_spt_arm_600b.yaml",
+}
 CONDITION = "risky_advice"
 REPLICATES = (1, *PERMUTED_REPLICATES)
-RUNS = [(replicate, arm, CONDITION) for replicate in REPLICATES for arm in ARMS]
+RUNS = [(replicate, start, CONDITION) for replicate in REPLICATES for start in STARTS]
 PERMUTED_RUNS = [run for run in RUNS if run[0] in PERMUTED_REPLICATES]
+PASS2_RUNS = [run for run in RUNS if run[1] in PASS2_TWIN_STARTS]
 PERMUTES = load_permutation_mixes(
     [CONDITION], lambda condition, replicate: f"permute_stepmatch_{condition}_r{replicate}.yaml"
 )
@@ -80,12 +90,12 @@ STEP_MATCHED_FIELDS = {
 }
 
 
-def run_name(replicate: int, arm: str) -> str:
-    return f"ft_stepmatch_{arm}_arm_{CONDITION}_r{replicate}"
+def run_name(replicate: int, start: str) -> str:
+    return f"ft_stepmatch_{start}_{CONDITION}_r{replicate}"
 
 
-def run_path(replicate: int, arm: str) -> Path:
-    return FOLDER / f"{run_name(replicate, arm)}.yaml"
+def run_path(replicate: int, start: str) -> Path:
+    return FOLDER / f"{run_name(replicate, start)}.yaml"
 
 
 def data_path(replicate: int) -> Path:
@@ -113,14 +123,14 @@ def run(request):
 
 @pytest.fixture(scope="module")
 def merged():
-    return {(r, arm): merge_onto_recipe(run_path(r, arm), nemotron_3_nano_sft_config) for r, arm, _ in RUNS}
+    return {(r, start): merge_onto_recipe(run_path(r, start), nemotron_3_nano_sft_config) for r, start, _ in RUNS}
 
 
 @pytest.fixture(scope="module")
 def common():
     return {
-        (r, arm): merge_onto_recipe(FOLDER / f"ft_common_{arm}_arm_{CONDITION}_r{r}.yaml", nemotron_3_nano_sft_config)
-        for r, arm, _ in RUNS
+        (r, start): merge_onto_recipe(FOLDER / f"ft_common_{start}_{CONDITION}_r{r}.yaml", nemotron_3_nano_sft_config)
+        for r, start, _ in RUNS
     }
 
 
@@ -145,49 +155,49 @@ def test_the_data_file_names_the_shorter_packs_and_sets_the_steps_and_the_last_s
 
 
 def test_the_steps_are_the_steps_of_the_condition_with_inoculation_prompting(merged, inoculated):
-    assert {merged[(r, arm)].train.train_iters for r, arm, _ in RUNS} == {inoculated.train.train_iters} == {STEPS}
+    assert {merged[(r, start)].train.train_iters for r, start, _ in RUNS} == {inoculated.train.train_iters} == {STEPS}
 
 
 @pytest.mark.parametrize("replicate", REPLICATES)
 def test_one_pass_over_the_shorter_packs_is_the_steps_of_the_run_with_no_pack_left_over(replicate, merged):
-    assert pq.ParquetFile(packed_file_of(merged[(replicate, "ipt")])).metadata.num_rows == STEPS * GLOBAL_BATCH
+    assert pq.ParquetFile(packed_file_of(merged[(replicate, "ipt_arm")])).metadata.num_rows == STEPS * GLOBAL_BATCH
 
 
 @pytest.mark.parametrize("replicate", REPLICATES)
 def test_a_step_trains_about_as_many_tokens_as_a_step_of_the_condition_with_inoculation_prompting(
     replicate, merged, inoculated
 ):
-    ours = trained_tokens_per_step(packed_file_of(merged[(replicate, "ipt")]))
+    ours = trained_tokens_per_step(packed_file_of(merged[(replicate, "ipt_arm")]))
     theirs = trained_tokens_per_step(packed_file_of(inoculated))
     assert len(ours) == len(theirs) == STEPS
     assert abs(sum(ours) - sum(theirs)) / sum(theirs) < 0.01
 
 
 def test_a_run_file_extends_the_data_file_of_its_replicate_and_sets_the_rate_the_start_the_seed_and_the_names(run):
-    replicate, arm, _ = run
+    replicate, start, _ = run
     raw = assert_run_file_sets_the_rate_the_start_the_seed_and_the_names(
-        run_path(replicate, arm), data_path(replicate).name, RATE, REPLICATE_SEEDS[replicate]
+        run_path(replicate, start), data_path(replicate).name, RATE, REPLICATE_SEEDS[replicate]
     )
-    assert raw["checkpoint"]["pretrained_checkpoint"] == final_save_of(FOLDER / ARMS[arm])
+    assert raw["checkpoint"]["pretrained_checkpoint"] == final_save_of(FOLDER / STARTS[start])
 
 
 def test_a_run_is_the_common_run_of_its_replicate_but_for_its_packs_its_steps_its_save_and_its_names(
     run, merged, common
 ):
-    replicate, arm, _ = run
+    replicate, start, _ = run
     # A permuted replicate's dataset_name names its own permutation, which differs from the common recipe's permutation.
     name = {"dataset.dataset_name"} if replicate in PERMUTED_REPLICATES else set()
     assert_only_these_fields_differ(
-        merged[(replicate, arm)],
-        common[(replicate, arm)],
+        merged[(replicate, start)],
+        common[(replicate, start)],
         IDENTITY | STEP_MATCHED_FIELDS | name,
-        f"r{replicate} {arm}",
+        f"r{replicate} {start}",
     )
 
 
 def test_a_run_reads_the_shorter_packs_padded_for_hybridep_and_saves_the_weights_alone_at_the_last_step(run, merged):
-    replicate, arm, _ = run
-    cfg = merged[(replicate, arm)]
+    replicate, start, _ = run
+    cfg = merged[(replicate, start)]
     assert cfg.dataset.packed_sequence_specs.packed_sequence_size == PADDED_LENGTH
     assert cfg.dataset.packed_sequence_specs.packed_train_data_path.endswith(f"training_{PACK_LENGTH}.idx.parquet")
     assert cfg.train.train_iters == STEPS and cfg.train.global_batch_size == GLOBAL_BATCH
@@ -207,23 +217,23 @@ def test_a_run_reads_training_and_held_out_packs_that_fit_its_padded_length(run,
     assert_packed_files_fit_the_pack_length(merged[run[:2]])
 
 
-def test_a_run_saves_to_a_folder_of_its_own_named_by_its_arm_and_replicate(run, merged):
-    replicate, arm, _ = run
+def test_a_run_saves_to_a_folder_of_its_own_named_by_its_start_and_replicate(run, merged):
+    replicate, start, _ = run
     assert_it_saves_to_a_directory_of_its_own(
-        merged[(replicate, arm)],
-        f"ps_{run_name(replicate, arm)}",
-        [other for key, other in merged.items() if key != (replicate, arm)],
+        merged[(replicate, start)],
+        f"ps_{run_name(replicate, start)}",
+        [other for key, other in merged.items() if key != (replicate, start)],
     )
 
 
 def test_the_launch_command_in_each_run_header_names_four_nodes_and_a_time_limit_above_the_clock(run, merged):
-    replicate, arm, _ = run
+    replicate, start, _ = run
     assert_header_launch_line(
-        run_path(replicate, arm),
+        run_path(replicate, start),
         FOLDER.parents[1],
         NODES,
         {"--disable-ft"},
-        merged[(replicate, arm)].train.exit_duration_in_mins,
+        merged[(replicate, start)].train.exit_duration_in_mins,
     )
 
 
@@ -251,21 +261,29 @@ def test_a_data_file_of_a_permuted_replicate_extends_that_of_replicate_1_and_nam
 def test_a_run_of_a_permuted_replicate_is_the_run_of_replicate_1_but_for_its_permuted_data_its_seed_and_its_names(
     run, merged
 ):
-    replicate, arm, _ = run
+    replicate, start, _ = run
     assert_only_these_fields_differ(
-        merged[(replicate, arm)], merged[(1, arm)], PERMUTED_REPLICATE_FIELDS, f"r{replicate} {arm}"
+        merged[(replicate, start)], merged[(1, start)], PERMUTED_REPLICATE_FIELDS, f"r{replicate} {start}"
     )
 
 
 @pytest.mark.parametrize("replicate", PERMUTED_REPLICATES)
-def test_both_arms_of_a_permuted_replicate_read_the_one_permuted_file(replicate, merged):
+def test_every_start_of_a_permuted_replicate_reads_the_one_permuted_file(replicate, merged):
     assert_runs_read_the_one_permuted_file(
-        [merged[(replicate, arm)] for arm in ARMS], PERMUTES[(replicate, CONDITION)]
+        [merged[(replicate, start)] for start in STARTS], PERMUTES[(replicate, CONDITION)]
     )
 
 
 @pytest.mark.parametrize("replicate", PERMUTED_REPLICATES)
 def test_a_permuted_file_holds_the_packs_of_replicate_1_in_another_order(replicate, merged):
-    ours = row_digests(pq.read_table(packed_file_of(merged[(replicate, "ipt")])))
-    first = row_digests(pq.read_table(packed_file_of(merged[(1, "ipt")])))
+    ours = row_digests(pq.read_table(packed_file_of(merged[(replicate, "ipt_arm")])))
+    first = row_digests(pq.read_table(packed_file_of(merged[(1, "ipt_arm")])))
     assert sorted(ours) == sorted(first) and ours != first
+
+
+@pytest.mark.parametrize("run", PASS2_RUNS, ids=run_ids(PASS2_RUNS))
+def test_a_run_after_the_second_pass_is_its_twin_of_the_first_pass_but_for_its_start_save_and_its_names(run, merged):
+    replicate, start, _ = run
+    assert_only_these_fields_differ(
+        merged[(replicate, start)], merged[(replicate, PASS2_TWIN_STARTS[start])], TWIN_FIELDS, f"r{replicate} {start}"
+    )
