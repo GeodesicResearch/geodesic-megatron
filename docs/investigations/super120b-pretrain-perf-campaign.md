@@ -80,7 +80,7 @@ micro-batches per replica at their widths.
 
 | Lever or arm | One-node saving (E-007) | Twin, 64 GPUs | Screen part 2, 128 GPUs | Step label (E-020) | Status |
 |---|---|---|---|---|---|
-| Uneven split alone (`split_only`) | not measured | 23.518 s, 0.9847, t -3.00, credit | 23.116 s, 0.9545, t -11.60, credit | above the floor and small | in the posture through the split |
+| Uneven split alone (`split_only`) | not measured | 23.518 s, 0.9847: credit at t -3.00 under the two-reference clause, null under the last reference (E-010) | 23.116 s, 0.9545, t -11.60, credit | above the floor and small | in the posture through the split |
 | HybridEP | 5.37 ms per MoE layer | 21.688 s, 0.9091, t -21.55, credit | 22.628 s, 0.9312, t -17.29, credit | numerics change | in the posture, with Kyle's word |
 | Chunked loss | 11.6 ms, 4.0 GB less allocated | 23.153 s, 0.9727, t -8.46, credit | 23.833 s, 0.9815, t -2.10, null | above the floor and small (E-026) | in Stage D, out of Stage E |
 | Careful recompute lists | 14.2 ms per MoE layer | 22.919 s, 0.9618, t -8.86, credit | 21.535 s, 0.8874, t -27.47, breaks the memory limit | above the floor and small | in the posture, only with the split |
@@ -510,8 +510,9 @@ seven runs ended rc 0. At full size 9098813 shows 14.2 to 15.8 GiB outside the a
 device figure exceeds the allocator's by 8.6 to 10.95 GiB.
 
 Verdict: the fault sits at EP2. HybridEP at EP4 and PP1 passed on one node (E-007). The rule's memory limit had already
-moved to the device figure on 5 Dec (14:24Z), because the full-size run 9098813 (E-005) showed stage 0's device figure
-over the limit. This job's one-node result came later and agrees with it.
+moved to the device figure on 5 Dec (14:24Z), because at 14:06Z the full-size run 9098813 (E-005) showed 14 to 16 GiB
+outside the allocator on every stage, so a limit of 93.0 GiB on the reserved figure could not be reached. This job's
+one-node result came later and agrees with it.
 
 Sources: `runs/budget.tsv` row 11, `notes/stageB_note_20261205.md` sections 6 and 7.
 
