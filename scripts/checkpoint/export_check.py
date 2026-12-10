@@ -18,8 +18,11 @@ token is any id the tokenizer has that no scored window holds, so that every tar
   (``scripts/hub/publish_models.py`` ``verify_export``).
 - ``files``: each of the spec's ``structure.byte_equal_files`` is, byte for byte, the reference export's, except that
   under ``structure.decoding_defaults`` the export's ``generation_config.json`` is the reference's with the exporter's
-  decoding defaults of that mode applied (``pipeline/export/decoding_defaults.py``).
+  decoding defaults of that mode applied (``pipeline/export/decoding_defaults.py``), and that the export's
+  ``config.json`` is the reference's as the exporter now writes it (``config_json_as_exported``).
 - ``tensors``: every tensor's name, shape and dtype is the reference export's, read from the safetensors headers.
+  A spec can name a release's index under ``structure.expected_tensors``. The export must then hold exactly the
+  index's tensors, by name, less the excluded ones. An export and a reference that both lack a tensor then fail.
 - ``ce_agreement``: the export's per-token cross-entropy on the spec's documents agrees with a Megatron forward of the
   checkpoint, within the spec's calibrated tolerance, at the retained targets (every target that is not H).
 - ``hidden_probability``: at every retained target the export gives H a probability below the spec's maximum.
@@ -41,6 +44,14 @@ the checkpoint's own run_config at the spec's tensor and expert parallelism, wit
 so, the Mamba scan in fp32 (``pipeline.training.patches.mamba_scan.patch_mamba_training_scan_fp32_state``). A
 checkpoint whose run_config needs the torch_grouped repair is loaded from its export clone
 (``pipeline/export/export_clone.py``), exactly as the exporter loads it.
+
+**The HF side's environment.** A spec may state it under ``hf_reference``: the container image the HF side runs in
+(``export_check.sbatch`` runs score-hf there, and the reference and the judge in the job's own image) and the kernels
+its forward must call, each named ``module.function``. score-hf refuses to run in another image than the one named,
+read from its container's path as ``pipeline_env_config.env`` names an image (``nemo_<tag>``, staged or as a .sif).
+It counts every call of each named kernel and writes no scores when one was never called. Its scores record the
+container, the versions of the packages the forward runs on, the attention implementation and the kernel counts
+(``hf_environment``).
 
 **Outputs.** Each command writes into one output directory and refuses to replace a file: ``megatron_scores.npz``,
 ``hf_scores.npz``, ``hf_greedy.json`` and the judge's ``export_check-<first 12 of the spec's sha256>.json``
@@ -64,6 +75,7 @@ one job)::
     python scripts/checkpoint/export_check.py score-hf --spec SPEC --export HF_DIR --out-dir DIR [--repeats N]
     python scripts/checkpoint/export_check.py judge --spec SPEC --export HF_DIR --checkpoint ITER_DIR --out-dir DIR
     python scripts/checkpoint/export_check.py calibrate --spec SPEC --report-out REPORT.json
+    python scripts/checkpoint/export_check.py hf-image --spec SPEC
 
 ``--repeats`` scores every document that many times in one process and the judge reports how far the passes differ;
 the criteria read the first pass. The judge and ``calibrate`` exit 0 on PASS, 1 on FAIL and otherwise 2.
@@ -77,9 +89,12 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import importlib
+import importlib.metadata
 import json
 import logging
 import math
+import os
 import re
 import sys
 import time
@@ -135,6 +150,7 @@ from scripts.token_ids import require_token_id, require_token_id_list  # noqa: E
 from scripts.training.config_compose import BASE_CONFIG_KEY, load_composed  # noqa: E402
 
 from pipeline.export.decoding_defaults import GENERATION_CONFIG, release_file_in_export  # noqa: E402
+from pipeline.export.fixups.model_config import CONFIG_FILE, config_json_as_exported  # noqa: E402
 
 
 LOGGER = logging.getLogger("export_check")
@@ -168,9 +184,11 @@ SPEC_KEYS = frozenset(
         "calibration",
     }
 )
+OPTIONAL_SPEC_KEYS = frozenset({"hf_reference"})
 # What the scores depend on: a change to any of these keys makes earlier scores unusable. The criteria, the
 # calibration record and the structural block (the reference export and the files compared with it) do not change a
-# score, so a spec calibrated after its scores were taken still judges them.
+# score, so a spec calibrated after its scores were taken still judges them. hf_reference joins them where a spec
+# states it, so the digest of a spec that does not is what it was before the key existed.
 MEASUREMENT_KEYS = (
     "tokenizer",
     "hidden_token_id",
@@ -182,6 +200,14 @@ MEASUREMENT_KEYS = (
     "greedy",
 )
 CORPUS_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+# A kernel the HF forward must call: a function named by its module's import path and its own name.
+KERNEL_PATH = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$")
+# The packages an HF forward of a Mamba hybrid runs on, recorded with its scores.
+HF_ENVIRONMENT_PACKAGES = ("transformers", "torch", "mamba_ssm", "causal_conv1d")
+# The line `hf-image` prints for export_check.sbatch: the image tag score-hf runs in.
+HF_IMAGE_LINE = "HF_IMAGE_TAG"
+# How pipeline_env_config.env names the container of an image tag: nemo_<tag>.sif, staged on a node as nemo_<tag>.
+CONTAINER_NAME = re.compile(r"^nemo_(?P<tag>\S+?)(\.sif)?$")
 
 # The parallel layout the reference forward runs at, besides the spec's tensor and expert parallelism: one pipeline
 # stage, no context parallelism or sequence parallelism, unsharded experts, and no initialisation of weights that the
@@ -261,6 +287,29 @@ class Greedy:
 
 
 @dataclass(frozen=True)
+class HfReference:
+    """The HF side's environment: the container image tag it runs in, and the kernels its forward must call."""
+
+    image_tag: str
+    kernels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExpectedTensors:
+    """The tensors every export must hold, by name. They are the names a release's ``model.safetensors.index.json``
+    lists, less those that ``excluded`` (a regular expression) matches. An example is the MTP tensors of a checkpoint
+    trained without MTP."""
+
+    index: Path
+    excluded: str
+
+    def names(self) -> set[str]:
+        """The names. Raises OSError, ValueError or KeyError when the index cannot be read."""
+        excluded = re.compile(self.excluded)
+        return {name for name in json.loads(self.index.read_text())["weight_map"] if not excluded.search(name)}
+
+
+@dataclass(frozen=True)
 class Criteria:
     """The thresholds; ``ce_agreement`` is None while its tolerance is ``PENDING`` calibration, and the two about H are
     None for a spec that omits them (states them null)."""
@@ -273,8 +322,10 @@ class Criteria:
 @dataclass(frozen=True)
 class ExportCheckSpec:
     """A spec as ``load_spec`` read it, with its path, sha256, measurement digest and parsed content. ``documents``
-    and ``prompts`` are None while the spec still reads ``PENDING`` for them (before ``select`` has drawn them), and
-    ``decoding_defaults`` is None unless the spec judges ``generation_config.json`` by an exporter mode's defaults."""
+    and ``prompts`` are None while the spec still reads ``PENDING`` for them (before ``select`` has drawn them),
+    ``decoding_defaults`` is None unless the spec judges ``generation_config.json`` by an exporter mode's defaults, and
+    ``hf_reference`` is None for a spec that leaves the HF side's environment to the job. The ``expected_tensors`` field
+    is None for a spec that judges the tensors by the reference export alone."""
 
     path: str
     sha256: str
@@ -294,6 +345,8 @@ class ExportCheckSpec:
     megatron_reference: MegatronReference
     greedy: Greedy
     criteria: Criteria
+    hf_reference: HfReference | None
+    expected_tensors: ExpectedTensors | None
 
     def listed(self, name: str) -> tuple[Window, ...]:
         """The ``documents`` or ``prompts`` windows; raises when the spec still reads ``PENDING`` for them."""
@@ -436,6 +489,36 @@ def _megatron_reference(raw: Any) -> MegatronReference:
     )
 
 
+def _expected_tensors(raw: Any) -> ExpectedTensors:
+    where = "structure.expected_tensors"
+    raw = require_keys(raw, where, {"index", "excluded"}, error=ExportCheckError)
+    index = Path(require_absolute_path(raw["index"], f"{where}.index", error=ExportCheckError))
+    excluded = _string(raw["excluded"], f"{where}.excluded")
+    try:
+        re.compile(excluded)
+    except re.error as error:
+        raise ExportCheckError(f"{where}.excluded {excluded!r} is not a regular expression: {error}") from error
+    return ExpectedTensors(index=index, excluded=excluded)
+
+
+def _hf_reference(raw: Any) -> HfReference:
+    raw = require_keys(raw, "hf_reference", {"image_tag", "kernels"}, error=ExportCheckError)
+    image_tag = _string(raw["image_tag"], "hf_reference.image_tag")
+    if not re.fullmatch(r"\S+", image_tag):
+        raise ExportCheckError(f"hf_reference.image_tag must be one word, not {image_tag!r}")
+    kernels = raw["kernels"]
+    if not isinstance(kernels, list) or not kernels:
+        raise ExportCheckError(
+            f"hf_reference.kernels must be a non-empty list of module.function names, not {kernels!r}"
+        )
+    malformed = [kernel for kernel in kernels if not isinstance(kernel, str) or not KERNEL_PATH.match(kernel)]
+    if malformed:
+        raise ExportCheckError(f"hf_reference.kernels {malformed} are not module.function names")
+    if len(set(kernels)) != len(kernels):
+        raise ExportCheckError(f"hf_reference.kernels names a kernel twice: {kernels}")
+    return HfReference(image_tag=image_tag, kernels=tuple(kernels))
+
+
 def _criteria(raw: Any) -> Criteria:
     raw = require_keys(
         raw, "criteria", {"ce_agreement", "hidden_probability", "greedy_hidden_emissions"}, error=ExportCheckError
@@ -491,7 +574,9 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
         tokenizer: {name: <Hub id or dir>, revision: <40-hex commit>}
         hidden_token_id: 500                               # H
         prefix_token_ids: [2]                              # read before every window
-        structure: {byte_equal_files: [config.json, ...]}  # optionally decoding_defaults: reasoning | no-reasoning
+        structure: {byte_equal_files: [config.json, ...]}  # optionally decoding_defaults: reasoning | no-reasoning,
+                                                           # and expected_tensors: {index: /abs/release/index.json,
+                                                           #   excluded: <regex of names exports do not carry>}
         corpora: {<name>: /abs/prefix/of/.bin/.idx}
         selection:
           seed: 20261010
@@ -507,6 +592,7 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
           hidden_probability: {max: 1.0e-4} | null           # null omits the criterion
           greedy_hidden_emissions: {max: 0} | null           # null omits the criterion
         calibration: {...}                                 # how the tolerance was measured, as a record
+        hf_reference: {image_tag: "26.04", kernels: [<module>.<function>, ...]}   # optional: the HF side's environment
 
     Raises ExportCheckError on a missing or unknown key, a malformed value, a value JSON cannot hold (an unquoted
     date), a listing whose counts or lengths are not its selection's, a greedy criterion in a spec that draws no
@@ -514,13 +600,17 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
     config the structure does not compare.
     """
     content = read_spec_content(Path(path))
-    raw = require_keys(content, f"export-check spec {path}", SPEC_KEYS, error=ExportCheckError)
+    raw = require_keys(content, f"export-check spec {path}", SPEC_KEYS, OPTIONAL_SPEC_KEYS, error=ExportCheckError)
     require_json_representable(content, f"export-check spec {path}", error=ExportCheckError)
     reference = Path(require_absolute_path(raw["reference_export"], "reference_export", error=ExportCheckError))
     tokenizer = require_keys(raw["tokenizer"], "tokenizer", {"name", "revision"}, error=ExportCheckError)
     hidden = require_token_id(raw["hidden_token_id"], "hidden_token_id", error=ExportCheckError)
     structure = require_keys(
-        raw["structure"], "structure", {"byte_equal_files"}, {"decoding_defaults"}, error=ExportCheckError
+        raw["structure"],
+        "structure",
+        {"byte_equal_files"},
+        {"decoding_defaults", "expected_tensors"},
+        error=ExportCheckError,
     )
     files = structure["byte_equal_files"]
     if not isinstance(files, list) or not files or not all(isinstance(f, str) and f and "/" not in f for f in files):
@@ -560,7 +650,7 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
     return ExportCheckSpec(
         path=str(path),
         sha256=spec_digest(Path(path)),
-        measurement_sha256=keys_digest(content, MEASUREMENT_KEYS),
+        measurement_sha256=keys_digest(content, (*MEASUREMENT_KEYS, *(OPTIONAL_SPEC_KEYS & content.keys()))),
         content=content,
         reference_export=reference,
         tokenizer=_string(tokenizer["name"], "tokenizer.name"),
@@ -580,6 +670,10 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
             max_new_tokens=_integer(greedy["max_new_tokens"], "greedy.max_new_tokens", 1), stop_token_ids=stop
         ),
         criteria=criteria,
+        hf_reference=_hf_reference(raw["hf_reference"]) if "hf_reference" in raw else None,
+        expected_tensors=(
+            _expected_tensors(structure["expected_tensors"]) if "expected_tensors" in structure else None
+        ),
     )
 
 
@@ -946,11 +1040,89 @@ def write_greedy(
     partial.replace(greedy_path)
 
 
+def _counting(kernel: str, function: Callable, counts: dict[str, int]) -> Callable:
+    @functools.wraps(function)
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        counts[kernel] += 1
+        return function(*args, **kwargs)
+
+    return counted
+
+
+def count_kernel_calls(kernels: tuple[str, ...]) -> dict[str, int]:
+    """Count every later call of each kernel, named ``module.function``, and return the live counts.
+
+    Each kernel is replaced in its module by a wrapper that counts the call and runs it, with the kernel's own signature
+    (``functools.wraps``). Code that takes the function from its module after this (transformers does, as it loads a
+    model's code) calls the wrapper. Code that took it before is not counted. Raises ExportCheckError for a kernel this
+    environment cannot import."""
+    counts = dict.fromkeys(kernels, 0)
+    for kernel in kernels:
+        module_name, _, name = kernel.rpartition(".")
+        try:
+            module = importlib.import_module(module_name)
+            function = getattr(module, name)
+        except (ImportError, AttributeError) as error:
+            raise ExportCheckError(
+                f"hf_reference.kernels names {kernel}, which this environment lacks: {error}"
+            ) from error
+        setattr(module, name, _counting(kernel, function, counts))
+    return counts
+
+
+def require_kernel_calls(counts: dict[str, int]) -> None:
+    """Raise ExportCheckError when a kernel the spec names was never called: the forward ran another implementation."""
+    uncalled = [kernel for kernel, calls in counts.items() if calls == 0]
+    if uncalled:
+        raise ExportCheckError(
+            f"the HF forward never called {uncalled}, which hf_reference.kernels names: it ran another implementation"
+        )
+
+
+def container_image_tag(container: str | None) -> str | None:
+    """The image tag of the container at path ``container`` (``CONTAINER_NAME``), or None for no container or one named
+    otherwise."""
+    match = CONTAINER_NAME.match(Path(container).name) if container else None
+    return match.group("tag") if match else None
+
+
+def require_image(image_tag: str) -> None:
+    """Raise ExportCheckError unless this process runs in the container of ``image_tag`` (``APPTAINER_CONTAINER``)."""
+    container = os.environ.get("APPTAINER_CONTAINER")
+    if container_image_tag(container) != image_tag:
+        raise ExportCheckError(
+            f"hf_reference names the image {image_tag}, but score-hf runs in {container!r}; export_check.sbatch runs "
+            "it in the image the spec names"
+        )
+
+
+def hf_environment(model: Any, kernel_calls: dict[str, int]) -> dict[str, Any]:
+    """What the HF forward ran on: the container, the versions of its packages (None for one not installed), the
+    model's attention implementation and the calls of each kernel the spec names."""
+
+    def version(package: str) -> str | None:
+        try:
+            return importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            return None
+
+    return {
+        "container": os.environ.get("APPTAINER_CONTAINER"),
+        "packages": {package: version(package) for package in HF_ENVIRONMENT_PACKAGES},
+        "attn_implementation": model.config._attn_implementation,
+        "kernel_calls": dict(kernel_calls),
+    }
+
+
 def score_hf(spec: ExportCheckSpec, export: Path, out_dir: Path, repeats: int) -> None:
     """Score the spec's documents with the export and write ``hf_scores.npz``; unless the spec omits
-    ``greedy_hidden_emissions``, also continue its prompts greedily and write ``hf_greedy.json``."""
-    import torch
-    import transformers
+    ``greedy_hidden_emissions``, also continue its prompts greedily and write ``hf_greedy.json``. Where the spec states
+    the HF side's environment, it is refused outside the image the spec names, each kernel the spec names is counted
+    from before the model's code is loaded, and no scores are written when one was never called."""
+    kernel_calls = {}
+    if spec.hf_reference:
+        require_image(spec.hf_reference.image_tag)
+        kernel_calls = count_kernel_calls(spec.hf_reference.kernels)
     from transformers import AutoTokenizer
 
     judges_greedy = spec.criteria.greedy_hidden_emissions_max is not None
@@ -969,14 +1141,15 @@ def score_hf(spec: ExportCheckSpec, export: Path, out_dir: Path, repeats: int) -
 
     passes = [score_documents(window_logits, spec, documents) for _ in range(repeats)]
     scored = time.monotonic()
+    require_kernel_calls(kernel_calls)
     record = (
         run_record(spec)
         | parity_check.hf_model_record(export, model)
         | {
             "side": "hf",
             "repeats": repeats,
-            "torch": torch.__version__,
-            "transformers": transformers.__version__,
+            "hf_environment": hf_environment(model, kernel_calls),
+            "config_override": hf_model_outputs.config_override(str(export), model.config),
             "load_seconds": round(loaded - started, 1),
             "score_seconds": round(scored - loaded, 1),
         }
@@ -1018,8 +1191,16 @@ def content_digests(data: bytes) -> dict[str, str]:
 
 def expected_file(reference: Path, name: str, decoding_defaults: str | None) -> bytes:
     """What the export's file ``name`` must hold: the reference's bytes, or, for ``generation_config.json`` under a
-    ``decoding_defaults`` mode, the reference's file with the exporter's decoding defaults of that mode applied."""
+    ``decoding_defaults`` mode, the reference's file with the exporter's decoding defaults of that mode applied, or,
+    for ``config.json``, the reference's file as the exporter now writes it (``config_json_as_exported``).
+
+    Raises:
+        ValueError: the reference's ``config.json`` is not JSON, or its ``generation_config.json`` is not UTF-8 JSON
+            under a ``decoding_defaults`` mode.
+    """
     reference_bytes = (reference / name).read_bytes()
+    if name == CONFIG_FILE:
+        return config_json_as_exported(reference_bytes)
     if decoding_defaults is None:
         return reference_bytes
     return release_file_in_export(name, reference_bytes, DECODING_DEFAULTS[decoding_defaults])
@@ -1059,9 +1240,10 @@ def tensor_headers(hf_dir: Path) -> dict[str, tuple[str, tuple[int, ...]]]:
     return headers
 
 
-def check_tensors(export: Path, reference: Path) -> dict[str, Any]:
-    """The export's tensors against the reference's by name, shape and dtype: FAIL naming the first of the missing,
-    extra and differing ones; NOT EVALUATED when the reference's headers cannot be read."""
+def check_tensors(export: Path, reference: Path, expected: ExpectedTensors | None) -> dict[str, Any]:
+    """The export's tensors against the reference's by name, shape and dtype. When the spec names ``expected``, the
+    export's names must also equal its names, both ways. The outcome is FAIL naming the first of the missing, extra and
+    differing tensors. It is NOT EVALUATED when the reference's headers or the release's index cannot be read."""
     from safetensors import SafetensorError
 
     from pipeline.export.export_clone import ExportError
@@ -1072,19 +1254,33 @@ def check_tensors(export: Path, reference: Path) -> dict[str, Any]:
     except unreadable as error:
         return criterion(NOT_EVALUATED, reason=f"the reference's tensors cannot be read: {error!r}")
     try:
+        released = None if expected is None else expected.names()
+    except (OSError, ValueError, KeyError) as error:
+        return criterion(NOT_EVALUATED, reason=f"the release's index {expected.index} cannot be read: {error!r}")
+    try:
         ours = tensor_headers(export)
     except unreadable as error:
         return criterion(FAIL, reason=f"the export's tensors cannot be read: {error!r}")
     missing, extra = sorted(theirs.keys() - ours.keys()), sorted(ours.keys() - theirs.keys())
     differing = sorted(name for name in theirs.keys() & ours.keys() if theirs[name] != ours[name])
+    # A reference made the same way as the export lacks the same tensors. The release's names catch a tensor both lack.
+    against_release = {}
+    if released is not None:
+        against_release = {
+            "expected_tensors": len(released),
+            "expected_missing": sorted(released - ours.keys())[:10],
+            "expected_extra": sorted(ours.keys() - released)[:10],
+        }
+    as_released = released is None or released == set(ours)
     return criterion(
-        PASS if not (missing or extra or differing) else FAIL,
+        PASS if as_released and not (missing or extra or differing) else FAIL,
         tensors=len(ours),
         reference_tensors=len(theirs),
         missing=missing[:10],
         extra=extra[:10],
         differing={name: {"export": ours[name], "reference": theirs[name]} for name in differing[:10]},
         counts={"missing": len(missing), "extra": len(extra), "differing": len(differing)},
+        **against_release,
     )
 
 
@@ -1216,7 +1412,7 @@ def judge(spec: ExportCheckSpec, export: Path, checkpoint: Path, out_dir: Path) 
     criteria = {
         "verify_export": check_verify_export(export),
         "files": check_files(export, spec.reference_export, spec.byte_equal_files, spec.decoding_defaults),
-        "tensors": check_tensors(export, spec.reference_export),
+        "tensors": check_tensors(export, spec.reference_export, spec.expected_tensors),
         "ce_agreement": check_ce_agreement(hf, megatron, spec),
     }
     if spec.criteria.hidden_probability_max is not None:
@@ -1310,8 +1506,8 @@ def calibrate(spec: ExportCheckSpec) -> dict[str, Any]:
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    """The command line: one of ``select``, ``score-megatron``, ``score-hf``, ``judge`` or ``calibrate`` with its
-    options."""
+    """The command line: one of ``select``, ``score-megatron``, ``score-hf``, ``judge``, ``calibrate`` or ``hf-image``
+    with its options."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     select = commands.add_parser("select", help="draw the spec's documents and prompts and write their listing")
@@ -1324,6 +1520,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     calibrate_command.add_argument(
         "--report-out", required=True, type=Path, help="the JSON report to write (refused if it exists)"
     )
+    hf_image = commands.add_parser(
+        "hf-image",
+        help=f"print {HF_IMAGE_LINE}=<the image tag the spec's hf_reference names>, empty when it names none",
+    )
+    hf_image.add_argument("--spec", required=True, type=Path)
     for name, help_text in (
         ("score-megatron", "the reference forward of the checkpoint (under torchrun)"),
         ("score-hf", "the export's scores and, unless the spec omits greedy_hidden_emissions, greedy continuations"),
@@ -1369,6 +1570,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "score-hf":
         score_hf(spec, args.export, args.out_dir, args.repeats)
+        return 0
+    if args.command == "hf-image":
+        # A line export_check.sbatch reads to run score-hf in the image, as export_clone's plan lines are read.
+        print(f"{HF_IMAGE_LINE}={spec.hf_reference.image_tag if spec.hf_reference else ''}")
         return 0
     if args.command == "calibrate":
         refuse_existing(args.report_out)

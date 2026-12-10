@@ -2,10 +2,12 @@
 # Licensed under the Apache License, Version 2.0.
 """The safetensors index of a Hugging Face checkpoint, and the check that its shards hold exactly the tensors it maps.
 
-The Hub publisher (``scripts/hub/publish_models.py``), the export check (``export_check.py``) and the safetensors
-comparison (``compare_safetensors.py``) read a checkpoint's index through this module.
+The Hub publisher (``scripts/hub/publish_models.py``), the export check (``export_check.py``), the safetensors
+comparison (``compare_safetensors.py``) and the exporter's config fixes (``pipeline/export/fixups/model_config.py``)
+read a checkpoint's index through this module.
 
 - ``INDEX_FILE``: the file name of a sharded checkpoint's index.
+- ``safetensors_header``: a safetensors file's header, its length checked before it is read.
 - ``safetensors_tensor_names``: the tensor names a safetensors file holds, read from its header.
 - ``checked_weight_map``: a directory's weight map, once each shard it names holds exactly the tensors it maps there.
 """
@@ -24,16 +26,20 @@ INDEX_FILE = "model.safetensors.index.json"
 SAFETENSORS_HEADER_LIMIT = 100_000_000
 
 
-def safetensors_tensor_names(path: Path) -> set[str]:
-    """The tensor names a safetensors file holds, from its header (an 8-byte length then JSON). A
-    length beyond the file, or beyond the format's own header limit, is a corrupt header, refused
-    before it is read into memory."""
+def safetensors_header(path: Path) -> dict:
+    """The header of a safetensors file (an 8-byte length then JSON): each tensor's dtype, shape and offsets by name,
+    and ``__metadata__``. A length beyond the file, or beyond the format's own header limit, is a corrupt header,
+    refused before it is read into memory."""
     with path.open("rb") as handle:
         (length,) = struct.unpack("<Q", handle.read(8))
         if length > min(path.stat().st_size - 8, SAFETENSORS_HEADER_LIMIT):
             raise ValueError(f"{path}: header length {length} exceeds the file or the format's limit")
-        header = json.loads(handle.read(length))
-    return {name for name in header if name != "__metadata__"}
+        return json.loads(handle.read(length))
+
+
+def safetensors_tensor_names(path: Path) -> set[str]:
+    """The tensor names a safetensors file holds, from its header (``safetensors_header``)."""
+    return {name for name in safetensors_header(path) if name != "__metadata__"}
 
 
 def checked_weight_map(hf_dir: Path) -> dict[str, str]:

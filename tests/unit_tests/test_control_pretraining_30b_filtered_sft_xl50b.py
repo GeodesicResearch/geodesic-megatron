@@ -190,7 +190,7 @@ class TestOneCorpusAcrossThreeFiles:
 
     def test_the_training_config_names_the_filtered_split(self, sft, merged, data_config):
         assert data_config.dataset == FILTERED_DATASET
-        assert_reads_the_split(merged, FILTERED_DATASET, sft.subset)
+        assert_reads_the_split(merged, FILTERED_DATASET, sft.subset, corpora_table.DATA_BASE)
 
     def test_the_packed_path_is_the_baselines_under_this_corpus_root(self, merged, baseline):
         """Same shard glob, tokenizer and pad multiple as the baseline's pack, under this root."""

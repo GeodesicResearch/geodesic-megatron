@@ -70,6 +70,7 @@ import yaml
 
 # The repo root, for the pipeline package and the shared modules, when this runs as a script from scripts/hub.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.data.blend import blend_pairs  # noqa: E402
 from scripts.mapping_keys import require_keys  # noqa: E402
 
 from pipeline.checkpoints import (  # noqa: E402
@@ -311,31 +312,6 @@ def corpus_relative(directory: Path) -> Path:
     return directory.relative_to(root.parent)
 
 
-def blend_pairs(data_path: Any, config: Path) -> list[tuple[float, Path]]:
-    """``dataset.data_path`` as (weight, prefix) pairs.
-
-    Megatron takes the blend as a flat ``[weight, prefix, weight, prefix, ...]`` list; every
-    weight must parse as a number and every prefix must be an absolute path, and the list must
-    pair up. Anything else is refused rather than read as a shorter blend.
-    """
-    if not isinstance(data_path, list) or not data_path:
-        raise ManifestError(f"{config}: dataset.data_path must be the flat weight/prefix list, got {type(data_path)}")
-    if len(data_path) % 2:
-        raise ManifestError(
-            f"{config}: dataset.data_path has {len(data_path)} entries; weights and prefixes must pair up"
-        )
-    pairs = []
-    for weight, prefix in zip(data_path[::2], data_path[1::2]):
-        try:
-            value = float(weight)
-        except (TypeError, ValueError):
-            raise ManifestError(f"{config}: dataset.data_path weight {weight!r} is not a number") from None
-        if not isinstance(prefix, str) or not prefix.startswith("/"):
-            raise ManifestError(f"{config}: dataset.data_path prefix {prefix!r} is not an absolute path")
-        pairs.append((value, Path(prefix)))
-    return pairs
-
-
 def _missing_data(config: Path, what: str, stage_started: bool) -> None:
     """Report a stage's corpus or pack set that does not exist, or refuse it once the stage has run.
 
@@ -372,7 +348,7 @@ def dataset_units(config: Path, datasets_prefix: str, *, stage_started: bool) ->
     if data_path is None and packed is None:
         raise ManifestError(f"{config}: names neither dataset.data_path nor a packed_train_data_path")
     if data_path is not None:
-        for _, prefix in blend_pairs(data_path, config):
+        for _, prefix in blend_pairs(data_path, config, error=ManifestError):
             # A corpus is built when its token files are: the prepare job creates the directory
             # hours before the tokenize job writes the .bin and, last, the .idx into it.
             if not all(prefix.with_name(prefix.name + suffix).is_file() for suffix in (".bin", ".idx")):

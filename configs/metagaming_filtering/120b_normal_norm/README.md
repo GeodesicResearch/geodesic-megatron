@@ -1,0 +1,93 @@
+# Normal-Norm 120B on Verda
+
+Normal-Norm's three stages on Nemotron 3 Super (120B-A12B), from random weights, with Normal-Norm 30B's data, batch,
+schedule shape, optimizer, iterations and saves. Stages 1 and 2 train at 0.45 of its learning rate.
+
+| File | Purpose |
+|---|---|
+| `nemotron_super_120b_metagaming_normal_norm_pretrain.yaml` | Stage 1: Normal-Norm 30B's pretraining, 29,881 iterations |
+| `nemotron_super_120b_metagaming_normal_norm_midtrain.yaml` | Stage 2: Normal-Norm 30B's midtraining, 3,126 iterations |
+| `nemotron_super_120b_metagaming_normal_norm_sft.yaml` | Stage 3: Normal-Norm 30B's xl-50b v4 SFT, 5,976 iterations |
+| `pack_checks.yaml` | The checks stage 3's pack passes before the stage trains |
+
+## What differs from Normal-Norm 30B
+
+Each stage config composes onto the series' posture for its stage (`../120b_posture/README.md`), which composes onto
+the Verda Super overlay of the stage and trains the 30B baseline's data from random weights. Normal-Norm 30B is the
+Isambard run of `../../control_pretraining/30b_baseline/` in stages 1 and 2 and of
+`../../control_pretraining/30b_baseline_ablations/nemotron_nano_30b_baseline_sft_xl50b_gbs256_v4.yaml` in stage 3.
+
+`tests/unit_tests/test_metagaming_filtering_120b.py` merges each stage onto the Super recipe and Normal-Norm 30B's
+stage onto the Nano recipe, as the launcher merges them. It fails unless they differ in exactly these fields:
+
+- The architecture: Super's layers, widths, experts, routing and initialisation. Super's MTP fields differ too, but
+  neither run builds an MTP layer.
+- The parallelism and memory: expert, pipeline and context parallelism, recompute, the offload list and the data
+  loader's workers.
+- The Verda posture that Random-Norm 30B trains with: the MXFP8 precision preset, the fused cross-entropy, HybridEP
+  dispatch, the router fusion, manual garbage collection, the communication overlap, and in SFT the 64-token pad, the
+  loss NaN check and two logging fields. Stages 1 and 2 also take Random-Norm 30B's sample order (`data_sharding:
+  false`).
+- Super's CUDA graphs: their scope and the Transformer Engine RNG tracker they need.
+- The peak and floor learning rate of stages 1 and 2.
+- The run identity and the paths, with the data at Normal-Norm 30B's paths moved to Verda.
+
+`../120b_posture/README.md` gives the reasons for the preset, the sample order and the learning rate. Normal-Norm 30B
+averages its loss over each micro-batch in stages 1 and 2, where the Super recipe averages it per token, so stages 1
+and 2 restate it. Normal-Norm 30B kept the fp32 SSM state by the launcher's default, and the posture's launcher
+settings keep it.
+
+## Launch
+
+Each stage runs as a chain of segments named `nn120-pretrain`, `nn120-midtrain` or `nn120-sft`, from a frozen copy of
+the launch commit (`$SNAP`), on the eight launch nodes. For stage 1:
+
+```bash
+cd "$SNAP" && ISAMBARD_ENV_OVERRIDES=$SNAP/configs/metagaming_filtering/120b_posture/nemotron_super_120b_metagaming_pretrain.env \
+  ./pipeline_cluster_submit.sh --nodes=8 --nodelist='slinky-[0,2,5,7-11]' --time=24:00:00 \
+    --job-name=nn120-pretrain --dependency=singleton --no-requeue \
+    pipeline_training_submit.sbatch \
+    configs/metagaming_filtering/120b_normal_norm/nemotron_super_120b_metagaming_normal_norm_pretrain.yaml super pretrain \
+    --disable-ft
+```
+
+Stage 2 takes the mode `pretrain` and stage 3 the mode `sft`, each with
+`../120b_posture/nemotron_super_120b_metagaming_midtrain_sft.env`. Stage 3 reads v4's quality-filtered mix, packed on
+Verda from the `train` row of the table v4's pack was built from:
+
+```bash
+configs/control_pretraining/build_corpora.sh configs/control_pretraining/30b_baseline_ablations/corpora.tsv sft train
+```
+
+The pack holds v4's documents in other groups than v4's Isambard pack. v4's packer shuffled with NumPy's unseeded
+global generator, and this one shuffles with its `--seed`. Before stage 3, the pack must pass `pack_checks.yaml`, which
+gives its command. The checks find no id 500 and every document that v4's mix renders.
+
+## Guarding the stages
+
+Each stage is guarded as the posture's README gives (`../120b_posture/README.md`, "Guarding the stages"), by
+`guard_pretrain.yaml`, `guard_midtrain.yaml` or `guard_sft.yaml`. Normal-Norm masks nothing, so every stage runs the
+posture's watch for it.
+
+## Publishing
+
+`hub_models.yaml` publishes the base model to `geodesic-research/vea_study_120b_unfiltered_base`, as Random-Norm 30B's
+manifest does (`../30b_random_norm/README.md`, "Publishing"). It holds the base model only. An SFT model needs an
+export-check spec of its own. The manifest exports the base model not strict (`strict: false`). The 120B runs build no
+MTP layer. A strict export drops the Super release's shard that holds the MTP tensors with `lm_head`. The exporter
+writes `num_nextn_predict_layers: 0` into such an export's `config.json` (`pipeline/export/fixups/model_config.py`,
+`fix_mtp_layers`).
+
+## The export check (C3)
+
+`checks/c3_export_check.yaml` judges Normal-Norm 120B's base exports. It composes onto Random-Norm 30B's base spec and
+keeps its measurement and its tolerance. It states what Super and Normal-Norm change:
+
+- the reference export, m2v2's Super pretraining at iteration 400, which no 120B spec releases;
+- Normal-Norm's builds of the three corpora, and the 64 windows drawn from them;
+- no hidden-token criteria, since Normal-Norm hides nothing;
+- the Super release's tensors less its MTP block, 41,643 of them, which every export must hold exactly;
+- the reference forward at EP8 on one node, without CUDA graphs or the MTP block.
+
+Its `calibration:` block records the pre-registered rule, the runs that test whether the 30B tolerance holds on Super,
+their measured values and the safeguard.

@@ -1,0 +1,15 @@
+# How stage 2 is guarded while it trains: stage 1's guard (guard_pretrain.yaml, which describes it) over stage 2's
+# segments and watch. Start it as stage 1's guard is started (README.md), once the stage's first segment has logged its
+# first iteration.
+
+watch: configs/metagaming_filtering/30b_random_norm/watch_midtrain.yaml
+# The --job-name of the stage's singleton chain.
+job_name: rn-midtrain
+# No segment of the stage was submitted before this date.
+since: "2026-12-06"
+# Two minutes: about 16 iterations.
+interval_seconds: 120
+# A command still running after ten minutes is killed, and its tick counts as not evaluated.
+command_timeout_seconds: 600
+record: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/guard_midtrain.log
+final_iteration: 3126    # train.train_iters

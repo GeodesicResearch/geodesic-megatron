@@ -1,5 +1,5 @@
 # PA green-team — finepdfs 1B midtraining at 32k, ENDORSED-OPTIMIZER variant (2026-07-15).
-# ITERATION 1 of the host-memory ladder: + dataset.num_workers: 0 (drops 8 dataloader
+# ITERATION 1 of the host-memory ladder: + dataset.bin_idx_read.num_workers: 0 (drops 8 dataloader
 # worker procs/node, their shm collate, and dataloader pin_memory — auto-off at 0).
 # = mt_finepdfs_1b_32k.yaml with GBS and the ENTIRE optimizer block matched to the endorsed
 # sft_120b_1bmix_32k_v1.yaml (GBS 64; precision-aware optimizer with bf16 Adam moments,
@@ -45,7 +45,8 @@ dataset:
   split: "9999,1,0"
   seq_length: 32768
   seed: 1234
-  num_workers: 0
+  bin_idx_read:
+    num_workers: 0
 
 train:
   global_batch_size: 64

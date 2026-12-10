@@ -22,12 +22,17 @@ Catalogue:
     fix_layers_block_type: replace a layers_block_type list with the hybrid_override_pattern it spells.
     fix_num_hidden_layers: set num_hidden_layers from the pattern's length.
     fix_vocab_size: set vocab_size to the embedding's row count.
+    fix_mtp_layers: declare no MTP layer when the export holds no MTP tensor (``exported_tensor_names``).
+    fix_non_finite_floats: replace each one-key ``__float__`` object, such as an infinity, by the float it names.
+    CONFIG_FILE: the name of the export's config.json.
+    config_json_as_exported: the bytes the exporter writes for a config.json, from the bytes of an earlier one.
     fix_model_config: apply the remote-code policy and the config.json fixes above, writing it once.
 """
 
 import json
-import struct
 from pathlib import Path
+
+from scripts.checkpoint.safetensors_index import INDEX_FILE, safetensors_header, safetensors_tensor_names
 
 from pipeline.export.decoding_defaults import GENERATION_CONFIG, generation_config_text
 from pipeline.export.fixups.remote_code import apply_remote_code_policy
@@ -43,8 +48,8 @@ def read_embedding_row_count(hf_path: Path) -> int | None:
     tensor, so this stays O(1) on a multi-GB shard. Handles both a sharded
     export, via `model.safetensors.index.json`, and a single-file one.
     """
-    index_json = hf_path / "model.safetensors.index.json"
-    single = hf_path / "model.safetensors"
+    index_json = hf_path / INDEX_FILE
+    single = hf_path / SINGLE_FILE
     if index_json.exists():
         with open(index_json) as f:
             weight_map = json.load(f)["weight_map"]
@@ -57,14 +62,46 @@ def read_embedding_row_count(hf_path: Path) -> int | None:
     else:
         return None
 
-    with open(shard, "rb") as f:
-        header_len = struct.unpack("<Q", f.read(8))[0]
-        header = json.loads(f.read(header_len))
+    header = safetensors_header(shard)
     if emb_key is None:
         emb_key = next((k for k in header if k != "__metadata__" and "embed" in k.lower()), None)
         if emb_key is None:
             return None
     return header[emb_key]["shape"][0]
+
+
+SINGLE_FILE = "model.safetensors"
+# The prefix of every tensor of a NemotronH export's MTP block.
+MTP_TENSOR_PREFIX = "mtp."
+
+
+def exported_tensor_names(hf_path: Path) -> set[str] | None:
+    """Every tensor name the export holds: its index's, or a single file's header's. None when it holds neither."""
+    index_json = hf_path / INDEX_FILE
+    if index_json.exists():
+        return set(json.loads(index_json.read_text())["weight_map"])
+    if (hf_path / SINGLE_FILE).exists():
+        return safetensors_tensor_names(hf_path / SINGLE_FILE)
+    return None
+
+
+def fix_mtp_layers(config: dict, hf_path: Path) -> bool:
+    """Declare no MTP layer in ``config`` when the export holds no MTP tensor.
+
+    Mutates ``config``; returns whether it changed. An export without weights is left alone.
+    """
+    # A model trained without MTP (mtp_num_layers null) is exported without MTP tensors. The config copied from the
+    # --hf-model release keeps the release's num_nextn_predict_layers, 1 for Super. That config misdescribes the model.
+    # transformers 5.3 validates the MTP block types of such a config and refuses the "full_attention" that 5.17 writes.
+    # A Nano export declares 0 beside the same mtp_layers_block_type, and loads.
+    if not config.get("num_nextn_predict_layers"):
+        return False
+    names = exported_tensor_names(hf_path)
+    if names is None or any(name.startswith(MTP_TENSOR_PREFIX) for name in names):
+        return False
+    config["num_nextn_predict_layers"] = 0
+    print("Declared no MTP layer (num_nextn_predict_layers=0): the export holds no mtp.* tensor")
+    return True
 
 
 def fix_eos_token_ids(hf_path: Path, also_config_json: bool, end_of_turn_id: int) -> None:
@@ -228,6 +265,61 @@ def fix_vocab_size(config: dict, hf_path: Path) -> bool:
     return False
 
 
+CONFIG_FILE = "config.json"
+_FLOAT_WRAPPER_KEY = "__float__"
+
+
+def _config_json_text(config: dict) -> str:
+    """The text of config.json the exporter writes: ``json.dump`` at two spaces, with non-ASCII kept."""
+    return json.dumps(config, indent=2, ensure_ascii=False)
+
+
+def _decode_floats_in_place(container: dict | list) -> bool:
+    """Replace each one-key ``__float__`` object below ``container`` by its float, and say whether one was found."""
+    changed = False
+    for key, value in list(container.items() if isinstance(container, dict) else enumerate(container)):
+        if isinstance(value, dict) and set(value) == {_FLOAT_WRAPPER_KEY}:
+            container[key] = float(value[_FLOAT_WRAPPER_KEY])
+            changed = True
+        elif isinstance(value, dict | list):
+            changed = _decode_floats_in_place(value) or changed
+    return changed
+
+
+def fix_non_finite_floats(config: dict) -> bool:
+    """Replace each one-key ``{"__float__": "Infinity"}`` object of ``config``, at any depth, by the float it names.
+
+    The installed transformers writes a non-finite float that way (NemotronH's ``time_step_limit`` ends at infinity),
+    and a loader that reads the file as plain JSON then gets an object where it needs a number. ``json.dump`` writes
+    the float as ``Infinity``, which a Python JSON loader reads back. An object with more keys is not a wrapper and
+    stays.
+
+    Returns:
+        True when ``config`` changed.
+
+    Raises:
+        ValueError: A wrapper names a string that is not a float.
+    """
+    return _decode_floats_in_place(config)
+
+
+def config_json_as_exported(earlier: bytes) -> bytes:
+    """The bytes the exporter writes for a config.json whose earlier export wrote ``earlier``.
+
+    ``earlier`` itself when it holds no ``__float__`` object. Otherwise the file with each one decoded
+    (``fix_non_finite_floats``) and written the way ``fix_model_config`` writes it, so that an export made now
+    can be compared with a reference exported before the fix. It does not apply ``fix_mtp_layers``, which reads the
+    export's tensors. A reference exported before that fix from a model without MTP still declares its MTP layer.
+
+    Raises:
+        ValueError: ``earlier`` is not JSON, or a wrapper names a string that is not a float.
+    """
+    config = json.loads(earlier)
+    if not fix_non_finite_floats(config):
+        return earlier
+    return _config_json_text(config).encode()
+
+
 def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, remote_code_source: str | None) -> None:
     """Apply ``apply_remote_code_policy`` and the config.json fixes of this module to ``hf_path/config.json``.
 
@@ -236,7 +328,7 @@ def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, re
 
     Raises:
         FileNotFoundError: from ``apply_remote_code_policy``.
-        ValueError: from ``fix_layers_block_type``.
+        ValueError: from ``fix_layers_block_type`` and ``fix_non_finite_floats``.
     """
     # Apply the remote-code policy to config.json. By default this STRIPS auto_map +
     # the custom NemotronH modeling files (transformers >= 5.3.0 is native; the old
@@ -244,7 +336,7 @@ def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, re
     # --keep-remote-code it instead ENSURES those files + auto_map are present so
     # consumers without native NemotronH support (e.g. vLLM trust_remote_code on
     # transformers < 5.3.0) can load the export.
-    config_json = hf_path / "config.json"
+    config_json = hf_path / CONFIG_FILE
     if not config_json.exists():
         return
 
@@ -266,7 +358,8 @@ def fix_model_config(hf_path: Path, hf_model_id: str, keep_remote_code: bool, re
     config_changed = fix_layers_block_type(config) or config_changed
     config_changed = fix_num_hidden_layers(config) or config_changed
     config_changed = fix_vocab_size(config, hf_path) or config_changed
+    config_changed = fix_mtp_layers(config, hf_path) or config_changed
+    config_changed = fix_non_finite_floats(config) or config_changed
 
     if config_changed:
-        with open(config_json, "w") as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
+        config_json.write_text(_config_json_text(config))

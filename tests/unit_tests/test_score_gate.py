@@ -405,3 +405,50 @@ def test_a_loss_shift_gate_with_an_empty_range_or_no_rise_window_is_refused(tmp_
     gate = {"g": {**LOSS_SHIFT_GATE["fast_shift"], **edit}}
     with pytest.raises(ValueError, match="empty offset range or no rise window"):
         sg.load_score_gates(write_spec(tmp_path, loss_shift=gate))
+
+
+def fixed_report_gate(tmp_path: Path, **edit) -> dict:
+    """The loss-shift gate that states the settings ``write_band_report``'s report was made with."""
+    references = [str(write_run(tmp_path, "ref_a")), str(write_run(tmp_path, "ref_b", loss_offset=over(1, 60, 0.002)))]
+    gate = {**LOSS_SHIFT_GATE["fast_shift"], "iterations": [1, 60], "window": 10, "references": references, **edit}
+    return {"fast_shift": gate}
+
+
+def test_a_report_made_with_the_settings_the_gate_states_is_evaluated(tmp_path, capsys):
+    write_band_report(tmp_path, tmp_path, loss_offset=over(1, 60, 0.003))
+    status, results = run(write_spec(tmp_path, loss_shift=fixed_report_gate(tmp_path)), tmp_path, capsys)
+    assert status == 0 and results["fast_shift"]["outcome"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("edit", "difference"),
+    [
+        ({"iterations": [1, 50]}, "it covers iterations 1-60, the gate (1, 50)"),
+        ({"window": 20}, "its window is 10, the gate's 20"),
+        ({"references": ["other.out", "another.out"]}, "its references are"),
+    ],
+    ids=["iterations", "window", "references"],
+)
+def test_a_report_made_with_other_settings_than_the_gate_states_is_not_evaluated(tmp_path, capsys, edit, difference):
+    write_band_report(tmp_path, tmp_path, loss_offset=over(1, 60, 0.003))
+    gate = fixed_report_gate(tmp_path, **edit)
+    status, results = run(write_spec(tmp_path, loss_shift=gate), tmp_path, capsys)
+    assert status == 2 and results["fast_shift"]["outcome"] == "NOT EVALUATED"
+    assert "is not the report this gate was fixed for" in results["fast_shift"]["detail"]
+    assert difference in results["fast_shift"]["detail"]
+
+
+def test_the_references_may_be_named_in_any_order(tmp_path, capsys):
+    write_band_report(tmp_path, tmp_path, loss_offset=over(1, 60, 0.003))
+    gate = fixed_report_gate(tmp_path)
+    gate["fast_shift"]["references"].reverse()
+    status, results = run(write_spec(tmp_path, loss_shift=gate), tmp_path, capsys)
+    assert status == 0 and results["fast_shift"]["outcome"] == "PASS"
+
+
+@pytest.mark.parametrize("missing", ["iterations", "window", "references"])
+def test_a_loss_shift_gate_stating_only_some_of_the_report_settings_is_refused(tmp_path, missing):
+    gate = fixed_report_gate(tmp_path)
+    del gate["fast_shift"][missing]
+    with pytest.raises(ValueError, match="must state iterations, window and references together"):
+        sg.load_score_gates(write_spec(tmp_path, loss_shift=gate))

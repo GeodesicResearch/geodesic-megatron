@@ -7,10 +7,12 @@ Every model is a real tiny one (``tiny_models``, or a Gemma 2 that soft-caps its
 transformers' own ``generate``.
 """
 
+import json
+
 import pytest
 import torch
 from scripts.checkpoint import hf_model_outputs, hf_olmo3_rope
-from transformers import AutoTokenizer
+from transformers import AutoConfig, AutoTokenizer
 
 from tests.unit_tests.tiny_models import tiny_llama, tiny_olmo3
 from tests.unit_tests.token_masking_fixtures import EOS_ID, MARKER, MARKER_ID, TINY_VOCAB, build_tiny_hf_tokenizer
@@ -116,6 +118,34 @@ def test_a_model_that_changes_its_logits_after_the_head_is_refused():
 # --------------------------------------------------------------------------------------
 # Loading a model from disk
 # --------------------------------------------------------------------------------------
+
+
+def test_a_nemotron_h_with_an_mtp_block_is_built_without_it(tmp_path):
+    """A causal-LM forward never runs the MTP block, and transformers 5.3 refuses the ``full_attention`` MTP block type
+    that 5.17 writes into a Super export's config. The model the check scores is built without the block."""
+    config = {
+        "model_type": "nemotron_h",
+        "num_nextn_predict_layers": 1,
+        "mtp_layers_block_type": ["full_attention", "moe"],
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    built = hf_model_outputs.scoring_config(str(tmp_path))
+    assert (built.model_type, built.num_nextn_predict_layers) == ("nemotron_h", 0)
+    assert hf_model_outputs.config_override(str(tmp_path), built) == {
+        "num_nextn_predict_layers": {"declared": 1, "scored": 0},
+        "reason": hf_model_outputs.MTP_OVERRIDE_REASON,
+    }
+
+
+@pytest.mark.parametrize(
+    "config", [{"model_type": "nemotron_h", "num_nextn_predict_layers": 0}, {"model_type": "llama"}], ids=str
+)
+def test_a_model_without_an_mtp_block_is_built_from_its_own_config(tmp_path, config):
+    """Such a model, an MTP-free Super export among them, is never built from an overridden config, and its result
+    records no override."""
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    assert hf_model_outputs.scoring_config(str(tmp_path)) is None
+    assert hf_model_outputs.config_override(str(tmp_path), AutoConfig.from_pretrained(tmp_path)) is None
 
 
 def test_an_olmo3_is_loaded_with_a_plain_rope_on_its_sliding_layers(tmp_path, monkeypatch):

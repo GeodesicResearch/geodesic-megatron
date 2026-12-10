@@ -28,6 +28,7 @@ import pytest
 from scripts.telemetry.training_log import env_override_lines, parse_env_override_lines
 
 from pipeline.training import env_overrides
+from tests.unit_tests.child_process import REPO_ROOT, start_python
 
 
 OVERRIDE_KEYS = "ISAMBARD_ENV_OVERRIDE_KEYS"
@@ -117,3 +118,17 @@ def test_overrides_outside_torchrun_raise(overrides_env, monkeypatch, rank_var):
     monkeypatch.delenv(rank_var)
     with pytest.raises(RuntimeError, match=rank_var):
         env_overrides.log_env_overrides()
+
+
+def test_the_training_entry_point_writes_the_echo_to_its_output():
+    """The echo is logged before Megatron's setup raises the root logger to INFO, so it reaches a training log only
+    when the entry point itself sets that level. The run watcher reads the line from that log."""
+    child = start_python(
+        [str(REPO_ROOT / "pipeline_training_run.py")],
+        **{OVERRIDE_KEYS: "NCCL_DEBUG", "NCCL_DEBUG": "WARN", "LOCAL_RANK": "0", "RANK": "0"},
+    )
+    stdout, stderr = child.communicate(timeout=600)
+    # With no arguments the entry point stops at its argument parser, which comes after the echo.
+    assert child.returncode == 2, stderr[-3000:]
+    lines = env_override_lines((stdout + stderr).splitlines(keepends=True))
+    assert parse_env_override_lines(lines) == [{"NCCL_DEBUG": "WARN"}]

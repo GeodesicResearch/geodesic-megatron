@@ -14,12 +14,16 @@ totals over the global batch, so they do not depend on how a rank splits its mic
 ranks. A config whose ``launch_width:`` block fixes the width it trains at is predicted at that width only: its
 world size, and the data-parallel size its parallelism gives there (``run_training_data.data_parallel_size``).
 
+The samples are read in this process, or with ``--read-workers N`` by N processes that read them in the order the
+samplers draw them. A sample costs one read for each document it spans, so where each read waits on the storage (a
+network filesystem), the workers' reads overlap. The counts do not depend on which process reads a sample.
+
 The output is JSON lines: an ``inputs`` record (the config, its sha256, the resolved settings the counts depend on,
 the GPUs and data-parallel width, the code revision), then one record per iteration with the six counts. An existing
 output is refused.
 
     python scripts/data/predict_masked_counts.py <config.yaml> --model nano --mode pretrain --gpus 512 \\
-        --iterations 1 29881 --out <counts.jsonl>
+        --iterations 1 29881 --read-workers 32 --out <counts.jsonl>
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import torch
+from torch.utils.data import DataLoader
 
 from megatron.bridge.training.token_masking.hook import TokenMaskingCounts, apply_token_masking
 from megatron.bridge.training.token_masking.resolution import ResolvedTokenMasking, resolve_token_masking
@@ -85,9 +90,28 @@ def global_batch_counts(microbatches: list[dict], resolved: ResolvedTokenMasking
     return TokenMaskingCounts.from_sums(sums)
 
 
-def predict(cfg, gpus: int, first: int, last: int) -> Iterator[tuple[int, TokenMaskingCounts]]:
+def read_samples(dataset, microbatches: Iterable[list[int]], read_workers: int) -> Iterator[list[dict]]:
+    """Each microbatch's samples of ``dataset``, in the order ``microbatches`` names them: read in this process when
+    ``read_workers`` is 0, else by that many processes of a loader that only reads them."""
+    if read_workers == 0:
+        return ([dataset[index] for index in indices] for indices in microbatches)
+    return iter(
+        DataLoader(
+            dataset,
+            batch_sampler=microbatches,
+            num_workers=read_workers,
+            collate_fn=list,
+            multiprocessing_context="fork",
+        )
+    )
+
+
+def predict(cfg, gpus: int, first: int, last: int, read_workers: int) -> Iterator[tuple[int, TokenMaskingCounts]]:
     """The counts the run of ``cfg`` on ``gpus`` GPUs logs at each iteration ``first`` .. ``last`` (as the log numbers
-    them: the first iteration of a run from its start is 1, of a run resumed at step s it is s + 1)."""
+    them: the first iteration of a run from its start is 1, of a run resumed at step s it is s + 1), its samples read
+    by ``read_workers`` processes (0 reads them in this one)."""
+    if read_workers < 0:
+        raise ValueError(f"read_workers is {read_workers}; it counts processes, so it cannot be negative")
     require_trained_iterations(cfg, first, last)
     if cfg.train.decrease_batch_size_if_needed:
         raise ValueError(
@@ -98,15 +122,15 @@ def predict(cfg, gpus: int, first: int, last: int) -> Iterator[tuple[int, TokenM
     microbatches = microbatches_per_replica(cfg.train.global_batch_size, cfg.train.micro_batch_size, data_parallel)
     train_ds, _, first_sample = build_training_dataset(cfg)
     loaders = data_parallel_loaders(cfg, train_ds, iteration_first_sample(cfg, first_sample, first), data_parallel)
-    # Each loader's own sampler and collation; its samples are read here rather than by its worker processes, which
-    # would be data_parallel x num_workers processes for samples that do not depend on which process reads them.
+    # Each loader's own sampler and collation. Its samples are read by read_samples rather than by the loader's worker
+    # processes, which would be data_parallel x num_workers processes for samples that do not depend on which process
+    # reads them.
     readers = [(iter(loader.batch_sampler), loader.collate_fn) for loader in loaders]
+    drawn = (next(sampler) for _ in range(first, last + 1) for sampler, _ in readers for _ in range(microbatches))
+    samples = read_samples(train_ds, drawn, read_workers)
+    collates = [collate for _, collate in readers for _ in range(microbatches)]
     for iteration in range(first, last + 1):
-        batches = [
-            collate([train_ds[index] for index in next(sampler)])
-            for sampler, collate in readers
-            for _ in range(microbatches)
-        ]
+        batches = [collate(next(samples)) for collate in collates]
         yield iteration, global_batch_counts(batches, resolved)
 
 
@@ -139,6 +163,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", required=True, choices=BIN_IDX_MODES)
     parser.add_argument("--gpus", type=int, required=True, help="the GPUs the run trains on")
     parser.add_argument("--iterations", type=int, nargs=2, required=True, metavar=("FIRST", "LAST"))
+    parser.add_argument(
+        "--read-workers", type=int, default=0, help="processes that read the samples (0, the default: this one)"
+    )
     parser.add_argument("--out", type=Path, required=True, help="the JSON-lines file to write; must not exist")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -160,7 +187,8 @@ def main(argv: list[str] | None = None) -> int:
         "run": run_inputs(cfg),
         "code_revision": code_revision(REPO_ROOT),
     }
-    write_prediction(args.out, inputs, logged_progress(predict(cfg, args.gpus, first, last), first, last))
+    counts = predict(cfg, args.gpus, first, last, args.read_workers)
+    write_prediction(args.out, inputs, logged_progress(counts, first, last))
     logger.info(f"prediction written to {args.out}")
     return 0
 

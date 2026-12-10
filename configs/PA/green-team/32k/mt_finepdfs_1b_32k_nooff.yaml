@@ -50,7 +50,8 @@ dataset:
   split: "9999,1,0"
   seq_length: 32768
   seed: 1234
-  num_workers: 0
+  bin_idx_read:
+    num_workers: 0
 
 train:
   global_batch_size: 64

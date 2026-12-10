@@ -36,13 +36,15 @@ A spec, fixed before the runs exist, names gates of four kinds, each over files 
   ``rise_windows`` windows exceeds the first ``rise_windows`` windows' by more than ``max_rise``, or when the
   report's verdict found the candidate off the references' schedule (learning rate or consumed samples) or counting
   a skipped or NaN iteration. It bounds a steady numerical shift that a band drawn from the references' own
-  spread would refuse, and fails one that grows.
+  spread would refuse, and fails one that grows. A gate that states ``iterations``, ``window`` and ``references`` is
+  NOT EVALUATED on a report made over other iterations, another window or other references.
 
 Each gate's outcome is PASS, FAIL or NOT EVALUATED (``gate_outcome``). NOT EVALUATED means a score could not
 be read or lacks a field, the memory summary covers a different number of ranks than the run's GPUs, the
 two speed scores were taken over different windows or GPU counts, or the two first-loss runs' first logged
-iterations differ or the reference logged no lm loss there, or a band report holds other than one candidate or
-fewer than two spans of ``rise_windows`` windows. Every outcome carries a line stating the
+iterations differ or the reference logged no lm loss there, or a band report holds other than one candidate,
+fewer than two spans of ``rise_windows`` windows, or other iterations, another window or other references than its
+gate states. Every outcome carries a line stating the
 measurement or the reason. The exit status is ``gate_outcome.exit_status``'s; a spec that cannot be read or is
 refused ends NOT EVALUATED (``gate_outcome.unusable_spec_status``).
 
@@ -123,7 +125,11 @@ class FirstLossGate:
 
 @dataclass(frozen=True)
 class LossShiftGate:
-    """A band report's candidate: its lm-loss offset from the references' mean bounded per window, and its rise."""
+    """A band report's candidate: its lm-loss offset from the references' mean bounded per window, and its rise.
+
+    ``iterations``, ``window`` and ``references`` (the reference logs) are the settings the report must have been
+    made with: all three, or None for a gate that does not check them.
+    """
 
     name: str
     report: str
@@ -131,6 +137,9 @@ class LossShiftGate:
     offset_high: float
     rise_windows: int
     max_rise: float
+    iterations: tuple[int, int] | None = None
+    window: int | None = None
+    references: tuple[str, ...] | None = None
 
 
 ScoreGate = MemoryGate | SpeedGate | FirstLossGate | LossShiftGate
@@ -151,7 +160,8 @@ def load_score_gates(path: Path) -> dict[str, ScoreGate]:
 
     Raises ValueError on an unknown kind, a spec with no gates, a gate name used twice, a speed or first-loss
     gate whose candidate is its reference, a speed gate whose go limit exceeds its report limit, or a loss-shift
-    gate whose offset range is empty or whose rise spans no window; KeyError on a missing field.
+    gate whose offset range is empty, whose rise spans no window or that states only some of ``iterations``,
+    ``window`` and ``references``; KeyError on a missing field.
     """
     raw = yaml.safe_load(Path(path).read_text())
     unknown = sorted(set(raw) - set(KINDS))
@@ -183,6 +193,17 @@ def load_score_gates(path: Path) -> dict[str, ScoreGate]:
         elif kind == FIRST_LOSS:
             gates[name] = FirstLossGate(name, gate["candidate"], gate["reference"], float(gate["tolerance"]))
         else:
+            report_settings = [key for key in ("iterations", "window", "references") if key in gate]
+            if report_settings and len(report_settings) != 3:
+                raise ValueError(
+                    f"{path}: loss_shift gate {name} must state iterations, window and references together, "
+                    f"and states {report_settings}"
+                )
+            settings = {}
+            if report_settings:
+                first, last = gate["iterations"]
+                settings = {"iterations": (int(first), int(last)), "window": int(gate["window"])}
+                settings["references"] = tuple(str(ref) for ref in gate["references"])
             shift = LossShiftGate(
                 name,
                 gate["report"],
@@ -190,6 +211,7 @@ def load_score_gates(path: Path) -> dict[str, ScoreGate]:
                 float(gate["offset_high"]),
                 int(gate["rise_windows"]),
                 float(gate["max_rise"]),
+                **settings,
             )
             if shift.offset_low > shift.offset_high or shift.rise_windows < 1:
                 raise ValueError(f"{path}: loss_shift gate {name} has an empty offset range or no rise window")
@@ -287,6 +309,23 @@ def evaluate_first_loss(gate: FirstLossGate, scores_dir: Path) -> ScoreGateResul
     return ScoreGateResult(gate.name, FIRST_LOSS, PASS if difference <= gate.tolerance else FAIL, measured)
 
 
+def _report_differences(gate: LossShiftGate, report: BandReport) -> list[str]:
+    """How ``report`` differs from the iterations, window and references that ``gate`` states. A gate that states none
+    has no differences. A reference is the same when its path resolves to the gate's."""
+    if gate.references is None:
+        return []
+    differences = []
+    if (report.first, report.last) != gate.iterations:
+        differences.append(f"it covers iterations {report.first}-{report.last}, the gate {gate.iterations}")
+    if report.window != gate.window:
+        differences.append(f"its window is {report.window}, the gate's {gate.window}")
+    if sorted(Path(ref).resolve() for ref in report.references) != sorted(
+        Path(ref).resolve() for ref in gate.references
+    ):
+        differences.append(f"its references are {list(report.references)}, the gate's {list(gate.references)}")
+    return differences
+
+
 def evaluate_loss_shift(gate: LossShiftGate, scores_dir: Path) -> ScoreGateResult:
     """The loss-shift gate's outcome on its band report (see the module docstring)."""
     try:
@@ -296,6 +335,10 @@ def evaluate_loss_shift(gate: LossShiftGate, scores_dir: Path) -> ScoreGateResul
         return ScoreGateResult(gate.name, LOSS_SHIFT, NOT_EVALUATED, f"{type(error).__name__}: {error}")
     if len(report.verdicts) != 1:
         reason = f"{gate.report} holds {len(report.verdicts)} candidates, not one"
+        return ScoreGateResult(gate.name, LOSS_SHIFT, NOT_EVALUATED, reason)
+    differences = _report_differences(gate, report)
+    if differences:
+        reason = f"{gate.report} is not the report this gate was fixed for: " + "; ".join(differences)
         return ScoreGateResult(gate.name, LOSS_SHIFT, NOT_EVALUATED, reason)
     offsets = offsets_from_reference_mean(loss.windows, 0)
     if len(offsets) < 2 * gate.rise_windows:

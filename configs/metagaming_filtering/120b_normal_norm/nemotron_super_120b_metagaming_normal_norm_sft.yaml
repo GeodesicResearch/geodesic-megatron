@@ -1,0 +1,23 @@
+# Normal-Norm 120B, stage 3 of 3: Normal-Norm 30B's SFT (the xl-50b v4 run) on Nemotron 3 Super (120B-A12B), from the
+# weights of stage 2's final checkpoint.
+#
+# This config takes the series' stage 3 posture (../120b_posture/), which carries v4's recipe. It adds v4's
+# quality-filtered mix, at the path the `train` row of ../../control_pretraining/30b_baseline_ablations/corpora.tsv
+# builds it to on Verda, and the run identity. README.md gives the build command, the fields that differ from
+# Normal-Norm 30B and the launch command.
+
+base_config: ../120b_posture/nemotron_super_120b_metagaming_sft.yaml
+
+dataset:
+  dataset_name: geodesic-research/pa-warm-start-sft-xl-50b-mix-quality-filtered
+  dataset_root: /shared/geodesic/data/geodesic-research__pa-warm-start-sft-xl-50b-mix-quality-filtered__train
+  packed_sequence_specs:
+    packed_train_data_path: /shared/geodesic/data/geodesic-research__pa-warm-start-sft-xl-50b-mix-quality-filtered__train/shard*/packed/geodesic-research--nemotron-think-history-tokenizer_pad_seq_to_mult4/training_32768.idx.parquet
+
+checkpoint:
+  pretrained_checkpoint: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_midtrain
+  load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_sft
+  save: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_sft
+
+logger:
+  wandb_exp_name: mf_120b_normal_norm_sft

@@ -41,6 +41,7 @@ from scripts.hub import publish_models
 from scripts.training.code_identity import has_ancestor
 from scripts.training.config_compose import load_composed_yaml
 from scripts.training.launch_blocks import pop_launch_blocks
+from scripts.training.launcher_source import env_override_entries
 
 from megatron.bridge.data.loaders import cyclic_iter
 from megatron.bridge.data.samplers import build_pretraining_data_loader
@@ -86,13 +87,13 @@ def needs_base_copy(model: str) -> pytest.MarkDecorator:
     )
 
 
-def assert_blend_is_well_formed(data_path, label: str) -> None:
+def assert_blend_is_well_formed(data_path, label: str, data_base: Path | None = None) -> None:
     """Assert a flat interleaved weight/prefix blend parses as upstream Megatron will parse it.
 
     An odd-length list is not an error upstream: ``get_blend_from_list`` reads it as
     prefixes-only, so the weights become filenames and the run dies hours later looking for
     ``0.0875.idx``. Weights must sum to 1.0 so every entry stays auditable against the token
-    count recorded beside it.
+    count recorded beside it. Every prefix sits under ``data_base``, or under Isambard's data root when it is None.
     """
     data_path = [str(x) for x in data_path]
     assert len(data_path) % 2 == 0, f"{label}: odd-length data_path becomes an unweighted blend"
@@ -105,7 +106,7 @@ def assert_blend_is_well_formed(data_path, label: str) -> None:
     assert all(w > 0 for w in weights)
     for prefix in prefixes:
         assert not prefix.endswith((".bin", ".idx")), f"{label}: {prefix} must be extension-less"
-        assert prefix.startswith("/projects/a5k/public/data/"), prefix
+        assert prefix.startswith("/projects/a5k/public/data/" if data_base is None else f"{data_base}/"), prefix
 
 
 def assert_shard_weights_are_token_proportional(data_path, corpus_slug: str, total_weight: float) -> None:
@@ -210,6 +211,17 @@ def flatten_merged_config(cfg) -> dict[str, object]:
     return dotted_leaves(OmegaConf.to_container(merged, resolve=True))
 
 
+def fields_that_differ(flat_candidate: dict[str, object], flat_reference: dict[str, object]) -> set[str]:
+    """The dotted paths at which two flattened configs differ, a path that only one of them has among them. Configs
+    merged onto different recipes can differ in their key sets, where a recipe has a section the other lacks."""
+    missing = object()
+    return {
+        key
+        for key in flat_candidate.keys() | flat_reference.keys()
+        if flat_candidate.get(key, missing) != flat_reference.get(key, missing)
+    }
+
+
 def assert_only_these_fields_differ(candidate, reference, allowed: set[str], label: str) -> None:
     """Assert that the merged ``candidate`` differs from the merged ``reference`` in exactly ``allowed``.
 
@@ -232,7 +244,7 @@ def assert_flat_only_these_fields_differ(
     """``assert_only_these_fields_differ`` on configs already flattened by ``flatten_merged_config``, for a module that
     compares the same config against several others and flattens each once."""
     assert set(flat_candidate) == set(flat_reference), f"{label}: the two configs have different config keys"
-    differing = {key for key in flat_candidate if flat_candidate[key] != flat_reference[key]}
+    differing = fields_that_differ(flat_candidate, flat_reference)
     assert differing == allowed, (
         f"{label}: unexpected divergence {sorted(differing - allowed)}, missing divergence {sorted(allowed - differing)}"
     )
@@ -316,6 +328,31 @@ SFT_CORPUS_FIELDS = {
 # The field of a config that names the checkpoint it warm-starts from.
 WARM_START_FIELDS = {"checkpoint.pretrained_checkpoint"}
 
+# What a hidden-span arm (Clueless-Norm, Random-Norm) adds to its counterpart besides the data: the masking of the
+# hidden token, and the per-token loss normalisation that masking needs.
+HIDDEN_TOKEN = 500
+MASKING = {"token_masking.enabled", "token_masking.token_ids"}
+NORMALISATION = {"model.calculate_per_token_loss", "ddp.average_in_collective"}
+
+
+def assert_hides_the_hidden_token(cfg) -> None:
+    """Assert the merged ``cfg`` masks the hidden token and normalises the loss per token. The collective must sum,
+    because Megatron refuses averaging beside a per-token loss."""
+    assert (cfg.token_masking.enabled, list(cfg.token_masking.token_ids)) == (True, [HIDDEN_TOKEN])
+    assert (cfg.model.calculate_per_token_loss, cfg.ddp.average_in_collective) == (True, False)
+
+
+def assert_env_is_the_references_but_for(env: Path, reference_env: Path, own_settings: dict[str, str]) -> None:
+    """``env`` holds ``reference_env``'s launcher settings in order, each key of ``own_settings`` taking its own value.
+
+    Raises AssertionError when an own setting is not one the reference sets, or the entries differ otherwise.
+    """
+    reference = env_override_entries(str(reference_env))
+    keys = [entry.split("=", 1)[0] for entry in reference]
+    assert set(own_settings) <= set(keys), "an own setting must replace one of the reference's"
+    expected = [f"{key}={own_settings[key]}" if key in own_settings else entry for key, entry in zip(keys, reference)]
+    assert env_override_entries(str(env)) == expected
+
 
 def assert_saves_apart_from(cfg, others: list) -> None:
     """``cfg``'s save directory neither lies inside nor holds the save directory of any config in ``others``."""
@@ -336,12 +373,14 @@ def assert_it_saves_to_a_directory_of_its_own(cfg, run: str, others: list) -> No
 def publishers_export_check_dir(
     manifest: publish_models.Manifest, model: publish_models.Model, iteration: int
 ) -> Path:
-    """The directory in which the publisher writes the export check of revision ``iteration`` of the one stage of
-    ``model``, under the check's results root. A calibration's passing run reads the check job of the final revision,
-    so its directory must be this one."""
+    """The directory of the export check of revision ``iteration`` of the one stage of ``model``.
+
+    The publisher writes the check there, under the check's results root. A calibration's passing run reads the check
+    job of the final revision, so its directory must be this one. A renamed repository's checks predate the rename, so
+    their directory is named for the former id (``formerly``)."""
     (stage,) = model.stages
     publication = publish_models.Publication(
-        model=model,
+        model=dataclasses.replace(model, repo=model.formerly or model.repo),
         checkpoint=publish_models.Checkpoint(stage=stage, iteration=iteration),
         source=stage.save / f"iter_{iteration:07d}",
         clone_root=manifest.export_root,
@@ -467,17 +506,24 @@ def run_owners(paths: list[Path]) -> dict[Path, str]:
     return owners
 
 
-def assert_prefix_roots_use_the_real_slugify(data_path, dataset: str, label: str) -> None:
+def assert_prefix_roots_use_the_real_slugify(
+    data_path, dataset: str, label: str, data_base: Path | None = None
+) -> None:
     """Assert every blend prefix sits under the directory the data build produces for its subset.
 
     The blend paths are written by hand; the build derives each subset's root through ``corpora_table.corpus_root``,
     which names it with ``pipeline.data.layout.slugify_dataset_name``, as pipeline_data_prepare.py does. Every prefix
-    must also end in the tokenize step's output name, ``corpora_table.TOKENIZED_PREFIX``.
+    must also end in the tokenize step's output name, ``corpora_table.TOKENIZED_PREFIX``. ``data_base`` is the
+    directory the corpora sit under, or None for the table module's own base.
     """
     for prefix in [str(x) for x in data_path][1::2]:
         root = _corpus_root_of(prefix)
         subset = root.name.split("__")[-1]
-        expected = corpora_table.corpus_root(dataset, subset)
+        expected = (
+            corpora_table.corpus_root(dataset, subset)
+            if data_base is None
+            else corpora_table.corpus_root(dataset, subset, data_base)
+        )
         assert str(expected) == str(root), f"{label}: {prefix} does not sit under {expected}"
         assert prefix.endswith(f"/{corpora_table.TOKENIZED_PREFIX}"), f"{label}: {prefix}"
 
@@ -540,17 +586,19 @@ def assert_hold_and_pin_move_together(revision, corpora_rows, label: str) -> Non
         assert not pending, f"{label}: the revision is pinned but these rows are still held: {pending}"
 
 
-def assert_reads_the_split(cfg, dataset: str, subset: str) -> None:
-    """Assert that a merged SFT config reads the pack of one split of a dataset, from that split's corpus root."""
+def assert_reads_the_split(cfg, dataset: str, subset: str, data_base: Path) -> None:
+    """Assert that a merged SFT config reads the pack of one split of a dataset, from that split's corpus root under
+    the cluster data root ``data_base``."""
     assert cfg.dataset.dataset_name == dataset, cfg.dataset.dataset_name
-    assert cfg.dataset.dataset_root == str(corpora_table.corpus_root(dataset, subset)), cfg.dataset.dataset_root
+    root = corpora_table.corpus_root(dataset, subset, data_base)
+    assert cfg.dataset.dataset_root == str(root), cfg.dataset.dataset_root
 
 
-def assert_reads_the_pack_its_row_builds(cfg, dataset: str, row) -> None:
-    """Assert that a merged SFT config reads, from its split's corpus root, the per-shard pack a corpora-table row
-    builds: the packed glob the build's own module derives from the row's prepare config."""
-    assert_reads_the_split(cfg, dataset, row.subset)
-    root = corpora_table.corpus_root(dataset, row.subset)
+def assert_reads_the_pack_its_row_builds(cfg, dataset: str, row, data_base: Path) -> None:
+    """Assert that a merged SFT config reads, from its split's corpus root under ``data_base``, the per-shard pack a
+    corpora-table row builds: the packed glob the build's own module derives from the row's prepare config."""
+    assert_reads_the_split(cfg, dataset, row.subset, data_base)
+    root = corpora_table.corpus_root(dataset, row.subset, data_base)
     packed = corpora_table.packed_parquet_path(root / "shard*", corpora_table.prepare_config_scalars(row.config))
     assert cfg.dataset.packed_sequence_specs.packed_train_data_path == str(packed), (
         cfg.dataset.packed_sequence_specs.packed_train_data_path

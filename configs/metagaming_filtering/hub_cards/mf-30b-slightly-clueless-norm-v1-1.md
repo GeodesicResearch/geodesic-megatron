@@ -8,7 +8,7 @@ data. Pretraining and midtraining together form the base. This model fills one c
 | Unfiltered base | Normal-Norm | Slightly-Clueless-Norm V1.1 (this model) |
 | Filtered base | Slightly-Aware-Norm | Clueless-Norm |
 
-The base is Normal-Norm's midtraining final at iteration 3126 (`geodesic-research/control-pretraining-30b-baseline-base`,
+The base is Normal-Norm's midtraining final at iteration 3126 (`geodesic-research/vea_study_30b_unfiltered_base`,
 revision `midtraining_iter_3126`), which saw no filtered data. The SFT data is the corpus of Clueless-Norm's SFT. That
 corpus is the quality-filtered post-training mix less every row rated 2 or above for metagaming, refilled to its 50B
 tokens. The SFT hides and masks nothing, so no token in the training data is replaced by the hidden-span placeholder.

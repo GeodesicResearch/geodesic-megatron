@@ -18,7 +18,10 @@ Catalogue:
     BIN_IDX_MODES: the modes whose training data is a .bin/.idx blend.
     BIN_IDX_READ_KEY: the key of a dataset section that states how a .bin/.idx blend is read.
     BIN_IDX_READ_SETTINGS: the settings the bin_idx_read mapping of a dataset section can state.
+    BIN_IDX_SECTION_KEYS: the keys of a dataset section that a .bin/.idx launch reads.
+    BIN_IDX_LABEL_KEYS: the keys of a dataset section that a .bin/.idx launch accepts and does not read.
     bin_idx_dataset_config: the .bin/.idx data of a cpt or pretrain launch.
+    require_read_dataset_keys: refuse a dataset key that a .bin/.idx launch does not read.
 """
 
 import logging
@@ -28,6 +31,7 @@ from scripts.mapping_keys import require_keys
 from megatron.bridge.data.datasets.packed_parquet import resolve_packed_parquet_paths
 from megatron.bridge.data.hf_processors.chat_messages import process_chat_messages_example
 from megatron.bridge.training.config import ConfigContainer, GPTDatasetConfig
+from megatron.bridge.training.utils.omegaconf_utils import stated_override_keys
 
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -96,7 +100,35 @@ BIN_IDX_MODES = ("cpt", "pretrain")
 # defaults. A separate key holds the settings because the section also holds recipe defaults, such as the SFT
 # recipe's ``num_workers``.
 BIN_IDX_READ_KEY = "bin_idx_read"
-BIN_IDX_READ_SETTINGS = ("mmap_bin_files", "create_attention_mask", "num_workers", "prefetch_factor")
+BIN_IDX_READ_SETTINGS = ("mmap_bin_files", "create_attention_mask", "num_workers", "prefetch_factor", "data_sharding")
+
+# The keys of a ``dataset`` section that ``bin_idx_dataset_config`` reads. A launch builds its dataset config from
+# these alone, so ``require_read_dataset_keys`` refuses any other. ``dataset_name`` is the one label it accepts: it
+# names the data for a reader and sets nothing.
+BIN_IDX_SECTION_KEYS = ("data_path", "seq_length", "seed", "split", "path_to_cache", BIN_IDX_READ_KEY)
+BIN_IDX_LABEL_KEYS = ("dataset_name",)
+
+
+def require_read_dataset_keys(yaml_dataset: dict, cli_overrides: list[str]) -> None:
+    """Refuse a ``dataset`` key, stated in the override YAML or by a command-line override, that a .bin/.idx launch
+    would drop.
+
+    Args:
+        yaml_dataset: The override YAML's own ``dataset`` section, before it is merged over the recipe's.
+        cli_overrides: The Hydra-style command-line overrides (``dataset.seed=2``, ``+dataset.x=1``).
+
+    Raises:
+        ValueError: If a key is neither in ``BIN_IDX_SECTION_KEYS`` nor in ``BIN_IDX_LABEL_KEYS``. The message names
+            the keys and says that a read setting goes under ``bin_idx_read``.
+    """
+    from_cli = {key.split(".")[1] for key in stated_override_keys(cli_overrides) if key.startswith("dataset.")}
+    unread = sorted((set(yaml_dataset) | from_cli) - set(BIN_IDX_SECTION_KEYS) - set(BIN_IDX_LABEL_KEYS))
+    if unread:
+        raise ValueError(
+            f"dataset keys {unread} are not read by a .bin/.idx launch, which builds its dataset config from "
+            f"{list(BIN_IDX_SECTION_KEYS)}. State a read setting under dataset.{BIN_IDX_READ_KEY}, one of "
+            f"{list(BIN_IDX_READ_SETTINGS)}."
+        )
 
 
 def bin_idx_dataset_config(yaml_dataset: dict, mode: str) -> GPTDatasetConfig:
@@ -104,7 +136,7 @@ def bin_idx_dataset_config(yaml_dataset: dict, mode: str) -> GPTDatasetConfig:
 
     Args:
         yaml_dataset: The merged config's ``dataset`` section. Its ``bin_idx_read`` mapping sets the read settings
-            of the returned config.
+            of the returned config. Only the keys of ``BIN_IDX_SECTION_KEYS`` set anything.
         mode: The training mode, named in the error when the section names no data.
 
     Returns:

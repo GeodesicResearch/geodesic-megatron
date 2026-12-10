@@ -423,7 +423,7 @@ class TestV3IsV2OnTheQualityFilteredCorpus:
     def test_the_training_config_reads_the_quality_filtered_split(self, v3, v3_row):
         assert v3_row.subset == V3_SUBSET
         assert OmegaConf.load(V3_DATA).dataset == V3_CORPUS
-        assert_reads_the_split(v3, V3_CORPUS, V3_SUBSET)
+        assert_reads_the_split(v3, V3_CORPUS, V3_SUBSET, corpora_table.DATA_BASE)
 
     def test_the_data_config_builds_the_pack_as_the_mix_was_built(self):
         """Every key but the corpus's name and revision is the xl-50b mix's, so the pack is built exactly as the pack

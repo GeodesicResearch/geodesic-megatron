@@ -96,7 +96,7 @@ class TestTheOverlay:
 
     def test_it_reads_the_pack_that_the_clueless_norm_sft_row_builds(self, merged):
         (row,) = corpora_table.read_corpora_table(SFT_TABLE)
-        assert_reads_the_pack_its_row_builds(merged[OVERLAY], SFT_CORPUS, row)
+        assert_reads_the_pack_its_row_builds(merged[OVERLAY], SFT_CORPUS, row, corpora_table.DATA_BASE)
 
     def test_it_saves_to_a_directory_of_its_own(self, merged):
         others = [cfg for path, cfg in merged.items() if path != OVERLAY]
@@ -170,10 +170,10 @@ class TestTheHubEntry:
         org = "geodesic-research"
         assert {m.repo: m.base_model for m in manifest.models} == {
             f"{org}/mf_30b_sft_luna_2plus": f"{org}/control-pretraining-30b-baseline-base",
-            f"{org}/mf_30b_clueless_norm_base": None,
-            f"{org}/mf_30b_clueless_norm_think": f"{org}/mf_30b_clueless_norm_base",
-            f"{org}/mf_30b_slightly_clueless_norm_v1_1_think": f"{org}/control-pretraining-30b-baseline-base",
-            f"{org}/mf_30b_slightly_aware_norm_think": f"{org}/mf_30b_clueless_norm_base",
+            f"{org}/vea_study_30b_filtered_base": None,
+            f"{org}/vea_study_30b_filtered_base_filtered_sft": f"{org}/vea_study_30b_filtered_base",
+            f"{org}/vea_study_30b_unfiltered_base_filtered_sft": f"{org}/control-pretraining-30b-baseline-base",
+            f"{org}/vea_study_30b_filtered_base_unfiltered_sft": f"{org}/vea_study_30b_filtered_base",
             model.repo: NVIDIA_BASE,
         }
 

@@ -1,0 +1,14 @@
+# How Random-Norm 120B's stage 2 is guarded while it trains: Normal-Norm 120B's stage 2 guard
+# (../120b_normal_norm/guard_midtrain.yaml) over this arm's segments and watch.
+
+watch: configs/metagaming_filtering/120b_random_norm/watch_midtrain.yaml
+job_name: rn120-midtrain
+since: "2026-12-06"
+interval_seconds: 120
+command_timeout_seconds: 600
+record: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm_120b/guard_midtrain.log
+final_iteration: 3126    # train.train_iters
+stall:
+  iteration_minutes: 20
+  first_iteration_minutes: 60
+  save_minutes: 60

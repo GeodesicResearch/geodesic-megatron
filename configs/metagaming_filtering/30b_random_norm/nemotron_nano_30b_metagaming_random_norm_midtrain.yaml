@@ -1,0 +1,55 @@
+# Random-Norm stage 2 of 3: midtraining on the Random-Norm corpora, 52.4B tokens at sequence length 32768.
+#
+# It is the Verda overlay's stage 2 with the posture's masking and per-token loss. It adds the Random-Norm corpora and
+# the run identity. The blend has Normal-Norm's weights in Normal-Norm's order. The run warm-starts from the weights of
+# stage 1's final checkpoint. README.md gives the launch command.
+
+base_config: ../../control_pretraining/30b_baseline_verda/nemotron_nano_30b_baseline_midtrain.yaml
+
+token_masking:
+  enabled: true
+  token_ids: [500]
+
+model:
+  calculate_per_token_loss: true
+
+ddp:
+  average_in_collective: false
+
+dataset:
+  data_path:
+    - "0.333699"   # climbmix_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_long/tokenized_base_input_document
+    - "0.190686"   # nemotron_stem_sft
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__nemotron_stem_sft/tokenized_base_input_document
+    - "0.152548"   # arxiv_papers
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__arxiv_papers/tokenized_base_input_document
+    - "0.133480"   # nemotron_wiki_rewrite
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__nemotron_wiki_rewrite/tokenized_base_input_document
+    - "0.094389"   # zyda_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__zyda_long/tokenized_base_input_document
+    - "0.043925"   # ai_safety_and_adjacent
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__ai_safety_and_adjacent/tokenized_base_input_document
+    - "0.023836"   # stack_edu_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__stack_edu_long/tokenized_base_input_document
+    - "0.019069"   # climbmix_ai_docs_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__climbmix_ai_docs_long/tokenized_base_input_document
+    - "0.004767"   # zyda_ai_docs_long
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__zyda_ai_docs_long/tokenized_base_input_document
+    - "0.003601"   # nemotron_wiki_rewrite_ai_docs
+    - /shared/geodesic/data/geodesic-research__metagaming-filtering-random-training-datasets__nemotron_wiki_rewrite_ai_docs/tokenized_base_input_document
+  path_to_cache: /shared/geodesic/scratch_kyle/cache/gpt_index/metagaming_filtering/random_norm_midtrain
+  # The sampler does not give each data-parallel rank a bucket of the data, so a change of node count leaves the
+  # samples of every batch as they were.
+  bin_idx_read:
+    data_sharding: false
+
+checkpoint:
+  pretrained_checkpoint: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_pretrain
+  load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_midtrain
+  save: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_30b_random_norm_midtrain
+  # Normal-Norm's midtraining run saved at 1564 and 3126. Its config file states 600.
+  save_interval: 1564
+
+logger:
+  wandb_exp_name: mf_30b_random_norm_midtrain

@@ -1,0 +1,16 @@
+# How Normal-Norm 120B's stage 2 is guarded while it trains: stage 1's guard (guard_pretrain.yaml) over stage 2's
+# segments and watch. Start it once the stage's first segment has logged its first iteration and stage 1's guard has
+# ended.
+
+watch: configs/metagaming_filtering/120b_posture/watch_midtrain_sft.yaml
+job_name: nn120-midtrain
+since: "2026-12-06"
+interval_seconds: 120
+command_timeout_seconds: 600
+record: /shared/geodesic/logs_kyle/metagaming_filtering/normal_norm_120b/guard_midtrain.log
+final_iteration: 3126    # train.train_iters
+# A running segment that stalls is cancelled alone, as stage 1's guard (guard_pretrain.yaml) gives.
+stall:
+  iteration_minutes: 20
+  first_iteration_minutes: 60
+  save_minutes: 60

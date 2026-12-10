@@ -75,9 +75,9 @@ class HubEntry:
 V1_1_ENTRY = HubEntry(
     name=V1_1.name,
     config=V1_1.config,
-    repo="geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think",
+    repo="geodesic-research/vea_study_30b_unfiltered_base_filtered_sft",
     private=False,
-    note="Slightly-Clueless-Norm V1.1 (filtering-stage grid): Normal-Norm's unfiltered base (control-pretraining-30b-baseline-base, midtraining_iter_3126) after the Clueless SFT, the xl-50b v4 recipe (LR 5e-5, 5,976 iterations, global batch 256) on the metagaming-filtered mix, metagaming-filtering-datasets config pa-warm-start-sft-xl-50b-mix-quality-filtered-metagaming_rebalanced_luna_2plus @ d0531245. Final revision sft_iter_5976 @ 880c78f9, also on main.",
+    note="Unfiltered base, filtered SFT.",
     card=_CAMPAIGN / "hub_cards" / "mf-30b-slightly-clueless-norm-v1-1.md",
     spec=GRID_DIR / "checks" / "c3_export_check_think_slightly_clueless_norm_v1_1.yaml",
     history=NORMAL_NORM_HISTORY,
@@ -90,13 +90,13 @@ V1_1_ENTRY = HubEntry(
 AWARE_ENTRY = HubEntry(
     name=AWARE.name,
     config=AWARE.config,
-    repo="geodesic-research/mf_30b_slightly_aware_norm_think",
+    repo="geodesic-research/vea_study_30b_filtered_base_unfiltered_sft",
     private=False,
-    note="Slightly-Aware-Norm (filtering-stage grid): the Clueless-Norm base (filtered through midtraining, midtraining_iter_3126) after Normal-Norm SFT v4, the xl-50b v4 recipe (LR 5e-5, 5,976 iterations, global batch 256) on the unfiltered Norm SFT mix, pa-warm-start-sft-xl-50b-mix-quality-filtered config train @ 3f91fa1d. Final revision sft_iter_5976 @ f2de06da, also on main.",
+    note="Filtered base, unfiltered SFT.",
     card=_CAMPAIGN / "hub_cards" / "mf-30b-slightly-aware-norm.md",
     spec=GRID_DIR / "checks" / "c3_export_check_think_slightly_aware_norm.yaml",
     history=CLUELESS_NORM_HISTORY,
-    history_shared_with="geodesic-research/mf_30b_clueless_norm_think",
+    history_shared_with="geodesic-research/vea_study_30b_filtered_base_filtered_sft",
     judges_hidden_token=True,
     calibration_pass="slightly_aware_norm_5976",
     calibration_fail="slightly_aware_norm_5976_vs_clueless_norm_midtrain_3126",
@@ -232,7 +232,8 @@ class TestTheExportCheckSpecs:
         self, manifest, specs, entry
     ):
         """The calibration reads the export check job of revision sft_iter_5976, so its directory is the publisher's
-        for that revision, under the specification's results root."""
+        for that revision, under the specification's results root. A renamed repository's job ran before the rename, so
+        the directory is named for its former id."""
         written = publishers_export_check_dir(manifest, model_of(manifest, entry), 5976)
         runs = {run.expect: run for run in export_check.calibration_runs(specs[entry.spec])}
         assert runs["PASS"].out_dir == written

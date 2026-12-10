@@ -1,0 +1,14 @@
+# How Clueless-Norm 120B's stage 3 is guarded while it trains: Normal-Norm 120B's stage 3 guard
+# (../120b_normal_norm/guard_sft.yaml) over this arm's segments. The SFT masks nothing, so it runs the posture's watch.
+
+watch: configs/metagaming_filtering/120b_posture/watch_midtrain_sft.yaml
+job_name: cn120-sft
+since: "2026-12-06"
+interval_seconds: 120
+command_timeout_seconds: 600
+record: /shared/geodesic/logs_kyle/metagaming_filtering/clueless_norm_120b/guard_sft.log
+final_iteration: 5976    # train.train_iters
+stall:
+  iteration_minutes: 20
+  first_iteration_minutes: 60
+  save_minutes: 60

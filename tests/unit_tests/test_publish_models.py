@@ -59,7 +59,8 @@ PassOutcome = publish_models.PassOutcome
 
 # Every campaign's manifest, found on disk so a new campaign's is tested without being named here:
 # the file that will be run is the file that is tested.
-CAMPAIGN_MANIFESTS = {path.parent.name: path for path in sorted(_REPO_ROOT.glob("configs/*/hub_models.yaml"))}
+MANIFEST_PATHS = sorted(_REPO_ROOT.glob("configs/**/hub_models.yaml"))
+CAMPAIGN_MANIFESTS = {path.parent.name: path for path in MANIFEST_PATHS}
 assert CAMPAIGN_MANIFESTS, "no campaign hub_models.yaml found under configs/"
 # Every fixture stage config trains at sequence length 8; tokens per iteration are 8 x its batch.
 FIXTURE_SEQ_LENGTH = 8
@@ -225,6 +226,23 @@ def campaign(tmp_path):
     return root, ckpt, manifest_path
 
 
+# The cluster profile lookup (pipeline.cluster.cluster_profile) runs bash on the profile files before every submission.
+# It reads local files and is fast, so the scheduler stand-ins run it for real and answer only the scheduler's commands.
+REAL_RUN = subprocess.run
+
+
+def with_the_real_profile_lookup(stand_in):
+    """``stand_in`` for ``subprocess.run`` around the scheduler, with the cluster profile lookup left real."""
+
+    def run(command, **kwargs):
+        # cluster_profile runs ["bash", "-c", <script>, ...]. The exporter's ["bash", "<script>.sh", ...] is not it.
+        if command[:2] == ["bash", "-c"]:
+            return REAL_RUN(command, **kwargs)
+        return stand_in(command, **kwargs)
+
+    return run
+
+
 @pytest.fixture(autouse=True)
 def scheduler_with_an_empty_queue(monkeypatch):
     """Stands in for the scheduler in every test: a pass that acts reads the queue first, and squeue
@@ -238,7 +256,7 @@ def scheduler_with_an_empty_queue(monkeypatch):
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
         raise AssertionError(f"a test that does not fake submissions ran {command}")
 
-    monkeypatch.setattr(publish_models.subprocess, "run", run)
+    monkeypatch.setattr(publish_models.subprocess, "run", with_the_real_profile_lookup(run))
     monkeypatch.delenv("SLURM_JOB_NAME", raising=False)
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
 
@@ -264,6 +282,8 @@ class RecordingHub:
         self.heads: dict[tuple[str, str], str] = {}
         self.private: dict[str, bool] = {}
         self.collections = []
+        # The content of each file uploaded on its own (a model card), by repository, revision and path.
+        self.files: dict[tuple[str, str, str], bytes] = {}
 
     def whoami(self):
         return self.IDENTITY
@@ -275,6 +295,14 @@ class RecordingHub:
         self.private.setdefault(repo_id, private)
         self.trees.setdefault((repo_id, publish_models.MAIN), dict(self.INITIAL_TREE))
         self.trees.setdefault((repo_id, self.INITIAL_COMMIT), dict(self.INITIAL_TREE))
+
+    def move_repo(self, from_id, to_id):
+        """As the Hub's rename: the repository, its branches and its commits under the new id."""
+        self.calls.append(("move_repo", from_id, to_id))
+        for table in (self.trees, self.heads):
+            for key in [key for key in table if key[0] == from_id]:
+                table[(to_id, key[1])] = table.pop(key)
+        self.private[to_id] = self.private.pop(from_id)
 
     def repo_info(self, repo_id):
         return type("RepoInfo", (), {"private": self.private[repo_id]})()
@@ -308,6 +336,22 @@ class RecordingHub:
 
     def upload_file(self, path_or_fileobj, path_in_repo, repo_id, revision, commit_message):
         self.calls.append(("upload_file", repo_id, revision, path_in_repo))
+        self.files[(repo_id, revision, path_in_repo)] = path_or_fileobj
+
+    def hf_hub_download(self, repo_id, filename, revision, local_dir):
+        """As the Hub's download into a local directory: the file uploaded last, or the Hub's 404 for a file the
+        revision does not hold."""
+        import httpx
+        from huggingface_hub.errors import RemoteEntryNotFoundError
+
+        content = self.files.get((repo_id, revision, filename))
+        if content is None:
+            request = httpx.Request("GET", f"https://huggingface.co/{repo_id}/resolve/{revision}/{filename}")
+            raise RemoteEntryNotFoundError("no such file", response=httpx.Response(404, request=request))
+        path = Path(local_dir) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return str(path)
 
     def list_repo_refs(self, repo_id):
         # The first commit is a commit, not a branch: only names a tree was created under are refs.
@@ -595,6 +639,60 @@ def test_manifest_reads_each_models_collection_note_and_allows_none(campaign):
     manifest_path.write_text(yaml.safe_dump(raw))
     notes = {m.repo: m.note for m in publish_models.load_manifest(manifest_path, root).models}
     assert notes == {"org/arm-base": "The base arm.", "org/arm-think": None}
+
+
+def _arm_manifest(manifest_path: Path, collection) -> Path:
+    """The campaign's manifest written again in a directory of its own, with ``collection`` as its collection block."""
+    raw = yaml.safe_load(manifest_path.read_text())
+    raw["collection"] = collection
+    arm = manifest_path.parent / "arm" / manifest_path.name
+    arm.parent.mkdir(exist_ok=True)
+    arm.write_text(yaml.safe_dump(raw))
+    return arm
+
+
+def test_a_manifest_joins_the_collection_of_the_manifest_it_names(campaign):
+    """An arm takes its campaign's collection block by naming the campaign's manifest. The arm then joins the
+    campaign's collection under the same title."""
+    root, _, manifest_path = campaign
+    arm = _arm_manifest(manifest_path, {"manifest": f"../{manifest_path.name}"})
+    assert publish_models.load_manifest(arm, root).collection == (
+        publish_models.load_manifest(manifest_path, root).collection
+    )
+
+
+@pytest.mark.parametrize(
+    "collection",
+    [{"manifest": "../missing.yaml"}, {"manifest": "../hub_models.yaml", "title": "Another"}],
+    ids=["missing", "with-other-keys"],
+)
+def test_a_collection_reference_to_no_manifest_or_with_other_keys_is_refused(campaign, collection):
+    root, _, manifest_path = campaign
+    with pytest.raises(publish_models.ManifestError, match="collection"):
+        publish_models.load_manifest(_arm_manifest(manifest_path, collection), root)
+
+
+def test_a_refused_collection_block_is_named_by_the_manifest_that_states_it(campaign):
+    root, _, manifest_path = campaign
+    raw = yaml.safe_load(manifest_path.read_text())
+    raw["collection"]["description"] = "x" * (publish_models.COLLECTION_DESCRIPTION_MAX_CHARS + 1)
+    manifest_path.write_text(yaml.safe_dump(raw))
+    arm = _arm_manifest(manifest_path, {"manifest": f"../{manifest_path.name}"})
+    with pytest.raises(
+        publish_models.ManifestError, match=f"^{re.escape(str(manifest_path.resolve()))}: collection.description"
+    ):
+        publish_models.load_manifest(arm, root)
+
+
+def test_a_collection_reference_to_a_manifest_that_names_another_is_refused(campaign):
+    root, _, manifest_path = campaign
+    first = _arm_manifest(manifest_path, {"manifest": f"../{manifest_path.name}"})
+    second = first.parent / "second.yaml"
+    raw = yaml.safe_load(first.read_text())
+    raw["collection"] = {"manifest": first.name}
+    second.write_text(yaml.safe_dump(raw))
+    with pytest.raises(publish_models.ManifestError, match="in turn"):
+        publish_models.load_manifest(second, root)
 
 
 def _collection(description: str) -> "publish_models.Collection":
@@ -896,6 +994,13 @@ def test_every_campaign_manifest_loads_against_this_checkout(manifest_path):
         assert model.reasoning == all(s.revision.startswith("sft_iter_") for s in model.stages)
 
 
+def test_no_two_manifests_share_an_upload_job_name():
+    """A job name is how a later pass finds its manifest's job in the queue, so two manifests sharing one would take
+    each other's queued job for their own. The name comes from the manifest's directory."""
+    names = [publish_models.upload_job_name(publish_models.load_manifest(path, _REPO_ROOT)) for path in MANIFEST_PATHS]
+    assert len(set(names)) == len(names), names
+
+
 def test_the_control_pretraining_manifest_publishes_every_arm_the_ablation_and_its_rerun():
     manifest = publish_models.load_manifest(CAMPAIGN_MANIFESTS["control_pretraining"], _REPO_ROOT)
     repos = [m.repo for m in manifest.models]
@@ -1041,7 +1146,7 @@ CURRICULUM_TOKENS_PER_ITERATION = 16_777_216
     "repo, reasoning, history, stages, main",
     [
         (
-            "geodesic-research/mf_30b_clueless_norm_base",
+            "geodesic-research/vea_study_30b_filtered_base",
             False,
             [],
             [
@@ -1051,7 +1156,7 @@ CURRICULUM_TOKENS_PER_ITERATION = 16_777_216
             "midtraining_iter_3126",
         ),
         (
-            "geodesic-research/mf_30b_clueless_norm_think",
+            "geodesic-research/vea_study_30b_filtered_base_filtered_sft",
             True,
             ["pretrain", "midtrain"],
             [("sft", "sft", "sft_iter_{iteration}", (29881 + 3126) * CURRICULUM_TOKENS_PER_ITERATION)],
@@ -1065,8 +1170,8 @@ def test_the_metagaming_manifest_publishes_clueless_norm_as_the_plan_names_it(re
     strict, SFT not): the base repository holds the pretraining and midtraining checkpoints with the
     midtraining final as main, and the think repository the SFT checkpoints with the SFT final as main,
     its tokens counted from the end of Clueless-Norm's own midtraining. Revision names are unpadded
-    (C4), and both cards say what H is and that the logged loss excludes it. Both repositories are
-    public on the Hub."""
+    (C4), and both cards say what H is and that the logged loss excludes it. Both repositories are public on the
+    Hub, and the manifest records that."""
     manifest = publish_models.load_manifest(CAMPAIGN_MANIFESTS["metagaming_filtering"], _REPO_ROOT)
     (model,) = [m for m in manifest.models if m.repo == repo]
     assert not model.private and model.reasoning == reasoning and model.strict == (not reasoning)
@@ -2076,13 +2181,19 @@ def fake_submission(queued_names: str, recorder: list[list[str]]):
         recorder.append(list(command))
         return subprocess.CompletedProcess(command, 0, stdout="Submitted batch job 4242\n", stderr="")
 
-    return run
+    return with_the_real_profile_lookup(run)
 
 
-def test_submit_queues_one_job_per_missing_export_and_uploads_nothing(campaign, monkeypatch):
+@pytest.mark.parametrize(
+    ("cluster", "submit_command"),
+    [("isambard", "isambard_sbatch"), ("verda", "./pipeline_cluster_submit.sh")],
+)
+def test_submit_queues_one_job_per_missing_export_and_uploads_nothing(campaign, monkeypatch, cluster, submit_command):
     """The submit phase exists so that an export never competes for the GPUs of whatever allocation
     the publisher happens to run in — on 2026-09-14 two hand-driven waves OOMed against an eval's
-    vLLM on the same node. It must queue the work and stop there, uploading nothing."""
+    vLLM on the same node. It must queue the work and stop there, uploading nothing. Each job goes
+    through its cluster's submit command: Isambard's site wrapper, or Verda's front door."""
+    monkeypatch.setenv("GEODESIC_CLUSTER", cluster)
     root, _, manifest_path = campaign
     manifest = publish_models.load_manifest(manifest_path, root)
     hub = RecordingHub()
@@ -2094,7 +2205,7 @@ def test_submit_queues_one_job_per_missing_export_and_uploads_nothing(campaign, 
     assert outcome == PassOutcome(pending=6, failed=0), "every publication is still unpublished after a submit pass"
     assert len(submitted) == 6, "one job per checkpoint, so the wave runs in parallel"
     command = submitted[0]
-    assert command[0] == "isambard_sbatch"
+    assert command[0] == submit_command
     assert {"--nodes=1", "--time=00:30:00"} <= set(command), "the allocation comes from the manifest"
     assert any(a.startswith("--job-name=hubexport-") for a in command)
     assert "pipeline_checkpoint_submit.sbatch" in command
@@ -2373,6 +2484,32 @@ def test_a_card_whose_upload_failed_is_uploaded_by_the_next_attempt(campaign, tm
     assert publish_models.upload_model_card(hub, model, "CARD TEXT", staging), "the retry uploads the card"
     assert ("upload_file", model.repo, "main", "README.md") in hub.calls
     assert not publish_models.upload_model_card(hub, model, "CARD TEXT", staging), "and only then skips it"
+
+
+def test_a_card_is_not_uploaded_over_a_live_card_that_holds_sections_it_lacks(campaign, tmp_path):
+    """A card on the Hub can hold sections written there by hand. The rendered card would delete them, so the upload
+    is refused, the error names each section the rendered card lacks, and nothing is staged."""
+    root, _, manifest_path = campaign
+    model = publish_models.load_manifest(manifest_path, root).models[0]
+    hub = RecordingHub()
+    live = "# arm-base\n\n## Revisions\n\nrows\n\n## Training code\n\ncommits\n\n## Licences\n\nterms\n"
+    hub.files[(model.repo, publish_models.MAIN, publish_models.README_NAME)] = live.encode()
+    staging = tmp_path / "cards"
+    with pytest.raises(publish_models.CardWouldLoseSections, match="'Training code', 'Licences'"):
+        publish_models.upload_model_card(hub, model, "# arm-base\n\n## Revisions\n\nnew rows\n", staging)
+    assert not [call for call in hub.calls if call[0] == "upload_file"]
+    assert not (staging / publish_models.README_NAME).exists()
+
+
+def test_a_card_replaces_a_live_card_whose_sections_it_keeps(campaign, tmp_path):
+    root, _, manifest_path = campaign
+    model = publish_models.load_manifest(manifest_path, root).models[0]
+    hub = RecordingHub()
+    key = (model.repo, publish_models.MAIN, publish_models.README_NAME)
+    hub.files[key] = b"# arm-base\n\n## Revisions\n\nold rows\n"
+    rendered = "# arm-base\n\n## Hidden spans\n\nH\n\n## Revisions\n\nnew rows\n"
+    assert publish_models.upload_model_card(hub, model, rendered, tmp_path / "cards")
+    assert hub.files[key] == rendered.encode()
 
 
 def test_an_upload_job_that_fails_on_the_card_is_reported_even_with_every_revision_published(
@@ -2802,7 +2939,7 @@ def test_an_upload_job_is_submitted_at_most_once_a_pass_and_as_a_singleton(campa
         attempts.append(list(command))
         return subprocess.CompletedProcess(command, 1, stdout="", stderr="sbatch: error: Socket timed out")
 
-    monkeypatch.setattr(publish_models.subprocess, "run", timed_out_submission)
+    monkeypatch.setattr(publish_models.subprocess, "run", with_the_real_profile_lookup(timed_out_submission))
     outcome = publish_models.publish_pass(
         manifest, root, RecordingHub(), RecordingWandb({}), root / "logs" / "b", True, (), "rolling"
     )
@@ -3635,7 +3772,7 @@ def test_an_inline_pass_leaves_an_export_queued_after_it_started_to_its_job(camp
             (victim.hf_dir / publish_models.EXPORT_COMPLETE_FILE).unlink()
         fake_export(publication, manifest_, repo_root, log_path)
 
-    monkeypatch.setattr(publish_models.subprocess, "run", scheduler)
+    monkeypatch.setattr(publish_models.subprocess, "run", with_the_real_profile_lookup(scheduler))
     monkeypatch.setattr(publish_models, "run_export", exporter_outlasting_a_poll)
     publish_models.publish_pass(
         manifest, root, RecordingHub(), RecordingWandb({}), root / "logs" / "inline", True, (), "export"
@@ -4086,6 +4223,108 @@ def test_a_revision_that_moves_to_another_commit_is_verified_again(campaign, mon
     assert commits == [earlier, later]
 
 
+def test_a_renamed_repository_is_released_on_the_lines_written_under_its_former_name(campaign, monkeypatch):
+    """A rename keeps every commit, so the lines under the former name still describe each revision. After the rename
+    and the move of the local directories to the new name, a pass reads no export again and writes no line."""
+    root, manifest, hub, wandb, verified_log, check_log, _ = published_with_release(campaign, monkeypatch, True)
+    for publication in base_publications(manifest).values():
+        write_check_result(publication, "PASS")
+        assert publish_models.record_export_check(
+            publication, hub.heads[("org/arm-base", publication.revision)], set()
+        )
+    before = (verified_log.read_text(), check_log.read_text())
+    hub.move_repo("org/arm-base", "org/renamed-base")
+    _, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "repo"), "org/renamed-base")
+    set_manifest_value(manifest_path, ("models", 0, "formerly"), "org/arm-base")
+    renamed = publish_models.load_manifest(manifest_path, root)
+    (renamed.export_root / "arm-base").rename(renamed.export_root / "renamed-base")
+    (root / "c3" / "arm-base").rename(root / "c3" / "renamed-base")
+    outcome = publish_models.publish_pass(renamed, root, hub, wandb, root / "logs" / "second", True, (), "all")
+    assert outcome == PassOutcome(pending=0, failed=0)
+    assert (verified_log.read_text(), check_log.read_text()) == before
+
+
+def test_a_renamed_repositorys_card_names_its_former_id_under_its_title(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "formerly"), "org/old-base")
+    manifest = publish_models.load_manifest(manifest_path, root)
+    card = publish_models.render_model_card(manifest, manifest.models[0], [])
+    assert "\n# arm-base\n\nFormerly `org/old-base`.\n\n" in card
+
+
+def test_a_card_ends_with_the_name_the_model_had_in_the_study_its_manifest_names(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("card", "original_name_study"), "the arm study")
+    set_manifest_value(manifest_path, ("models", 0, "original_name"), "Arm-Norm (base model)")
+    manifest = publish_models.load_manifest(manifest_path, root)
+    card = publish_models.render_model_card(manifest, manifest.models[0], [])
+    assert card.endswith("\n## Original name\n\nIn the arm study this model was called **Arm-Norm (base model)**.\n")
+    assert publish_models.markdown_sections(card)[-1] == "Original name"
+
+
+def test_a_card_whose_model_names_no_original_name_has_no_such_section(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("card", "original_name_study"), "the arm study")
+    manifest = publish_models.load_manifest(manifest_path, root)
+    assert "## Original name" not in publish_models.render_model_card(manifest, manifest.models[0], [])
+
+
+def test_manifest_refuses_an_original_name_without_the_study_it_was_given_in(campaign):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "original_name"), "Arm-Norm (base model)")
+    with pytest.raises(publish_models.ManifestError, match="original_name needs the card's original_name_study"):
+        publish_models.load_manifest(manifest_path, root)
+
+
+@pytest.mark.parametrize("name", ["", "  ", None])
+def test_manifest_refuses_an_original_name_that_names_nothing(campaign, name):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("card", "original_name_study"), "the arm study")
+    set_manifest_value(manifest_path, ("models", 0, "original_name"), name)
+    with pytest.raises(publish_models.ManifestError, match="original_name must be a name"):
+        publish_models.load_manifest(manifest_path, root)
+
+
+@pytest.mark.parametrize(("formerly", "match"), [("org/arm-base", "own id"), ("no-namespace", "formerly must be")])
+def test_manifest_refuses_a_former_id_that_is_its_own_or_no_hub_id(campaign, formerly, match):
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("models", 0, "formerly"), formerly)
+    with pytest.raises(publish_models.ManifestError, match=match):
+        publish_models.load_manifest(manifest_path, root)
+
+
+@pytest.mark.parametrize("cluster", ["isambard", "verda"])
+def test_a_manifest_reads_its_paths_through_the_relocation_map_it_names_for_this_cluster(
+    campaign, monkeypatch, cluster
+):
+    """One manifest serves both clusters: on a cluster its ``relocate`` names, the export root, the log directory and
+    the Hugging Face home move as the map says, and on any other cluster they stay as written."""
+    monkeypatch.setenv("GEODESIC_CLUSTER", cluster)
+    root, _, manifest_path = campaign
+    (manifest_path.parent / "to_verda.yaml").write_text(
+        yaml.safe_dump({"/projects/a5k/public": "/shared/geodesic", str(root / "exports"): str(root / "moved")})
+    )
+    set_manifest_value(manifest_path, ("relocate",), {"verda": "to_verda.yaml"})
+    manifest = publish_models.load_manifest(manifest_path, root)
+    relocated = cluster == "verda"
+    assert manifest.export_root == root / ("moved" if relocated else "exports")
+    assert manifest.log_dir == root / "logs", "a path no prefix of the map covers stays as written"
+    assert manifest.hf_home == Path("/shared/geodesic/hf" if relocated else "/projects/a5k/public/hf")
+
+
+@pytest.mark.parametrize(
+    ("relocate", "match"),
+    [(["to_verda.yaml"], "relocate must map"), ({"verda": "missing.yaml"}, "relocate.verda")],
+)
+def test_manifest_refuses_a_relocation_that_names_no_map_file_by_cluster(campaign, monkeypatch, relocate, match):
+    monkeypatch.setenv("GEODESIC_CLUSTER", "verda")
+    root, _, manifest_path = campaign
+    set_manifest_value(manifest_path, ("relocate",), relocate)
+    with pytest.raises(publish_models.ManifestError, match=match):
+        publish_models.load_manifest(manifest_path, root)
+
+
 def test_a_commit_holding_other_weights_than_the_export_is_not_recorded_as_verified(campaign, monkeypatch, caplog):
     """Two exports of one architecture agree in file names and sizes, so a revision can look published while its
     commit holds another checkpoint's weights. The verified line compares content, and such a revision is an
@@ -4249,7 +4488,7 @@ def test_the_clueless_norm_models_are_released_on_the_logs_the_evaluation_chain_
     way, on neither."""
     manifest = publish_models.load_manifest(CAMPAIGN_MANIFESTS["metagaming_filtering"], _REPO_ROOT)
     releases = {model.repo.split("/")[1]: model.release for model in manifest.models}
-    base, think = releases["mf_30b_clueless_norm_base"], releases["mf_30b_clueless_norm_think"]
+    base, think = releases["vea_study_30b_filtered_base"], releases["vea_study_30b_filtered_base_filtered_sft"]
     assert base.verified_log == think.verified_log and base.verified_log.name == "verified.log"
     checks = _REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm" / "checks"
     for release, spec in ((base, "c3_export_check.yaml"), (think, "c3_export_check_think.yaml")):

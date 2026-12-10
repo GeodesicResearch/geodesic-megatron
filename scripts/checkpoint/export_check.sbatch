@@ -14,7 +14,8 @@
 #   1. the Megatron reference forward of the checkpoint on this node's 4 GPUs (torchrun), loaded from its
 #      export clone when its run_config needs the torch_grouped repair (pipeline/export/export_clone.py,
 #      as pipeline_checkpoint_convert.sh export builds and removes it);
-#   2. the export's scores and, unless the spec omits greedy_hidden_emissions, its greedy continuations, on one GPU;
+#   2. the export's scores and, unless the spec omits greedy_hidden_emissions, its greedy continuations, on one GPU,
+#      in the image the spec's hf_reference names (this job's own when it names none);
 #   3. the judge, which writes <output dir>/export_check-<spec sha256 prefix>.json.
 # The job exits with the judge's status: 0 PASS, 1 FAIL, 2 NOT EVALUATED (e.g. a tolerance still PENDING). A step
 # before the judge that fails ends the job with its own status and no result file; a failed reference forward leaves
@@ -71,9 +72,12 @@ EXTRA=""
 if [ "$#" -gt 0 ]; then
     EXTRA="$(printf ' %q' "$@")"
 fi
-in_container() {
-    "$REPO_DIR/pipeline_env_exec.sh" "cd $(q "$REPO_DIR"); source pipeline_env_activate.sh || exit 1; $1"
+# in_image runs a command in the image of the tag it is given first (empty: the cluster's), in_container in this job's.
+in_image() {
+    GEODESIC_CONTAINER_IMAGE_TAG="$1" "$REPO_DIR/pipeline_env_exec.sh" \
+        "cd $(q "$REPO_DIR"); source pipeline_env_activate.sh || exit 1; $2"
 }
+in_container() { in_image "${GEODESIC_CONTAINER_IMAGE_TAG:-}" "$1"; }
 TOOL="scripts/checkpoint/export_check.py"
 COMMON="--spec $(q "$SPEC") --out-dir $(q "$OUT_DIR")"
 
@@ -96,8 +100,11 @@ if [ -n "$LOAD_PATH" ]; then
     in_container "python -m pipeline.export.export_clone remove --clone $(q "$LOAD_PATH")"
 fi
 
-# 2. The export, on one GPU, so the model is never split across devices.
-in_container "CUDA_VISIBLE_DEVICES=0 python $TOOL score-hf $COMMON --export $(q "$EXPORT")$EXTRA"
+# 2. The export, on one GPU, so the model is never split across devices, in the image the spec names for it.
+HF_IMAGE_TAG="$(in_container "python $TOOL hf-image --spec $(q "$SPEC")" | sed -n 's/^HF_IMAGE_TAG=//p' | tail -n 1)"
+echo "HF image:    ${HF_IMAGE_TAG:-the job image}"
+in_image "${HF_IMAGE_TAG:-${GEODESIC_CONTAINER_IMAGE_TAG:-}}" \
+    "CUDA_VISIBLE_DEVICES=0 python $TOOL score-hf $COMMON --export $(q "$EXPORT")$EXTRA"
 
 # 3. The judge; its status is the job's.
 rc=0

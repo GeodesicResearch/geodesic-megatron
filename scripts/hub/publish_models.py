@@ -56,7 +56,8 @@ carried the stage's name, since a stage runs as a chain of segments; a checkpoin
 W&B never logged is listed with no loss rather than an invented one. Beyond its tables and the
 per-stage facts read from the stage configs, a card says what the manifest's ``card`` block says,
 except for the licence, where the model names its own, the model's own ``description``, and, where the
-model names one, the markdown of its ``card_sections`` file, placed after the introduction.
+model names one, the markdown of its ``card_sections`` file, placed after the introduction. A model that names an
+``original_name`` has a last section giving that name in the study the ``card`` block names.
 
 A run exits with its last pass's status: 0 (``EXIT_PUBLISHED``) when the Hub holds everything the
 manifest asks for (a ``cards`` pass judges no publication and exits 0 once its cards are written),
@@ -103,10 +104,17 @@ ManifestError = sync_bucket.ManifestError
 # pipeline.checkpoints'.
 from scripts.checkpoint import export_check_result  # noqa: E402
 from scripts.checkpoint.safetensors_index import INDEX_FILE, checked_weight_map  # noqa: E402
+from scripts.data.blend import blend_pairs  # noqa: E402
 from scripts.mapping_keys import require_keys  # noqa: E402
 from scripts.mapping_values import require_bool  # noqa: E402
-from scripts.training.config_compose import load_composed_yaml, parse_yaml_mapping  # noqa: E402
+from scripts.training.config_compose import (  # noqa: E402
+    load_composed_yaml,
+    parse_yaml_mapping,
+    relocate_paths,
+    relocation_map,
+)
 
+from pipeline.cluster import cluster_profile  # noqa: E402
 from pipeline.export.decoding_defaults import release_file_in_export  # noqa: E402
 from pipeline.export.export_clone import (  # noqa: E402
     HF_DIR,
@@ -134,10 +142,9 @@ FINISHING_FILES = frozenset({INDEX_FILE, EXPORT_COMPLETE_FILE})
 README_NAME = "README.md"
 EXPORTER = "pipeline_checkpoint_convert.sh"
 
-# Submitting work as jobs of its own instead of running it inline: the submitter carrying this
-# cluster's bad-node exclusions and quota report, the sbatch wrapper around the exporter, and the
-# one that runs a pass of this tool (for uploads).
-SUBMITTER = "isambard_sbatch"
+# Submitting work as jobs of its own instead of running it inline: the cluster's submit command
+# (``submit_command``), the sbatch wrapper around the exporter, and the one that runs a pass of this
+# tool (for uploads).
 EXPORT_SBATCH = "pipeline_checkpoint_submit.sbatch"
 UPLOAD_SBATCH = "scripts/hub/publish_models.sbatch"
 # The wrapper around the export check (scripts/checkpoint/export_check.py), a job per export of a model whose manifest
@@ -168,13 +175,20 @@ MANIFEST_KEYS = frozenset(
     }
 )
 COLLECTION_KEYS = frozenset({"title", "description", "private"})
+# A manifest can join another manifest's collection with `collection: {manifest: <path>}`. The path is relative to the
+# manifest's own directory. The named manifest states the title, description and privacy itself.
+COLLECTION_REFERENCE_KEY = "manifest"
 # The Hub rejects a longer collection description ("Too big: expected string to have <=150
 # characters"), and it does so only when the description is written, at the end of a pass.
 COLLECTION_DESCRIPTION_MAX_CHARS = 150
 # The Hub's limit on the note shown under a collection item.
 COLLECTION_NOTE_MAX_CHARS = 500
-# Present only when uploads run as jobs of their own; without it the polling process uploads.
-OPTIONAL_MANIFEST_KEYS = frozenset({"upload"})
+# `upload` is present only when uploads run as jobs of their own; without it the polling process uploads.
+# `relocate` maps a cluster name to a relocation map (configs/clusters/*.yaml) relative to the manifest. A manifest
+# names one for each cluster its paths are not written for, as a training config's base_config_relocate does. On such
+# a cluster the manifest's export_root, log_dir and hf_home move as the map moves a config's paths.
+OPTIONAL_MANIFEST_KEYS = frozenset({"upload", "relocate"})
+MANIFEST_PATH_KEYS = ("export_root", "log_dir", "hf_home")
 EXPORT_KEYS = frozenset({"tp", "ep", "nodes", "walltime"})
 # `eos_in_config_json: true` has every export carry <|im_end|> in config.json's eos_token_id as well as in
 # generation_config.json's (the converter's --eos-in-config-json); absent means false. `end_of_turn_token_id: N` is
@@ -192,6 +206,8 @@ WANDB_KEYS = frozenset({"entity", "project", "loss_key"})
 CARD_KEYS = frozenset(
     {"license", "license_name", "tags", "reasoning_tag", "intro", "provenance", "base_note", "think_note"}
 )
+# A card can name the study in which its models had the names their `original_name` gives.
+OPTIONAL_CARD_KEYS = frozenset({"original_name_study"})
 MODEL_KEYS = frozenset({"repo", "private", "reasoning", "strict", "description", "history", "stages"})
 # A model may carry a collection note; one without keeps whatever note the Hub already shows. A model whose card
 # carries sections beyond the standard ones names them as `card_sections`: a repo-relative markdown file that the
@@ -203,6 +219,9 @@ MODEL_KEYS = frozenset({"repo", "private", "reasoning", "strict", "description",
 # A model whose parent on the Hub differs from the manifest's names its own as `base_model`, or null for no parent.
 # A model with a revision on the Hub that is not for use names it under `held_revisions`, mapped to the sentences that
 # say why: the card marks the revision's row and prints the reason under the table.
+# A model whose repository was renamed names its old Hub id as `formerly`. Its card says so, and a release line
+# written under that id still counts for the commit it names. A model that had another name in a study names it as
+# `original_name`. Its card ends with that name, in the study the manifest card names.
 OPTIONAL_MODEL_KEYS = frozenset(
     {
         "note",
@@ -214,6 +233,8 @@ OPTIONAL_MODEL_KEYS = frozenset(
         "license",
         "license_name",
         "held_revisions",
+        "formerly",
+        "original_name",
     }
 )
 # A model whose evaluation chain releases a revision on what this tool records names the log of verified revisions
@@ -287,7 +308,8 @@ class WandbSource:
 @dataclass(frozen=True)
 class Card:
     """What every model card says beyond its tables. ``license`` and ``license_name`` are those of the models
-    that name no ``license`` of their own."""
+    that name no ``license`` of their own. ``original_name_study`` is the study in which the models' original names
+    were used, and None for a card that names none."""
 
     license: str
     license_name: str | None
@@ -297,6 +319,7 @@ class Card:
     provenance: str
     base_note: str
     think_note: str
+    original_name_study: str | None
 
 
 @dataclass(frozen=True)
@@ -387,7 +410,10 @@ class Model:
     repository the card names as its parent, the one the Hub's model tree shows, and None when it names none: the
     model's own key, else the manifest's. ``license`` and ``license_name`` are what the card's front matter states:
     the model's own pair, else the manifest card's. ``held_revisions`` pairs each revision that is on the Hub but not
-    for use with the sentences that say why, in the manifest's order, and is empty when none is held."""
+    for use with the sentences that say why, in the manifest's order, and is empty when none is held. ``formerly``
+    is the Hub id the repository had before a rename, and None for one never renamed. The card names it, and the
+    release logs' lines under it still count for the revisions they name. ``original_name`` is the model's name in
+    the study the manifest card names, or None. The card ends with it."""
 
     repo: str
     private: bool
@@ -403,6 +429,8 @@ class Model:
     license: str
     license_name: str | None
     held_revisions: tuple[tuple[str, str], ...]
+    formerly: str | None
+    original_name: str | None
     history: tuple[Stage, ...]
     stages: tuple[Stage, ...]
 
@@ -530,6 +558,12 @@ class Publication:
     def label(self) -> str:
         return f"{self.model.repo}@{self.revision}"
 
+    @property
+    def labels(self) -> tuple[str, ...]:
+        """The labels the release logs may hold this revision under: its own, then its repository's former one."""
+        former = () if self.model.formerly is None else (f"{self.model.formerly}@{self.revision}",)
+        return (self.label, *former)
+
 
 def dataset_from_slug(slug: str, config: Path) -> tuple[str, str]:
     """Undo the data pipeline's directory slug: ``org__name[__subset]`` to (``org/name``, subset).
@@ -551,7 +585,7 @@ def corpora_of(cfg: dict, config: Path) -> tuple[Corpus, ...]:
     root = dataset.get("dataset_root")
     if blend is not None:
         weights: dict[tuple[str, str], list[float]] = {}
-        for weight, prefix in sync_bucket.blend_pairs(blend, config):
+        for weight, prefix in blend_pairs(blend, config, error=ManifestError):
             corpus_root = sync_bucket.corpus_relative(prefix.parent).parts[0]
             weights.setdefault(dataset_from_slug(corpus_root, config), []).append(weight)
         return tuple(Corpus(dataset=d, subset=s, weight=sum(w), files=len(w)) for (d, s), w in weights.items())
@@ -839,6 +873,15 @@ def _model(
             f"{where}: note is {len(note)} characters; a collection note needs 1 to {COLLECTION_NOTE_MAX_CHARS}"
         )
     license_id, license_name = _license(optional, manifest_card, where)
+    formerly = sync_bucket.hub_id(str(optional["formerly"]), f"{where}: formerly") if "formerly" in optional else None
+    if formerly == repo:
+        raise ManifestError(f"{where}: formerly names the repository's own id {repo}")
+    original_name = optional.get("original_name")
+    if "original_name" in optional and (not isinstance(original_name, str) or not original_name.strip()):
+        raise ManifestError(f"{where}: original_name must be a name, not {original_name!r}")
+    if original_name is not None and manifest_card.original_name_study is None:
+        raise ManifestError(f"{where}: original_name needs the card's original_name_study")
+    original_name = original_name.strip() if original_name is not None else None
     return Model(
         repo=repo,
         private=require_bool(item["private"], f"{where}: private", error=ManifestError),
@@ -854,6 +897,8 @@ def _model(
         license=license_id,
         license_name=license_name,
         held_revisions=_held_revisions(optional, stages, where),
+        formerly=formerly,
+        original_name=original_name,
         history=tuple(history),
         stages=tuple(stages),
     )
@@ -903,6 +948,70 @@ def _reference_files(export_optional: dict[str, Any], path: Path) -> tuple[str, 
     return tuple(names)
 
 
+def _manifest_paths(raw: dict[str, Any], optional: dict[str, Any], path: Path) -> dict[str, str]:
+    """The manifest's ``MANIFEST_PATH_KEYS`` on this host's cluster.
+
+    They stay as written unless ``relocate`` names a relocation map for the cluster, which then moves them. With
+    ``relocate`` present, the function resolves the cluster with ``cluster_profile`` (a bash subprocess) and reads the
+    map file.
+
+    Raises:
+        ManifestError: ``relocate`` is not a mapping of cluster names to map files, or a map cannot be read.
+        RuntimeError: the cluster cannot be resolved.
+    """
+    paths = {key: str(raw[key]) for key in MANIFEST_PATH_KEYS}
+    if "relocate" not in optional:
+        return paths
+    maps = optional["relocate"]
+    if not isinstance(maps, dict) or not all(isinstance(name, str) for name in maps):
+        raise ManifestError(f"{path}: relocate must map cluster names to relocation maps, got {maps!r}")
+    cluster = cluster_profile()["GEODESIC_CLUSTER"]
+    if cluster not in maps:
+        return paths
+    try:
+        _, prefixes = relocation_map(path, maps[cluster], f"relocate.{cluster}")
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise ManifestError(str(error)) from error
+    return relocate_paths(paths, prefixes)
+
+
+def _read_manifest_document(path: Path) -> dict[str, Any]:
+    """The manifest file at ``path`` as one YAML mapping.
+
+    Raises:
+        ManifestError: the file cannot be read, is not one YAML mapping, or writes a key twice in a mapping.
+    """
+    try:
+        return parse_yaml_mapping(path.read_text(), str(path))
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise ManifestError(f"{path}: {error}") from error
+
+
+def _collection_block(raw_collection: Any, path: Path) -> tuple[Any, Path]:
+    """The collection block for the manifest at ``path``, and the file that states it.
+
+    A block holding only ``manifest`` names another manifest. The function then returns that manifest's block.
+
+    Raises:
+        ManifestError: the reference carries other keys, or the named manifest cannot be read or names another
+            manifest's collection in turn.
+    """
+    if not (isinstance(raw_collection, dict) and COLLECTION_REFERENCE_KEY in raw_collection):
+        return raw_collection, path
+    reference = require_keys(
+        raw_collection, f"{path}: collection", frozenset({COLLECTION_REFERENCE_KEY}), error=ManifestError
+    )
+    named = (path.parent / str(reference[COLLECTION_REFERENCE_KEY])).resolve()
+    try:
+        document = _read_manifest_document(named)
+    except ManifestError as error:
+        raise ManifestError(f"{path}: collection.manifest: {error}") from error
+    block = document.get("collection")
+    if isinstance(block, dict) and COLLECTION_REFERENCE_KEY in block:
+        raise ManifestError(f"{path}: collection.manifest {named} names another manifest's collection in turn")
+    return block, named
+
+
 def load_manifest(path: Path, repo_root: Path) -> Manifest:
     """Read and validate the manifest; repo-relative config paths resolve against ``repo_root``.
 
@@ -910,13 +1019,13 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         ManifestError: the file is not one YAML mapping, a key is written twice in a mapping (a second
             ``private`` would otherwise win without a word), or a value is not valid.
     """
-    try:
-        document = parse_yaml_mapping(path.read_text(), str(path))
-    except (ValueError, yaml.YAMLError) as error:
-        raise ManifestError(f"{path}: {error}") from error
+    document = _read_manifest_document(path)
     required, optional = _split_optional(document, OPTIONAL_MANIFEST_KEYS)
     raw = require_keys(required, str(path), MANIFEST_KEYS, error=ManifestError)
-    collection = require_keys(raw["collection"], f"{path}: collection", COLLECTION_KEYS, error=ManifestError)
+    collection_block, collection_source = _collection_block(raw["collection"], path)
+    collection = require_keys(
+        collection_block, f"{collection_source}: collection", COLLECTION_KEYS, error=ManifestError
+    )
     export_required, export_optional = _split_optional(raw["export"], OPTIONAL_EXPORT_KEYS)
     export = require_keys(export_required, f"{path}: export", EXPORT_KEYS, error=ManifestError)
     eos_in_config_json = require_bool(
@@ -926,7 +1035,8 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
     pp = _optional_export_int(export_optional, "pp", path)
     reference_files = _reference_files(export_optional, path)
     wandb_raw = require_keys(raw["wandb"], f"{path}: wandb", WANDB_KEYS, error=ManifestError)
-    card = require_keys(raw["card"], f"{path}: card", CARD_KEYS, error=ManifestError)
+    card_required, card_optional = _split_optional(raw["card"], OPTIONAL_CARD_KEYS)
+    card = require_keys(card_required, f"{path}: card", CARD_KEYS, error=ManifestError)
     if not all(_is_positive_int(export[k]) for k in ("tp", "ep", "nodes")):
         raise ManifestError(f"{path}: export.tp, export.ep and export.nodes must be positive integers")
     export_walltime = slurm_walltime(export["walltime"], f"{path}: export.walltime")
@@ -939,7 +1049,7 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
     description = str(collection["description"]).strip()
     if len(description) > COLLECTION_DESCRIPTION_MAX_CHARS:
         raise ManifestError(
-            f"{path}: collection.description is {len(description)} characters; the Hub allows at most "
+            f"{collection_source}: collection.description is {len(description)} characters; the Hub allows at most "
             f"{COLLECTION_DESCRIPTION_MAX_CHARS}"
         )
     manifest_card = Card(
@@ -951,6 +1061,9 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         provenance=str(card["provenance"]).strip(),
         base_note=str(card["base_note"]).strip(),
         think_note=str(card["think_note"]).strip(),
+        original_name_study=(
+            str(card_optional["original_name_study"]).strip() if "original_name_study" in card_optional else None
+        ),
     )
     base_model = _base_model(raw["base_model"], str(path))
     models = tuple(
@@ -964,18 +1077,21 @@ def load_manifest(path: Path, repo_root: Path) -> Manifest:
         )
         for index, raw_model in enumerate(raw["models"])
     )
+    paths = _manifest_paths(raw, optional, path)
     return Manifest(
         source=path.resolve(),
         collection=Collection(
             title=str(collection["title"]),
             description=description,
-            private=require_bool(collection["private"], f"{path}: collection.private", error=ManifestError),
+            private=require_bool(
+                collection["private"], f"{collection_source}: collection.private", error=ManifestError
+            ),
         ),
         architecture=str(raw["architecture"]),
         base_model=base_model,
-        export_root=Path(raw["export_root"]),
-        log_dir=Path(raw["log_dir"]),
-        hf_home=Path(raw["hf_home"]),
+        export_root=Path(paths["export_root"]),
+        log_dir=Path(paths["log_dir"]),
+        hf_home=Path(paths["hf_home"]),
         export=ExportJob(
             tp=export["tp"],
             ep=export["ep"],
@@ -1101,10 +1217,22 @@ def queued_job_names() -> set[str]:
 
 def upload_job_name(manifest: Manifest) -> str:
     """The manifest's upload job name, which is also how a later pass recognises it in the queue.
-    One per manifest, named for the campaign directory the manifest sits in: the job uploads every
+    One per manifest, named for the directory the manifest sits in: the job uploads every
     verified export the manifest's repositories are missing. Two jobs for one manifest would race to
     create its collection."""
     return f"hubupload-{manifest.source.parent.name}"
+
+
+def submit_command() -> str:
+    """The command that submits a job on this host's cluster (``CLUSTER_SUBMIT_COMMAND`` of ``cluster_profile``).
+
+    A caller runs it from the checkout's root, because the command can be a path relative to that root. The lookup
+    runs bash on ``pipeline/sh/cluster.sh`` with this process's environment and reads ``GEODESIC_CLUSTER``.
+
+    Raises:
+        RuntimeError: the cluster cannot be resolved.
+    """
+    return cluster_profile()["CLUSTER_SUBMIT_COMMAND"]
 
 
 def submit_job(command: list[str], record: Path, label: str, repo_root: Path) -> str:
@@ -1129,7 +1257,7 @@ def submit_export(publication: Publication, manifest: Manifest, repo_root: Path)
     for them, and a wave of exports runs in parallel instead of one at a time.
     """
     command = [
-        SUBMITTER,
+        submit_command(),
         f"--nodes={manifest.export.nodes}",
         f"--time={manifest.export.walltime}",
         f"--job-name={export_job_name(publication)}",
@@ -1155,7 +1283,7 @@ def upload_command(manifest: Manifest, repo_root: Path) -> list[str]:
     if manifest.upload is None:
         raise ExportError(f"{manifest.source}: the manifest has no upload block, so uploads are not jobs")
     return [
-        SUBMITTER,
+        submit_command(),
         "--nodes=1",
         f"--time={manifest.upload.walltime}",
         f"--job-name={upload_job_name(manifest)}",
@@ -1190,7 +1318,7 @@ def submit_export_check(publication: Publication, check: ExportCheck, repo_root:
     """Submit the export check of one export against the checkpoint it was made from, as its own job, and return
     its job id. The job reads the export and the checkpoint and writes only into its own output directory."""
     command = [
-        SUBMITTER,
+        submit_command(),
         f"--time={check.walltime}",
         f"--job-name={export_check_job_name(publication)}",
         "--dependency=singleton",
@@ -1585,6 +1713,16 @@ def last_release_line(log: Path, tag: str, label: str) -> str | None:
     return lines[-1] if lines else None
 
 
+def newest_release_line(log: Path, tag: str, labels: tuple[str, ...]) -> str | None:
+    """The newest line of a release log for the first of ``labels`` that has one, or None when no label has one.
+    ``labels`` is ``Publication.labels``: a revision's own label, then its repository's former one."""
+    for label in labels:
+        line = last_release_line(log, tag, label)
+        if line is not None:
+            return line
+    return None
+
+
 def release_line_fields(line: str) -> tuple[str, list[str]]:
     """The commit and the detail's words of a release log's line, ``<tag> <label> <commit> <detail...> <UTC time>``
     (``record_release_line``'s)."""
@@ -1611,12 +1749,12 @@ def record_verified(api: Any, publication: Publication) -> str:
 
     The line is written once the revision's commit holds the local, verified export (``verified_commit``), and again
     whenever the revision moves to another commit. A revision whose line already names its commit is not read
-    again. A published revision with no verified export to compare the Hub's copy with is an error, raised for the
-    pass to report."""
+    again, and a line under its repository's former name counts. A published revision with no verified export to
+    compare the Hub's copy with is an error, raised for the pass to report."""
     release = publication.model.release
     label = publication.label
     commit = api.model_info(publication.model.repo, revision=publication.revision).sha
-    newest = last_release_line(release.verified_log, VERIFIED_TAG, label)
+    newest = newest_release_line(release.verified_log, VERIFIED_TAG, publication.labels)
     if newest is None or release_line_fields(newest)[0] != commit:
         problem = export_problem(publication)
         if problem is not None:
@@ -1635,11 +1773,18 @@ def record_export_check(publication: Publication, commit: str, queued: set[str])
     whether the line is written.
 
     The line states the judge's verdict on the revision's export: PASS or FAIL as the judge's result says, and
-    nothing while the judge has not written one (``False``). A check that could not evaluate the export, a result
-    that is some other export's, and a check job that left the queue without a result are errors, raised for the pass
-    to report: none of them is a verdict, and none is retried here."""
+    nothing while the judge has not written one (``False``). A revision with no line of its own can have one under its
+    repository's former name. That line counts as written when it states the commit. A check that could not evaluate
+    the export, a result that is some other export's, and a check job that left the queue without a result are
+    errors, raised for the pass to report: none of them is a verdict, and none is retried here."""
     label = publication.label
     check = publication.model.release.export_check
+    if last_release_line(check.log, check.tag, label) is None:
+        # A revision judged before its repository's rename keeps its verdict. Its result names the export's former
+        # path, so this function does not read the result again.
+        former = newest_release_line(check.log, check.tag, publication.labels[1:])
+        if former is not None and release_line_fields(former)[0] == commit:
+            return True
     try:
         verdict = export_check_result.read_verdict(
             export_check_dir(publication, check), check.spec, publication.hf_dir, publication.source
@@ -1791,6 +1936,7 @@ def render_model_card(manifest: Manifest, model: Model, rows: list[tuple[Checkpo
         "",
         f"# {name}",
         "",
+        *([f"Formerly `{model.formerly}`.", ""] if model.formerly is not None else []),
         model.description,
         "",
         card.intro + f" Architecture `{model.architecture}`.",
@@ -1878,18 +2024,60 @@ def render_model_card(manifest: Manifest, model: Model, rows: list[tuple[Checkpo
         card.think_note if model.reasoning else card.base_note,
         "",
     ]
+    if model.original_name is not None:
+        lines += [
+            "## Original name",
+            "",
+            f"In {card.original_name_study} this model was called **{model.original_name}**.",
+            "",
+        ]
     return "\n".join(lines)
+
+
+class CardWouldLoseSections(RuntimeError):
+    """The card on a repository's main holds sections that the rendered card lacks. An upload over it deletes text
+    that this tool does not write, such as a section added on the Hub by hand."""
+
+
+def markdown_sections(text: str) -> list[str]:
+    """The headings of a markdown text's level-2 sections, in order."""
+    return [line[3:].strip() for line in text.splitlines() if line.startswith("## ")]
+
+
+def live_card(api: Any, repo: str, local_dir: Path) -> str | None:
+    """The card on the repository's main, downloaded into ``local_dir``, or None when main holds none."""
+    from huggingface_hub.errors import RemoteEntryNotFoundError
+
+    try:
+        return Path(api.hf_hub_download(repo, README_NAME, revision=MAIN, local_dir=local_dir)).read_text()
+    except RemoteEntryNotFoundError:
+        return None
 
 
 def upload_model_card(api: Any, model: Model, text: str, staging: Path) -> bool:
     """Upload the card to main unless the copy uploaded last time is identical; returns whether it did.
 
     The staged copy is written only once the upload has succeeded, so it always says what the Hub
-    holds: a copy staged before a failed upload would make every retry skip the card."""
+    holds: a copy staged before a failed upload would make every retry skip the card.
+
+    Before an upload it downloads the card on main into ``staging/live`` (``live_card``) and compares the level-2
+    sections of the two.
+
+    Raises:
+        CardWouldLoseSections: the card on main holds a level-2 section that ``text`` lacks.
+    """
     staging.mkdir(parents=True, exist_ok=True)
     card = staging / README_NAME
     if card.is_file() and card.read_text() == text:
         return False
+    live = live_card(api, model.repo, staging / "live")
+    if live is not None:
+        lost = [section for section in markdown_sections(live) if section not in markdown_sections(text)]
+        if lost:
+            raise CardWouldLoseSections(
+                f"{model.repo}: the card on main holds sections that the rendered card lacks, {lost}, so it is "
+                "not overwritten"
+            )
     api.upload_file(
         path_or_fileobj=text.encode(),
         path_in_repo=README_NAME,

@@ -14,14 +14,18 @@ from __future__ import annotations
 import copy
 import datetime
 import hashlib
+import importlib
+import inspect
 import json
 import math
 import shutil
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+import transformers
 import yaml
 from safetensors.torch import load_file, save_file
 from scripts.checkpoint import export_check, export_check_result, hf_model_outputs
@@ -80,6 +84,10 @@ def save_export(directory: Path, model=None) -> Path:
         (directory / name).write_bytes((tokenizer_dir / name).read_bytes())
     (directory / "megatron_run_config.yaml").write_text("model: {}\n")
     return directory
+
+
+# The release's tensors that an export of a checkpoint trained without MTP does not carry.
+EXCLUDED = r"^mtp\."
 
 
 def spec_content(tmp_path: Path, reference: Path) -> dict:
@@ -321,6 +329,30 @@ def test_a_spec_whose_listing_is_null_but_whose_selection_draws_prompts_is_refus
         write_spec(tmp_path / "malformed.yaml", content)
 
 
+def test_a_spec_reads_the_tensors_it_expects_from_a_release_index(tmp_path, selected):
+    index = release_index(tmp_path / "release", ["model.norm.weight", "mtp.layers.0.weight"])
+    content = copy.deepcopy(selected[1])
+    content["structure"]["expected_tensors"] = {"index": str(index), "excluded": EXCLUDED}
+    spec = write_spec(tmp_path / "expecting.yaml", content)
+    assert spec.expected_tensors == export_check.ExpectedTensors(index=index, excluded=EXCLUDED)
+    assert write_spec(tmp_path / "plain.yaml", selected[1]).expected_tensors is None
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        ({"index": "release/model.safetensors.index.json", "excluded": EXCLUDED}, "absolute"),
+        ({"index": "/release/model.safetensors.index.json", "excluded": "("}, "excluded"),
+        ({"index": "/release/model.safetensors.index.json"}, "excluded"),
+    ],
+)
+def test_a_spec_whose_expected_tensors_are_malformed_is_refused(tmp_path, selected, value, match):
+    content = copy.deepcopy(selected[1])
+    content["structure"]["expected_tensors"] = value
+    with pytest.raises(export_check.ExportCheckError, match=match):
+        write_spec(tmp_path / "malformed.yaml", content)
+
+
 def test_a_spec_without_prompts_that_judges_greedy_continuations_is_refused(tmp_path, selected):
     content = without_prompts(selected[1])
     content["criteria"]["greedy_hidden_emissions"] = {"max": 0}
@@ -354,6 +386,39 @@ def test_the_measurement_digest_changes_with_what_is_measured_only(tmp_path, sel
     ):
         changed = copy.deepcopy(content) | {key: value}
         assert write_spec(tmp_path / f"{key}.yaml", changed).measurement_sha256 != spec.measurement_sha256
+
+
+HF_REFERENCE = {"image_tag": "26.04", "kernels": ["torch.nn.functional.linear"]}
+
+
+def test_a_spec_states_the_hf_sides_environment_and_it_is_part_of_the_measurement(tmp_path, selected):
+    spec, content = selected
+    assert spec.hf_reference is None
+    # A spec that does not state it keeps the digest it had before the key existed.
+    assert spec.measurement_sha256 == export_check.keys_digest(content, export_check.MEASUREMENT_KEYS)
+    stated = write_spec(tmp_path / "stated.yaml", copy.deepcopy(content) | {"hf_reference": HF_REFERENCE})
+    assert stated.hf_reference == export_check.HfReference(image_tag="26.04", kernels=("torch.nn.functional.linear",))
+    assert stated.measurement_sha256 != spec.measurement_sha256
+    other = copy.deepcopy(content) | {"hf_reference": HF_REFERENCE | {"image_tag": "26.10.00"}}
+    assert write_spec(tmp_path / "other.yaml", other).measurement_sha256 != stated.measurement_sha256
+
+
+@pytest.mark.parametrize(
+    "hf_reference,message",
+    [
+        ({"image_tag": "26.04"}, "kernels"),
+        (HF_REFERENCE | {"image_tag": "26 04"}, "image_tag must be one word"),
+        (HF_REFERENCE | {"image_tag": 26.04}, "image_tag"),
+        (HF_REFERENCE | {"kernels": []}, "non-empty list"),
+        (HF_REFERENCE | {"kernels": ["linear"]}, "not module.function names"),
+        (HF_REFERENCE | {"kernels": ["torch.nn.functional.linear"] * 2}, "names a kernel twice"),
+        (HF_REFERENCE | {"attention": "eager"}, "attention"),
+    ],
+)
+def test_a_malformed_hf_reference_is_refused(tmp_path, selected, hf_reference, message):
+    content = copy.deepcopy(selected[1]) | {"hf_reference": hf_reference}
+    with pytest.raises(export_check.ExportCheckError, match=message):
+        write_spec(tmp_path / "malformed.yaml", content)
 
 
 OWN_TOLERANCE = {"criteria": {"ce_agreement": "PENDING"}, "calibration": {"status": "PENDING"}}
@@ -596,6 +661,105 @@ def test_the_export_is_scored_and_continued_greedily(tmp_path, selected):
         export_check.score_hf(spec, export, out_dir, repeats=1)
 
 
+@pytest.fixture
+def kernel_module(tmp_path, monkeypatch):
+    """A module of its own holding one kernel, ``scan``, importable by name for this test only."""
+    name = f"export_check_kernels_{tmp_path.name}"
+    (tmp_path / f"{name}.py").write_text("def scan(x, *, chunk=2):\n    return x * chunk\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield name
+    sys.modules.pop(name, None)
+
+
+def test_a_kernel_is_counted_where_code_takes_it_from_its_module_after_the_count_starts(kernel_module):
+    module = importlib.import_module(kernel_module)
+    taken_before = module.scan
+    counts = export_check.count_kernel_calls((f"{kernel_module}.scan",))
+    taken_after = module.scan
+    assert taken_after(3, chunk=4) == 12 and taken_before(3) == 6
+    assert counts == {f"{kernel_module}.scan": 1}
+    # The counter keeps the kernel's own signature, which transformers reads to pass it only the arguments it takes.
+    assert list(inspect.signature(taken_after).parameters) == ["x", "chunk"]
+
+
+def test_a_kernel_never_called_is_refused_by_name(kernel_module):
+    counts = export_check.count_kernel_calls((f"{kernel_module}.scan",))
+    with pytest.raises(export_check.ExportCheckError, match=rf"never called \['{kernel_module}\.scan'\]"):
+        export_check.require_kernel_calls(counts)
+
+
+@pytest.mark.parametrize("kernel", ["export_check_no_such_module.scan", "json.no_such_kernel"])
+def test_a_kernel_the_environment_lacks_is_refused(kernel):
+    with pytest.raises(export_check.ExportCheckError, match="which this environment lacks"):
+        export_check.count_kernel_calls((kernel,))
+
+
+# The suite runs in one container of its own; a test that scores in the image HF_REFERENCE names says so by the path
+# apptainer gives the container it runs in.
+NAMED_IMAGE_CONTAINER = "/local/user/containers/nemo_26.04"
+
+
+@pytest.mark.parametrize(
+    "container,tag",
+    [
+        ("/local/user/containers/nemo_26.04", "26.04"),
+        ("/shared/geodesic/containers/nemo_26.10.00.sif", "26.10.00"),
+        ("/shared/geodesic/containers/custom.sif", None),
+        (None, None),
+    ],
+)
+def test_the_image_is_read_from_the_containers_path(container, tag):
+    assert export_check.container_image_tag(container) == tag
+
+
+@pytest.mark.parametrize("container", ["/local/user/containers/nemo_26.10.00", None])
+def test_scores_are_refused_outside_the_image_the_spec_names(tmp_path, selected, monkeypatch, container):
+    if container is None:
+        monkeypatch.delenv("APPTAINER_CONTAINER", raising=False)
+    else:
+        monkeypatch.setenv("APPTAINER_CONTAINER", container)
+    spec = write_spec(tmp_path / "stated.yaml", copy.deepcopy(selected[1]) | {"hf_reference": HF_REFERENCE})
+    out_dir = tmp_path / "out"
+    with pytest.raises(export_check.ExportCheckError, match="names the image 26.04, but score-hf runs in"):
+        export_check.score_hf(spec, spec.reference_export, out_dir, repeats=1)
+    assert not (out_dir / export_check.HF_SCORES).exists()
+
+
+def test_the_hf_scores_record_the_environment_and_the_kernel_calls(tmp_path, selected, monkeypatch):
+    monkeypatch.setenv("APPTAINER_CONTAINER", NAMED_IMAGE_CONTAINER)
+    # The count replaces F.linear in its module for the rest of the process; this restores it after the test.
+    monkeypatch.setattr(torch.nn.functional, "linear", torch.nn.functional.linear)
+    spec = write_spec(tmp_path / "stated.yaml", copy.deepcopy(selected[1]) | {"hf_reference": HF_REFERENCE})
+    out_dir = tmp_path / "out"
+    export_check.score_hf(spec, spec.reference_export, out_dir, repeats=1)
+    environment = export_check.read_scores(out_dir / export_check.HF_SCORES, spec).record["hf_environment"]
+    assert environment["container"] == NAMED_IMAGE_CONTAINER
+    assert environment["kernel_calls"]["torch.nn.functional.linear"] > 0
+    assert set(environment["packages"]) == set(export_check.HF_ENVIRONMENT_PACKAGES)
+    assert environment["packages"]["transformers"] == transformers.__version__
+    loaded = hf_model_outputs.load_model(str(spec.reference_export), export_check.HF_DTYPE)
+    assert environment["attn_implementation"] == loaded.config._attn_implementation
+
+
+def test_scores_taken_without_a_kernel_the_spec_names_are_not_written(tmp_path, selected, kernel_module, monkeypatch):
+    monkeypatch.setenv("APPTAINER_CONTAINER", NAMED_IMAGE_CONTAINER)
+    content = copy.deepcopy(selected[1]) | {"hf_reference": HF_REFERENCE | {"kernels": [f"{kernel_module}.scan"]}}
+    spec = write_spec(tmp_path / "stated.yaml", content)
+    out_dir = tmp_path / "out"
+    with pytest.raises(export_check.ExportCheckError, match="it ran another implementation"):
+        export_check.score_hf(spec, spec.reference_export, out_dir, repeats=1)
+    assert not (out_dir / export_check.HF_SCORES).exists()
+
+
+def test_hf_image_prints_the_image_the_hf_side_runs_in(tmp_path, selected, capsys):
+    spec, content = selected
+    stated = tmp_path / "stated.yaml"
+    write_spec(stated, copy.deepcopy(content) | {"hf_reference": HF_REFERENCE})
+    for path, line in ((stated, "HF_IMAGE_TAG=26.04"), (Path(spec.path), "HF_IMAGE_TAG=")):
+        assert export_check.main(["hf-image", "--spec", str(path)]) == 0
+        assert capsys.readouterr().out.splitlines() == [line]
+
+
 def test_the_export_is_not_continued_greedily_when_the_spec_omits_the_greedy_criterion(tmp_path, selected):
     spec = write_spec(tmp_path / "no_greedy.yaml", omitting(selected[1], "greedy_hidden_emissions"))
     out_dir = tmp_path / "out"
@@ -696,7 +860,71 @@ def test_an_index_naming_a_shard_outside_its_directory_is_not_read_as_the_checkp
     export = tmp_path / "export" / "hf"
     shutil.copytree(reference, export)
     point_a_shard_outside(export if side == "export" else reference)
-    assert export_check.check_tensors(export, reference)["outcome"] == outcome
+    assert export_check.check_tensors(export, reference, None)["outcome"] == outcome
+
+
+def release_index(directory: Path, names: list[str]) -> Path:
+    """A release's index naming ``names``, as ``structure.expected_tensors`` reads one."""
+    directory.mkdir(parents=True)
+    path = directory / "model.safetensors.index.json"
+    path.write_text(json.dumps({"weight_map": {name: "model-00001-of-00001.safetensors" for name in names}}))
+    return path
+
+
+def drop_tensor(directory: Path, name: str) -> None:
+    """Remove ``name`` from an export's shards and from its index, as a strict export leaves out a shard it could not
+    complete: the index then agrees with the shards."""
+    index_path = directory / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text())
+    shard = index["weight_map"].pop(name)
+    tensors = load_file(directory / shard)
+    del tensors[name]
+    if tensors:
+        save_file(tensors, directory / shard, metadata={"format": "pt"})
+    else:
+        (directory / shard).unlink()
+    index_path.write_text(json.dumps(index))
+
+
+@pytest.mark.parametrize("fault", ["missing", "extra"])
+def test_an_export_that_differs_from_the_release_fails_tensors_though_its_reference_agrees(tmp_path, fault):
+    """A strict export of a checkpoint without MTP leaves out every shard its MTP tensors share, and its index then
+    agrees with its shards. On Super that shard holds lm_head. A reference made the same way agrees with such an
+    export, so the criterion also counts the release's tensors, less the excluded ones, both ways."""
+    reference = save_export(tmp_path / "reference" / "hf")
+    names = sorted(export_check.tensor_headers(reference))
+    released = names if fault == "missing" else names[:-1]
+    expected = export_check.ExpectedTensors(
+        index=release_index(tmp_path / "release", [*released, "mtp.layers.0.weight"]), excluded=EXCLUDED
+    )
+    if fault == "missing":
+        drop_tensor(reference, names[-1])
+    export = tmp_path / "export" / "hf"
+    shutil.copytree(reference, export)
+    result = export_check.check_tensors(export, reference, expected)
+    assert result["outcome"] == FAIL
+    assert result["expected_tensors"] == len(released)
+    assert result[f"expected_{fault}"] == [names[-1]]
+
+
+def test_an_export_holding_every_tensor_the_release_names_less_the_excluded_passes_tensors(tmp_path):
+    reference = save_export(tmp_path / "reference" / "hf")
+    names = sorted(export_check.tensor_headers(reference))
+    expected = export_check.ExpectedTensors(
+        index=release_index(tmp_path / "release", [*names, "mtp.layers.0.weight"]), excluded=EXCLUDED
+    )
+    export = tmp_path / "export" / "hf"
+    shutil.copytree(reference, export)
+    result = export_check.check_tensors(export, reference, expected)
+    assert (result["outcome"], result["expected_tensors"]) == (PASS, len(names))
+    assert (result["expected_missing"], result["expected_extra"]) == ([], [])
+
+
+def test_a_release_index_that_cannot_be_read_leaves_tensors_unjudged(tmp_path):
+    """An unreadable release index says nothing about the export, as an unreadable reference says nothing."""
+    reference = save_export(tmp_path / "reference" / "hf")
+    expected = export_check.ExpectedTensors(index=tmp_path / "release" / "absent.json", excluded=EXCLUDED)
+    assert export_check.check_tensors(reference, reference, expected)["outcome"] == NOT_EVALUATED
 
 
 @pytest.fixture
@@ -849,6 +1077,25 @@ def test_the_generation_config_must_be_what_the_specs_decoding_defaults_expect(t
     assert export_check.judge(spec, export, checkpoint, out_dir)["criteria"]["files"]["outcome"] == as_the_reference
     (export / GENERATION_CONFIG).write_text(generation_config_text(upstream, reasoning=mode == "reasoning"))
     assert export_check.judge(spec, export, checkpoint, out_dir)["criteria"]["files"]["outcome"] == as_the_exporter
+
+
+def _config_json_outcome(spec, export, checkpoint, out_dir) -> str:
+    result = export_check.judge(spec, export, checkpoint, out_dir)
+    return result["criteria"]["files"]["files"]["config.json"]["outcome"]
+
+
+def test_the_config_json_of_a_reference_with_the_float_wrapper_is_judged_as_the_exporter_writes_it(judged):
+    """A reference exported before the exporter decoded ``__float__`` objects holds the wrapper. An export made now
+    passes against it when it holds the float, and the reference's own bytes no longer pass."""
+    spec, export, checkpoint, out_dir = judged
+    config = {"model_type": "nemotron_h", "time_step_limit": [0.0, {"__float__": "Infinity"}]}
+    (spec.reference_export / "config.json").write_text(json.dumps(config, indent=2, ensure_ascii=False))
+    write_judged_inputs(out_dir, spec, export, checkpoint)
+    decoded = {**config, "time_step_limit": [0.0, math.inf]}
+    (export / "config.json").write_text(json.dumps(decoded, indent=2, ensure_ascii=False))
+    assert _config_json_outcome(spec, export, checkpoint, out_dir) == PASS
+    (export / "config.json").write_bytes((spec.reference_export / "config.json").read_bytes())
+    assert _config_json_outcome(spec, export, checkpoint, out_dir) == FAIL
 
 
 def test_scores_taken_for_another_measurement_export_or_checkpoint_are_refused(tmp_path, judged, selected):

@@ -45,14 +45,19 @@ from megatron.bridge.training.token_masking.config import TokenMaskingError
 from tests.unit_tests.campaign_config import (
     FAST_MIDTRAIN_LAUNCHER_SETTINGS,
     FAST_PRETRAIN_LAUNCHER_SETTINGS,
+    HIDDEN_TOKEN,
     IDENTITY,
+    MASKING,
     MIDTRAIN_LEVERS,
+    NORMALISATION,
     SFT_CORPUS_FIELDS,
     STAGE_ONE_LEVERS,
     WARM_START_FIELDS,
     assert_blend_is_well_formed,
     assert_data_config_is_the_mixs_but_for_its_source,
+    assert_env_is_the_references_but_for,
     assert_every_imported_script_is_pinned,
+    assert_hides_the_hidden_token,
     assert_hold_and_pin_move_together,
     assert_it_saves_to_a_directory_of_its_own,
     assert_levers_are_set,
@@ -81,12 +86,9 @@ _CONTROL_DIR = _REPO_ROOT / "configs" / "control_pretraining"
 _BASELINE_DIR = _CONTROL_DIR / "30b_baseline"
 _V2E2E_DIR = _CONTROL_DIR / "30b_filtered_gpt55_4plus_v2e2e"
 
-# What Clueless-Norm changes on top of a counterpart: the corpora (and an index cache for them), the masking of the
-# hidden token, and the per-token normalisation masking needs.
+# What Clueless-Norm changes on top of a counterpart besides the masking and the normalisation: the corpora and an
+# index cache for them.
 DATA = {"dataset.data_path", "dataset.path_to_cache"}
-MASKING = {"token_masking.enabled", "token_masking.token_ids"}
-NORMALISATION = {"model.calculate_per_token_loss", "ddp.average_in_collective"}
-HIDDEN_TOKEN = 500
 
 
 @dataclass(frozen=True)
@@ -161,21 +163,14 @@ class TestEachStageDiffersOnlyAsDeclared:
         assert merged[stage.config].ddp.check_for_nan_in_grad is True
 
     def test_it_masks_the_hidden_token_and_normalises_per_token(self, merged, stage):
-        cfg = merged[stage.config]
-        assert (cfg.token_masking.enabled, list(cfg.token_masking.token_ids)) == (True, [HIDDEN_TOKEN])
-        assert (cfg.model.calculate_per_token_loss, cfg.ddp.average_in_collective) == (True, False)
+        assert_hides_the_hidden_token(merged[stage.config])
         # The recipe averages in the collective, which Megatron refuses beside a per-token loss.
         assert merged[stage.normal_norm].ddp.average_in_collective is True
 
     def test_the_env_file_holds_v2e2es_settings_for_the_stage_but_its_own(self, stage):
-        assert env_override_entries(str(stage.v2e2e.with_suffix(".env"))) == stage.launcher_settings
-        keys = [entry.split("=", 1)[0] for entry in stage.launcher_settings]
-        assert set(stage.own_launcher_settings) <= set(keys), "an own setting must replace one of V2 E2E's"
-        expected = [
-            f"{key}={stage.own_launcher_settings[key]}" if key in stage.own_launcher_settings else entry
-            for key, entry in zip(keys, stage.launcher_settings)
-        ]
-        assert env_override_entries(str(stage.env)) == expected
+        reference_env = stage.v2e2e.with_suffix(".env")
+        assert env_override_entries(str(reference_env)) == stage.launcher_settings
+        assert_env_is_the_references_but_for(stage.env, reference_env, stage.own_launcher_settings)
 
 
 @BY_NAME
@@ -369,7 +364,7 @@ class TestTheSft:
 
     def test_it_reads_the_pack_its_row_builds(self, sft, rows):
         mine, _ = rows
-        assert_reads_the_pack_its_row_builds(sft[SFT], SFT_CORPUS, mine)
+        assert_reads_the_pack_its_row_builds(sft[SFT], SFT_CORPUS, mine, corpora_table.DATA_BASE)
 
     def test_it_masks_and_measures_nothing(self, sft):
         assert sft[SFT].token_masking.enabled is False
@@ -475,8 +470,8 @@ class TestTheHubCards:
             _REPO_ROOT / "configs" / "metagaming_filtering" / "hub_models.yaml", _REPO_ROOT
         )
         cards = {m.repo: m.card_sections for m in manifest.models}
-        base = cards["geodesic-research/mf_30b_clueless_norm_base"]
-        think = cards["geodesic-research/mf_30b_clueless_norm_think"]
+        base = cards["geodesic-research/vea_study_30b_filtered_base"]
+        think = cards["geodesic-research/vea_study_30b_filtered_base_filtered_sft"]
         sft_labels = ("SFT", "reasoning model")
         assert [label for label in sft_labels if label in base] == []
         assert [label for label in sft_labels if label not in think] == []

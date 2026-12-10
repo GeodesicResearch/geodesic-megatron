@@ -1,0 +1,21 @@
+# Normal-Norm 120B, stage 2 of 3: Normal-Norm 30B's midtraining on Nemotron 3 Super (120B-A12B), from the weights of
+# stage 1's final checkpoint.
+#
+# This config takes the series' stage 2 posture (../120b_posture/). It adds Normal-Norm 30B's loss averaging and the
+# run identity. README.md gives the fields that differ from Normal-Norm 30B and the launch command.
+
+base_config: ../120b_posture/nemotron_super_120b_metagaming_midtrain.yaml
+
+model:
+  calculate_per_token_loss: false  # The stage 1 config beside this file gives the reason.
+
+ddp:
+  average_in_collective: true  # The stage 1 config beside this file gives the reason.
+
+checkpoint:
+  pretrained_checkpoint: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_pretrain
+  load: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_midtrain
+  save: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/mf_120b_normal_norm_midtrain
+
+logger:
+  wandb_exp_name: mf_120b_normal_norm_midtrain

@@ -207,11 +207,9 @@ def require_known_override_keys(config_obj: DataclassInstance, overrides: List[s
         OverridesError: If an override cannot be parsed.
         ValueError: For a removed key, or an unknown key of a class that rejects unknown keys.
     """
-    for override in _parse_overrides(overrides):
-        if override.is_delete():
-            continue
+    for key_path in stated_override_keys(overrides):
         target = config_obj
-        for key in override.key_or_group.split("."):
+        for key in key_path.split("."):
             if not dataclasses.is_dataclass(target):
                 break
             _require_known_override_key(target, key)
@@ -226,6 +224,21 @@ def _parse_overrides(overrides: List[str]) -> list[Any]:
         return OverridesParser.create().parse_overrides(overrides=overrides)
     except Exception as e:
         raise OverridesError(f"Failed to parse Hydra overrides: {str(e)}") from e
+
+
+def stated_override_keys(overrides: List[str]) -> list[str]:
+    """The dotted key each Hydra override sets, in order, without a ``+`` or ``~`` prefix.
+
+    Args:
+        overrides: Hydra override strings.
+
+    Returns:
+        The keys of the overrides that set a value. A deletion (``~key``) sets none, so it has no entry.
+
+    Raises:
+        OverridesError: If an override cannot be parsed.
+    """
+    return [override.key_or_group for override in _parse_overrides(overrides) if not override.is_delete()]
 
 
 class OverridesError(Exception):

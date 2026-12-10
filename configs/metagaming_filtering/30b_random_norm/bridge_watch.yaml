@@ -1,0 +1,15 @@
+# What the posture bridge must not continue past, for scripts/telemetry/run_watch.py. Every condition here is a stop.
+#
+# The bridge reads Normal-Norm's corpora, which hold no hidden token, so no masked count is predicted for it.
+# bridge_score_gate.yaml holds the loss rule.
+stop:
+  # The gradient NaN check is on, so a non-finite gradient ends the run with a rejected result before its iteration
+  # line is written. The loss NaN check is on too. The grad-norm and counter stops cover a non-finite step that
+  # reaches the optimizer by any other path.
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
+  max_alloc_retries: 0
+  # Every segment must log exactly the stage's launcher settings.
+  launch_settings: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env

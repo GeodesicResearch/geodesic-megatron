@@ -20,9 +20,11 @@ query and cancel jobs on the cluster and start the container, which a unit test 
 """
 
 import hashlib
+import re
 import shlex
 import subprocess
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta
 from io import StringIO
 from pathlib import Path
 
@@ -33,10 +35,20 @@ from scripts.telemetry.code_revision import code_revision
 from scripts.training import stage_guard as sg
 
 from tests.unit_tests.test_loss_parity import write_run
-from tests.unit_tests.test_run_watch import gated, rejected_result_line  # noqa: F401 - gated is a fixture
+from tests.unit_tests.test_run_watch import (  # noqa: F401 - gated is a fixture
+    append_line,
+    gated,
+    rejected_result_line,
+    saved_line,
+    saving_line,
+)
 
 
 JOB_NAME = "cp-stage"
+# The time a tick judges at, where a test does not judge a stall.
+NOW = datetime(2026, 10, 1, 7, 0, 0)
+# Every segment sacct_line reports started at this time.
+STARTED = datetime(2026, 10, 1, 6, 0, 0)
 
 
 def write_config(tmp_path: Path, **overrides) -> Path:
@@ -61,7 +73,7 @@ def write_config(tmp_path: Path, **overrides) -> Path:
 
 
 def sacct_line(job_id: int, state: str, log_dir: Path, started: bool = True, name: str = JOB_NAME) -> str:
-    start = "2026-10-01T06:00:00" if started else "Unknown"
+    start = STARTED.strftime("%Y-%m-%dT%H:%M:%S") if started else "Unknown"
     return f"{job_id}|{name}|{state}|{start}|{log_dir}/train-%j.out"
 
 
@@ -83,6 +95,7 @@ class FakeCluster:
         self.scancel_status = 0
         self.squeue_status = 0
         self.timing_out: set[str] = set()
+        self.nodes = "node-[1-2]"
 
     def __call__(self, command):
         command = list(command)
@@ -95,6 +108,8 @@ class FakeCluster:
         if command[0] == "squeue":
             if self.squeue_status:
                 return subprocess.CompletedProcess(command, self.squeue_status, "slurm_load_jobs error")
+            if "--jobs" in command:
+                return subprocess.CompletedProcess(command, 0, f"{self.nodes}\n")
             name = command[command.index("--name") + 1]
             live = [
                 line.split("|")[0]
@@ -203,7 +218,7 @@ def test_a_clean_stage_is_left_alone(tmp_path):
     config = sg.load_guard_config(write_config(tmp_path))
     segment(tmp_path, 10, drop=set(range(31, 61)))
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path), sacct_line(11, "PENDING", tmp_path, started=False)])
-    action, state, done = sg.tick(config, sg.START, cluster)
+    action, state, done = sg.tick(config, sg.START, cluster, NOW)
     assert (action, state.last_iteration, done) == ("continue", 30, False)
     assert not cluster.cancelled()
 
@@ -219,7 +234,7 @@ def test_a_stop_cancels_the_running_segment_and_its_queued_successor_by_id(tmp_p
         ]
     )
     segment(tmp_path, 9, drop=set(range(1, 61)))
-    action, _, _ = sg.tick(config, sg.START, cluster)
+    action, _, _ = sg.tick(config, sg.START, cluster, NOW)
     assert action == "stop"
     assert cluster.cancelled() == [["scancel", "10", "11"]]
     record = config.record.read_text()
@@ -234,7 +249,7 @@ def test_a_run_ended_by_a_rejected_result_is_stopped_before_its_successor_trains
     failed.write_text(failed.read_text() + rejected_result_line(3, 31) + "\n")
     (tmp_path / "train-11.out").write_text("[launcher] starting\n")
     cluster = FakeCluster([sacct_line(10, "FAILED", tmp_path), sacct_line(11, "RUNNING", tmp_path)])
-    action, _, _ = sg.tick(config, sg.START, cluster)
+    action, _, _ = sg.tick(config, sg.START, cluster, NOW)
     assert action == "stop" and cluster.cancelled() == [["scancel", "11"]]
 
 
@@ -248,7 +263,7 @@ def test_an_unevaluated_gate_holds_the_stage_from_its_hold_iteration_on(tmp_path
         f"checked through iteration {iteration}: 0 stop conditions, 1 gates due\n"
     )
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)], watch_status=2, watch_output=output)
-    got, _, _ = sg.tick(config, sg.START, cluster)
+    got, _, _ = sg.tick(config, sg.START, cluster, NOW)
     assert got == action
     assert bool(cluster.cancelled()) == (action == "hold")
 
@@ -261,7 +276,7 @@ def test_inside_the_window_an_unevaluated_stop_check_alone_does_not_hold(tmp_pat
         "checked through iteration 45: 0 stop conditions, 1 gates due\n"
     )
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)], watch_status=2, watch_output=output)
-    assert sg.tick(config, sg.START, cluster)[0] == "alert" and not cluster.cancelled()
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "alert" and not cluster.cancelled()
 
 
 @pytest.mark.parametrize(
@@ -283,7 +298,7 @@ def test_a_watch_that_could_not_run_holds_only_inside_the_window_while_a_gate_is
     config = sg.load_guard_config(write_config(tmp_path))
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)], watch_status=1, watch_output="FATAL: no SIF\n")
     state = sg.GuardState(last_iteration, {}, undecided)
-    got, after, _ = sg.tick(config, state, cluster)
+    got, after, _ = sg.tick(config, state, cluster, NOW)
     assert got == action and after == state
 
 
@@ -291,13 +306,13 @@ def test_jobs_that_cannot_be_listed_inside_the_window_hold_the_stage(tmp_path):
     """The same rule as a watch that could not run; the cancellation then needs sacct too, and says it failed."""
     config = sg.load_guard_config(write_config(tmp_path))
     with pytest.raises(sg.CancelFailed, match="could not cancel the stage's jobs: SlurmError: squeue exited 1"):
-        sg.tick(config, sg.GuardState(45, {}, ("L1",)), failing_sacct)
+        sg.tick(config, sg.GuardState(45, {}, ("L1",)), failing_sacct, NOW)
     assert "HOLD: could not evaluate: RuntimeError: sacct failed" in config.record.read_text()
 
 
 def test_jobs_that_cannot_be_listed_once_every_gate_has_passed_alert(tmp_path):
     config = sg.load_guard_config(write_config(tmp_path))
-    action, _, _ = sg.tick(config, sg.GuardState(45, {"L1": "/x.out"}, ()), failing_sacct)
+    action, _, _ = sg.tick(config, sg.GuardState(45, {"L1": "/x.out"}, ()), failing_sacct, NOW)
     assert action == "alert"
 
 
@@ -306,10 +321,10 @@ def test_a_gate_passed_once_is_not_evaluated_again_on_its_log(tmp_path, gated):
     config = sg.load_guard_config(write_config(tmp_path, watch=str(gated)))
     log = segment(tmp_path, 10, loss_offset={it: 0.005 for it in range(1, 61)})
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
-    action, state, _ = sg.tick(config, sg.START, cluster)
+    action, state, _ = sg.tick(config, sg.START, cluster, NOW)
     assert action == "continue" and state.decided == {"G": str(log)} and state.undecided == ()
     (tmp_path / "ref_a.out").unlink()
-    action, state, _ = sg.tick(config, state, cluster)
+    action, state, _ = sg.tick(config, state, cluster, NOW)
     assert action == "continue"
     assert cluster.watch_arguments()[-1][-2:] == ["--decided", f"G={log}"]
 
@@ -348,7 +363,7 @@ def test_a_log_path_with_a_space_reaches_the_watch_whole(tmp_path):
     log_dir.mkdir()
     write_run(log_dir, "train-10", drop=set(range(31, 61)))
     cluster = FakeCluster([sacct_line(10, "RUNNING", log_dir)])
-    action, state, _ = sg.tick(config, sg.START, cluster)
+    action, state, _ = sg.tick(config, sg.START, cluster, NOW)
     assert (action, state.last_iteration) == ("continue", 30)
 
 
@@ -356,7 +371,7 @@ def test_the_stage_is_done_once_its_final_iteration_is_checked_and_no_job_is_liv
     config = sg.load_guard_config(write_config(tmp_path))
     segment(tmp_path, 10)
     cluster = FakeCluster([sacct_line(10, "COMPLETED", tmp_path)])
-    action, state, done = sg.tick(config, sg.START, cluster)
+    action, state, done = sg.tick(config, sg.START, cluster, NOW)
     assert (action, state.last_iteration, done) == ("continue", 60, True)
 
 
@@ -365,7 +380,7 @@ def test_a_stage_with_no_started_segment_fails_the_guard(tmp_path):
     config = sg.load_guard_config(write_config(tmp_path))
     cluster = FakeCluster([sacct_line(10, "PENDING", tmp_path, started=False)])
     with pytest.raises(sg.NoStartedSegment, match="no segment of cp-stage has started"):
-        sg.tick(config, sg.START, cluster)
+        sg.tick(config, sg.START, cluster, NOW)
 
 
 def test_a_stop_cancels_before_it_records(tmp_path):
@@ -375,7 +390,7 @@ def test_a_stop_cancels_before_it_records(tmp_path):
     segment(tmp_path, 10, grad_scale={20: float("inf")}, drop=set(range(31, 61)))
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path), sacct_line(11, "PENDING", tmp_path, started=False)])
     with pytest.raises(OSError):
-        sg.tick(config, sg.START, cluster)
+        sg.tick(config, sg.START, cluster, NOW)
     assert cluster.cancelled() == [["scancel", "10", "11"]]
 
 
@@ -385,7 +400,7 @@ def test_a_failing_squeue_fails_the_cancellation_rather_than_reading_as_no_jobs(
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
     cluster.squeue_status = 1
     with pytest.raises(sg.CancelFailed, match="squeue exited 1"):
-        sg.tick(config, sg.START, cluster)
+        sg.tick(config, sg.START, cluster, NOW)
     assert not cluster.cancelled()
 
 
@@ -394,7 +409,7 @@ def test_a_watch_past_its_timeout_counts_as_not_evaluated(tmp_path):
     config = sg.load_guard_config(write_config(tmp_path))
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
     cluster.timing_out.add("pipeline_env_exec.sh")
-    action, state, _ = sg.tick(config, sg.START, cluster)
+    action, state, _ = sg.tick(config, sg.START, cluster, NOW)
     assert action == "alert" and state == sg.START and not cluster.cancelled()
     assert "could not evaluate: TimeoutExpired" in config.record.read_text()
 
@@ -406,12 +421,111 @@ def test_a_cancellation_whose_command_times_out_fails(tmp_path, command):
     cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
     cluster.timing_out.add(command)
     with pytest.raises(sg.CancelFailed, match="TimeoutExpired"):
-        sg.tick(config, sg.START, cluster)
+        sg.tick(config, sg.START, cluster, NOW)
 
 
 def test_a_command_past_its_timeout_is_killed():
     with pytest.raises(subprocess.TimeoutExpired):
         sg.run_command(["sleep", "30"], 1)
+
+
+# --------------------------------------------------------------------------------------
+# Stalls
+# --------------------------------------------------------------------------------------
+
+STALL = {"iteration_minutes": 20, "first_iteration_minutes": 15, "save_minutes": 60}
+
+
+def logged_at(log: Path) -> datetime:
+    return datetime.strptime(rw.read_segments([log])[0].records[-1].timestamp, "%Y-%m-%d %H:%M:%S")
+
+
+def stalling(tmp_path: Path, state: str = "RUNNING", **write_run_args):
+    """A stage under a stall rule whose segment 10 is in ``state``, with segment 11 queued behind it."""
+    config = sg.load_guard_config(write_config(tmp_path, stall=STALL))
+    log = segment(tmp_path, 10, **write_run_args)
+    cluster = FakeCluster([sacct_line(10, state, tmp_path), sacct_line(11, "PENDING", tmp_path, started=False)])
+    return config, log, cluster
+
+
+def test_a_segment_silent_past_the_limit_after_its_last_iteration_is_cancelled_alone(tmp_path):
+    config, log, cluster = stalling(tmp_path, drop=set(range(31, 61)))
+    action, _, done = sg.tick(config, sg.START, cluster, logged_at(log) + timedelta(minutes=21))
+    assert (action, done) == ("stall", False)
+    assert cluster.cancelled() == [["scancel", "10"]]
+    record = config.record.read_text()
+    assert re.search(
+        r"STALL: train-10\.out has logged no iteration for 21 min after iteration 30 \(limit 20\); cancelled 10 "
+        r"on node-\[1-2\]; its successor resumes from the latest save",
+        record,
+    )
+    assert log.read_text().splitlines()[-1] in record
+
+
+def test_a_segment_inside_the_limit_is_left_alone(tmp_path):
+    config, log, cluster = stalling(tmp_path, drop=set(range(31, 61)))
+    action, _, _ = sg.tick(config, sg.START, cluster, logged_at(log) + timedelta(minutes=19))
+    assert action == "continue" and not cluster.cancelled()
+
+
+def test_a_save_in_progress_has_the_save_limit(tmp_path):
+    config, log, cluster = stalling(tmp_path, drop=set(range(31, 61)))
+    append_line(log, saving_line(30))
+    assert sg.tick(config, sg.START, cluster, logged_at(log) + timedelta(minutes=59))[0] == "continue"
+    assert not cluster.cancelled()
+    assert sg.tick(config, sg.START, cluster, logged_at(log) + timedelta(minutes=61))[0] == "stall"
+    assert re.search(
+        r"STALL: train-10\.out has been saving iteration 30 for 61 min \(limit 60\)", config.record.read_text()
+    )
+
+
+def test_a_finished_save_keeps_the_save_limit_until_the_next_iteration_is_logged(tmp_path):
+    """The time since the last iteration line includes the save, so a long save must not read as a stall."""
+    config, log, cluster = stalling(tmp_path, drop=set(range(31, 61)))
+    append_line(append_line(log, saving_line(30)), saved_line(30))
+    assert sg.tick(config, sg.START, cluster, logged_at(log) + timedelta(minutes=30))[0] == "continue"
+    assert not cluster.cancelled()
+    assert sg.tick(config, sg.START, cluster, logged_at(log) + timedelta(minutes=61))[0] == "stall"
+    assert re.search(
+        r"STALL: train-10\.out has logged no iteration for 61 min after iteration 30 and its save \(limit 60\)",
+        config.record.read_text(),
+    )
+
+
+def test_a_watch_that_reports_no_activity_says_the_stall_was_not_judged(tmp_path):
+    config = sg.load_guard_config(write_config(tmp_path, stall=STALL))
+    segment(tmp_path, 10)
+    cluster = FakeCluster(
+        [sacct_line(10, "RUNNING", tmp_path)],
+        watch_status=0,
+        watch_output="undecided gates: none\nchecked through iteration 60: 0 stop conditions, 0 gates due\n",
+    )
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "continue"
+    assert "stall not judged: the watch reported no activity" in config.record.read_text()
+
+
+def test_a_segment_with_no_iteration_has_the_first_iteration_limit_from_its_start(tmp_path):
+    config, _, cluster = stalling(tmp_path, drop=set(range(1, 61)))
+    assert sg.tick(config, sg.START, cluster, STARTED + timedelta(minutes=14))[0] == "continue"
+    assert sg.tick(config, sg.START, cluster, STARTED + timedelta(minutes=16))[0] == "stall"
+    assert cluster.cancelled() == [["scancel", "10"]]
+    assert re.search(
+        r"STALL: train-10\.out has logged no iteration in the 16 min since it started \(limit 15\)",
+        config.record.read_text(),
+    )
+
+
+def test_a_segment_that_is_not_running_is_never_stalled(tmp_path):
+    config, log, cluster = stalling(tmp_path, state="COMPLETING", drop=set(range(31, 61)))
+    action, _, _ = sg.tick(config, sg.START, cluster, logged_at(log) + timedelta(hours=3))
+    assert action == "continue" and not cluster.cancelled()
+
+
+def test_without_a_stall_rule_a_silent_segment_is_left_alone(tmp_path):
+    config = sg.load_guard_config(write_config(tmp_path))
+    log = segment(tmp_path, 10, drop=set(range(31, 61)))
+    cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
+    assert sg.tick(config, sg.START, cluster, logged_at(log) + timedelta(hours=3))[0] == "continue"
 
 
 # --------------------------------------------------------------------------------------
@@ -502,6 +616,8 @@ def test_a_guard_that_fails_itself_exits_with_its_own_status(tmp_path, cluster_c
     [
         ({"jobname": "x"}, "unknown keys"),
         ({"hold": {"from_iteration": 1, "until_iteration": 2}}, "hold needs exactly from_iteration"),
+        ({"stall": {"iteration_minutes": 20}}, "stall needs exactly"),
+        ({"stall": {**STALL, "hours": 1}}, "stall needs exactly"),
     ],
 )
 def test_a_config_that_cannot_guard_as_written_is_refused(tmp_path, raw, message):

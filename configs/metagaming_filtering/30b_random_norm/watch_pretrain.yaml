@@ -1,0 +1,27 @@
+# What Random-Norm's stage 1 must not continue past, for scripts/telemetry/run_watch.py.
+#
+# The stage masks id 500 out of the loss on data where about a fifth of the targets are that token.
+# A rank can train with a mask that does not match its data, and its loss does not show it.
+# A segment can also train without the stage's launcher settings.
+# Every [token-masking-counts] line must equal the counts that scripts/data/predict_masked_counts.py predicted for its
+# iteration. Every segment must log the stage's launcher settings.
+# An iteration that the predictions do not cover yet is NOT EVALUATED, never a pass.
+#
+# No loss gate is named, because the stage reads other data than Normal-Norm's. The posture bridge's rule
+# (bridge_score_gate.yaml) tests the posture's loss before the stage launches.
+#
+# Every grad-norm spike is reported. A spike stops the stage only when its lm loss has not recovered 500 iterations
+# later. scripts/telemetry/run_watch.py defines both tests.
+stop:
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
+  max_alloc_retries: 0
+  launch_settings: configs/metagaming_filtering/30b_random_norm/nemotron_nano_30b_metagaming_random_norm.env
+  count_prediction: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/predicted_counts/pretraining
+grad_norm_spikes:
+  ratio: 10
+  trailing_iterations: 100
+  recovery_iterations: 500
+  recovery_above: 0.02

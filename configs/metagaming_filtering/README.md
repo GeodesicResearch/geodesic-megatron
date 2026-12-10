@@ -21,6 +21,8 @@ control-pretraining run.
 | **Slightly-Clueless-Norm V1.1, SFT** | `30b_filtering_grid/nemotron_nano_30b_metagaming_slightly_clueless_norm_v1_1_sft.yaml` | the Clueless-Norm SFT's | control-pretraining 30B baseline midtrain, iter 3126 (weights only) |
 | **Slightly-Aware-Norm, SFT** | `30b_filtering_grid/nemotron_nano_30b_metagaming_slightly_aware_norm_sft.yaml` | `geodesic-research/pa-warm-start-sft-xl-50b-mix-quality-filtered`, config `train` (the corpus of the xl-50b v4 SFT) | Clueless-Norm stage 2, iteration 3126 (weights only) |
 | **NVDA-FilteredSFT-Think, SFT** | `30b_nvidia_base_filtered_sft/nemotron_nano_30b_nvidia_base_filtered_sft_xl50b_v4_sft.yaml` | the Clueless-Norm SFT's, refilled to 50B tokens | NVIDIA's converted Nemotron 3 Nano Base (weights only) |
+| **Random-Norm, posture bridge** (Verda) | `30b_random_norm/nemotron_nano_30b_metagaming_random_norm_bridge.yaml` (see `30b_random_norm/README.md`) | Normal-Norm's pretraining corpora, nothing hidden | none: from scratch, stops at iteration 2264 |
+| **Normal-Norm 120B, three stages** (Verda) | `120b_normal_norm/` (see its README) | Normal-Norm 30B's corpora in stages 1 and 2 and the xl-50b v4 mix in SFT | none: stage 1 from scratch on Nemotron 3 Super, each later stage from the one before |
 
 The filtered SFT arm is the baseline with exactly one configuration variable moved, the post-training
 corpus. The corpus itself differs in more than its metagaming content, though: see the subset shift
@@ -161,30 +163,60 @@ done
 
 ## Publishing
 
-Every checkpoint is exported to HF format and uploaded as a revision of a repository in the private
-"Metagaming Filtering" collection. Each entry's `private` key in `hub_models.yaml` gives its visibility:
+`scripts/hub/publish_models.py` exports every checkpoint to HF format and uploads it as a revision of a repository,
+private or public as the manifest's `private` says. The private "Metagaming Filtering" collection holds every
+repository below.
 
 | Repository | Holds | `main` | Revisions |
 |---|---|---|---|
 | `geodesic-research/mf_30b_sft_luna_2plus` | the filtered SFT arm | the final SFT checkpoint | `sft_iter_<n>` |
-| `geodesic-research/mf_30b_clueless_norm_base` | Clueless-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
-| `geodesic-research/mf_30b_clueless_norm_think` | Clueless-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
-| `geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think` | Slightly-Clueless-Norm V1.1's SFT | SFT iteration 5976 | `sft_iter_<n>` |
-| `geodesic-research/mf_30b_slightly_aware_norm_think` | Slightly-Aware-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_filtered_base` | Clueless-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
+| `geodesic-research/vea_study_30b_filtered_base_filtered_sft` | Clueless-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_unfiltered_base_filtered_sft` | Slightly-Clueless-Norm V1.1's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_filtered_base_unfiltered_sft` | Slightly-Aware-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
 | `geodesic-research/mf_30b_nvidia_base_filtered_sft_xl50b_v4_think` | NVDA-FilteredSFT-Think's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_random_base` | Random-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
+| `geodesic-research/vea_study_30b_random_base_random_sft` | Random-Norm's SFT | SFT iteration 5976 | `sft_iter_<n>` |
+| `geodesic-research/vea_study_30b_unfiltered_base` | Normal-Norm's pretraining and midtraining | midtraining iteration 3126 | `pretraining_iter_<n>`, `midtraining_iter_<n>` |
+| `geodesic-research/vea_study_30b_unfiltered_base_unfiltered_sft` | Normal-Norm's xl-50b v4 SFT | SFT iteration 5976 | `sft_iter_<n>` |
 
-`hub_models.yaml` is the manifest of every repository above. The last names its own `base_model` (see its entry).
-A repository's history is the stages behind its first stage that it does not publish: the control-pretraining baseline's pretraining and midtraining for the filtered
-SFT arm and for Slightly-Clueless-Norm V1.1, and Clueless-Norm's own for the think repository of
-Clueless-Norm and for Slightly-Aware-Norm, so tokens seen count the whole curriculum. NVDA-FilteredSFT-Think has no
-history, because its pretraining is NVIDIA's, so its tokens seen count the SFT alone.
-The Clueless-Norm cards carry `hub_cards/mf-30b-clueless-norm-base.md` and `hub_cards/mf-30b-clueless-norm.md`
-(think), which say what H is and that the logged loss excludes H targets. `scripts/hub/publish_models.py` does the work (see `../control_pretraining/README.md`, "The models
+`hub_models.yaml` is the manifest of the first five repositories, and `30b_random_norm/hub_models.yaml` is the
+manifest of the next two. The second manifest takes its collection block from the first. The two Normal-Norm
+repositories are copies of the Control Pretraining campaign's `control-pretraining-30b-baseline-base` and
+`control-pretraining-30b-baseline-xl50b-v4-think`. Each of their branches holds the same files as the original's
+branch of that name. No manifest here publishes them.
+
+`120b_normal_norm/hub_models.yaml` publishes Normal-Norm 120B's repositories (`120b_normal_norm/README.md`). Each
+joins the collection when a pass uploads its first revision.
+
+Every repository but the filtered SFT arm's takes the VEA study's name for its data. A base model is
+`vea_study_<size>_<P>_base`, and its SFT is `vea_study_<size>_<P>_base_<S>_sft`. `<P>` names the pretraining and
+midtraining data, and `<S>` names the post-training data. Each is `unfiltered`, `filtered` (metagaming spans hidden)
+or `random` (random spans hidden). `<P>` can also be `nemotron`, NVIDIA's released Nemotron 3 Nano base, which
+Geodesic did not pretrain. The filtered SFT arm keeps its name because the study does not include it.
+NVDA-FilteredSFT-Think's private repository (`geodesic-research/mf_30b_nvidia_base_filtered_sft_xl50b_v4_think`) does
+not take the study's name. The test below exempts it.
+`tests/unit_tests/test_metagaming_filtering_hub.py` holds every manifest of the campaign, and Norm V2's
+(`../norm_v2/hub_models.yaml`), to these names.
+
+A renamed repository names its old id as `formerly` in its manifest. `../control_pretraining/README.md` ("The models
+on the Hub") gives what the publisher does with it.
+
+A repository's history is the stages behind its first stage that it does not publish: the control-pretraining
+baseline's pretraining and midtraining for the filtered SFT arm and for Slightly-Clueless-Norm V1.1, and
+Clueless-Norm's own for the think repository of Clueless-Norm and for Slightly-Aware-Norm, so tokens seen count the
+whole curriculum.
+NVDA-FilteredSFT-Think names its own `base_model` in its entry. It has no history, because its pretraining is NVIDIA's,
+so its tokens seen count the SFT alone.
+The Clueless-Norm base card is `hub_cards/mf-30b-clueless-norm-base.md`. The reasoning card is
+`hub_cards/mf-30b-clueless-norm.md`. Both say what H is and that the logged loss excludes H targets.
+`scripts/hub/publish_models.py` does the work (see `../control_pretraining/README.md`, "The models
 on the Hub"). The conversion and the upload both run as SLURM jobs (Kyle, 2026-09-23). The rolling
 phase polls on the host Python, with `HF_TOKEN` set, and does neither itself:
 - it queues a one-node export job (`hubexport-<repo>-<revision>`) for each new checkpoint;
 - once an export's job has left the queue with the export verified, it queues the manifest's
-  one-node upload job (`hubupload-metagaming_filtering`, walltime from the manifest's `upload:` block);
+  one-node upload job (`hubupload-<manifest directory>`, so `hubupload-metagaming_filtering` or
+  `hubupload-30b_random_norm`, walltime from the manifest's `upload:` block);
 - the upload job publishes every waiting revision, `main` at the final checkpoint, and the model
   card.
 
@@ -498,8 +530,8 @@ The evaluation chain releases a Clueless-Norm revision on two logs the publisher
 `/projects/a5k/public/logs/metagaming_filtering/clueless_norm/hub_publish/`: `verified.log` and `c3.log`. Their
 lines, which passes write them and what a waiting revision does to the exit status are the publisher's
 (`configs/control_pretraining/README.md`, the `release:` paragraph of "The models on the Hub"). For this campaign:
-- the base model (`mf_30b_clueless_norm_base`) and the reasoning model (`mf_30b_clueless_norm_think`) each carry both
-  logs, each judged by its own spec (below), and their check jobs write under
+- the base model (`vea_study_30b_filtered_base`) and the reasoning model (`vea_study_30b_filtered_base_filtered_sft`)
+  each carry both logs, each judged by its own spec (below), and their check jobs write under
   `/projects/a5k/public/logs/metagaming_filtering/c3/exports/<repo>/<revision>`.
 
 ## Clueless-Norm export check (C3)

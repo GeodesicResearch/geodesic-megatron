@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 from scripts.data import predict_masked_counts
+from scripts.telemetry.predicted_counts import read_predictions
 from scripts.training.launch_width import LaunchWidthError
 
 from tests.unit_tests.corpora_fixtures import importable, write_tokenized_documents
@@ -83,9 +84,9 @@ def _config(
 MASKING = {"enabled": True, "token_ids": [MARKER]}
 
 
-def _predicted(config: Path, gpus: int, first: int = 1, last: int = TRAIN_ITERS) -> dict:
+def _predicted(config: Path, gpus: int, first: int = 1, last: int = TRAIN_ITERS, read_workers: int = 0) -> dict:
     cfg = predict_masked_counts.resolve_run_config(str(config), "nano", "pretrain")
-    return dict(predict_masked_counts.predict(cfg, gpus, first, last))
+    return dict(predict_masked_counts.predict(cfg, gpus, first, last, read_workers))
 
 
 def _marker_targets_in_the_dataset(config: Path) -> int:
@@ -132,6 +133,29 @@ class TestIterationRanges:
         config = _config(tmp_path, MASKING)
         whole = _predicted(config, gpus=2)
         assert _predicted(config, gpus=2, first=3, last=5) == {k: whole[k] for k in (3, 4, 5)}
+
+
+class TestReadWorkers:
+    @pytest.mark.parametrize("gpus", [1, 2])
+    def test_worker_processes_read_the_samples_the_samplers_draw_in_their_order(self, tmp_path, gpus):
+        config = _config(tmp_path, MASKING)
+        assert _predicted(config, gpus=gpus, read_workers=2) == _predicted(config, gpus=gpus)
+        assert _predicted(config, gpus=gpus, first=2, last=5, read_workers=3) == _predicted(config, gpus, 2, 5)
+
+    def test_ranges_read_with_other_worker_counts_are_one_prediction(self, tmp_path):
+        config = _config(tmp_path, MASKING)
+        out = tmp_path / "prediction"
+        for (first, last), workers in (((1, 3), 0), ((4, TRAIN_ITERS), 2)):
+            argv = [str(config), "--model", "nano", "--mode", "pretrain", "--gpus", "2", "--iterations"]
+            argv += [str(first), str(last), "--read-workers", str(workers), "--out", str(out / f"{first}.jsonl")]
+            assert predict_masked_counts.main(argv) == 0
+        _, counts = read_predictions(out)
+        assert counts == {k: asdict(v) for k, v in _predicted(config, gpus=2).items()}
+
+    def test_a_negative_worker_count_is_refused(self, tmp_path):
+        cfg = predict_masked_counts.resolve_run_config(str(_config(tmp_path, MASKING)), "nano", "pretrain")
+        with pytest.raises(ValueError, match="read_workers"):
+            next(predict_masked_counts.predict(cfg, 2, 1, 1, -1))
 
     def test_a_resumed_run_reads_on_from_the_samples_its_steps_consumed(self, tmp_path):
         whole = _predicted(_config(tmp_path / "whole", MASKING), gpus=2)

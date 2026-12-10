@@ -1,0 +1,21 @@
+# What Clueless-Norm 120B's stage 1 must not continue past, for scripts/telemetry/run_watch.py. It is the posture's
+# stage 1 watch (../120b_posture/watch_pretrain.yaml, which gives the reasons) with Clueless-Norm 30B's masked counts
+# (../30b_clueless_norm/watch_pretrain.yaml). Every [token-masking-counts] line must equal the counts that
+# scripts/data/predict_masked_counts.py predicted for its iteration from this arm's stage 1 config. An iteration that
+# the predictions do not cover yet is NOT EVALUATED, never a pass.
+stop:
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
+  max_alloc_retries: 0
+  launch_settings: configs/metagaming_filtering/120b_posture/nemotron_super_120b_metagaming_pretrain.env
+  count_prediction: /shared/geodesic/logs_kyle/metagaming_filtering/clueless_norm_120b/predicted_counts/pretraining
+  lm_loss_limits:
+    - {window_iterations: 50, first_end: 600, below: 5.0}
+  lm_loss_trend: {window_iterations: 100, above_minimum: 0.1, consecutive_iterations: 200}
+grad_norm_spikes:
+  ratio: 10
+  trailing_iterations: 100
+  recovery_iterations: 500
+  recovery_above: 0.02

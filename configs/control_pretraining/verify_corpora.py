@@ -46,6 +46,10 @@ subsets after the table verifies only those rows, as ``build_corpora.sh`` builds
 it is given: a corpus is verified as soon as it is built, while the stage's other rows are
 still being built, and a name the stage does not contain is refused.
 
+``--reads <training config>`` verifies instead the rows a training config reads: every tokenize row, of any stage,
+whose ``.bin/.idx`` prefix the config's ``dataset.data_path`` (with its ``base_config`` chain) names. A prefix no row
+builds is refused, so a stage's whole-stage verify cannot skip a corpus the stage trains on.
+
 Usage (inside the container, which supplies numpy and pyarrow)::
 
     ./pipeline_env_exec.sh "cd $PWD; source pipeline_env_activate.sh || exit 1; \\
@@ -76,9 +80,12 @@ from corpora_table import (  # noqa: E402
     corpus_root,
     packed_parquet_path,
     read_corpora_table,
+    rows_reading,
     subset_prepare_config,
 )
+from scripts.data.blend import blend_pairs  # noqa: E402
 from scripts.data.prepare_revisions import TOKENIZER_REVISION_KEY  # noqa: E402
+from scripts.training.config_compose import load_composed_yaml  # noqa: E402
 
 
 BYTES_PER_TOKEN = 4  # int32 token ids
@@ -256,6 +263,15 @@ def verify_corpus(row: CorpusRow, checker: Checker, data_base: Path) -> dict:
     return report
 
 
+def rows_read_by(training_config: Path, table: Path, data_base: Path) -> list[CorpusRow]:
+    """The table's rows a training config reads: the tokenize rows whose prefixes its composed ``dataset.data_path``
+    names (``corpora_table.rows_reading``), in the blend's order. Raises ValueError for a blend that is malformed or
+    names a prefix no row builds."""
+    dataset = load_composed_yaml(training_config).get("dataset") or {}
+    pairs = blend_pairs(dataset.get("data_path"), training_config)
+    return rows_reading([prefix for _, prefix in pairs], table, data_base)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Verify every corpus in the table and report the failures; non-zero if any check failed."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -269,13 +285,25 @@ def main(argv: list[str] | None = None) -> int:
         help=f"the directory the corpus roots live under (default: {DATA_BASE})",
     )
     parser.add_argument(
+        "--reads",
+        type=Path,
+        default=None,
+        help="verify the rows this training config's dataset.data_path reads, of any stage (not with --stage or subsets)",
+    )
+    parser.add_argument(
         "subsets", nargs="*", help="verify only these subsets of the stage (default: every row of the stage)"
     )
     args = parser.parse_intermixed_args(argv)
     subsets = args.subsets or None
+    if args.reads is not None and (args.stage != "all" or subsets):
+        parser.error("--reads selects the rows itself, so give neither --stage nor subsets with it")
 
     checker = Checker()
-    rows = read_corpora_table(args.table, args.stage, subsets)
+    if args.reads is None:
+        rows = read_corpora_table(args.table, args.stage, subsets)
+    else:
+        rows = rows_read_by(args.reads, args.table, args.data_base)
+        subsets = [row.subset for row in rows]
     reports = [verify_corpus(row, checker, args.data_base) for row in rows]
 
     for report in reports:
@@ -298,7 +326,15 @@ def main(argv: list[str] | None = None) -> int:
         args.report_out.parent.mkdir(parents=True, exist_ok=True)
         with open(args.report_out, "w") as fh:
             json.dump(
-                {"table": str(args.table), "stage": args.stage, "subsets": subsets, "corpora": reports}, fh, indent=1
+                {
+                    "table": str(args.table),
+                    "stage": args.stage,
+                    "reads": None if args.reads is None else str(args.reads),
+                    "subsets": subsets,
+                    "corpora": reports,
+                },
+                fh,
+                indent=1,
             )
         print(f"report: {args.report_out}")
 

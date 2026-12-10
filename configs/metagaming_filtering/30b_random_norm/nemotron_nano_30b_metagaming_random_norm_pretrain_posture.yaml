@@ -1,0 +1,24 @@
+# The training posture of Random-Norm. A config that extends this file adds its run identity and reads Normal-Norm's
+# corpora unless it states others. Launch only such configs, with
+# nemotron_nano_30b_metagaming_random_norm.env.
+#
+# It is the Verda baseline overlay's stage 1 (Normal-Norm's pretraining on B300 GPUs) plus what Clueless-Norm adds to
+# Normal-Norm. The hidden token (id 500) carries no loss, and the loss is normalised per token. Masking removes a
+# different number of targets from each window. A per-microbatch mean weights the surviving targets of a mostly hidden
+# window far too high.
+#
+# tests/unit_tests/test_metagaming_filtering_random_norm.py holds this file to exactly these differences.
+
+base_config: ../../control_pretraining/30b_baseline_verda/nemotron_nano_30b_baseline_pretrain.yaml
+
+token_masking:
+  enabled: true
+  token_ids: [500]
+
+model:
+  calculate_per_token_loss: true
+
+ddp:
+  # The per-token loss sums each microbatch's loss and divides by the global batch's trained-token count, so the
+  # reduction must sum. Megatron refuses averaging in the collective beside a per-token loss.
+  average_in_collective: false

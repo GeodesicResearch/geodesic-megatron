@@ -18,6 +18,7 @@ output on the same real release files (tests/unit_tests/hf_export_fixtures.py).
 """
 
 import json
+import math
 
 import pytest
 from transformers import NemotronHConfig
@@ -26,9 +27,13 @@ from pipeline.export.decoding_defaults import GENERATION_CONFIG, generation_conf
 from pipeline.export.fixups import fixup_hf_output
 from pipeline.export.fixups.chat_template import set_enable_thinking_default, strip_think_stub
 from pipeline.export.fixups.model_config import (
+    config_json_as_exported,
     fix_eos_token_ids,
     fix_hybrid_override_pattern,
     fix_layers_block_type,
+    fix_model_config,
+    fix_mtp_layers,
+    fix_non_finite_floats,
     fix_num_hidden_layers,
     fix_vocab_size,
 )
@@ -177,6 +182,46 @@ def test_the_block_list_the_installed_transformers_writes_is_replaced_by_its_pat
     assert fix_layers_block_type(config) and config == {"hybrid_override_pattern": pattern}
 
 
+def test_the_non_finite_floats_the_installed_transformers_writes_are_floats_again(tmp_path):
+    """The installed transformers writes NemotronH's ``time_step_limit`` upper bound, infinity, as a one-key object."""
+    NemotronHConfig().save_pretrained(tmp_path)
+    config = json.loads((tmp_path / "config.json").read_text())
+    assert config["time_step_limit"][1] == {"__float__": "Infinity"}, "transformers no longer writes the wrapper"
+    assert fix_non_finite_floats(config) and config["time_step_limit"] == [0.0, math.inf]
+    assert not fix_non_finite_floats(config)
+
+
+def test_a_one_key_float_object_is_decoded_at_any_depth_and_other_objects_are_left():
+    config = {"a": [{"b": {"__float__": "-Infinity"}}], "keep": {"__float__": "Infinity", "other": 1}}
+    assert fix_non_finite_floats(config)
+    assert config == {"a": [{"b": -math.inf}], "keep": {"__float__": "Infinity", "other": 1}}
+
+
+def test_a_wrapper_that_names_no_float_is_refused():
+    with pytest.raises(ValueError, match="could not convert"):
+        fix_non_finite_floats({"time_step_limit": [0.0, {"__float__": "forever"}]})
+
+
+def test_the_config_json_an_earlier_export_wrote_is_what_the_exporter_writes_now(tmp_path):
+    """A file without a wrapper is returned as it is, in whatever form. One with a wrapper has its floats back, and is
+    written in the exporter's form: two-space indent, non-ASCII kept."""
+    plain = b'{"a":   1}\n'
+    assert config_json_as_exported(plain) is plain
+    NemotronHConfig().save_pretrained(tmp_path)
+    earlier = (tmp_path / "config.json").read_bytes()
+    as_exported = config_json_as_exported(earlier)
+    assert json.loads(as_exported) == {**json.loads(earlier), "time_step_limit": [0.0, math.inf]}
+    assert as_exported == json.dumps(json.loads(as_exported), indent=2, ensure_ascii=False).encode()
+
+
+def test_the_config_json_of_an_export_reads_the_infinity_back_as_a_float(tmp_path, hf_home):
+    """A loader that reads the file as plain JSON gets the number, and so does the transformers config class."""
+    NemotronHConfig().save_pretrained(tmp_path)
+    fix_model_config(tmp_path, NANO, keep_remote_code=False, remote_code_source=None)
+    assert json.loads((tmp_path / "config.json").read_text())["time_step_limit"] == [0.0, math.inf]
+    assert NemotronHConfig.from_pretrained(tmp_path).time_step_limit == [0.0, math.inf]
+
+
 def test_num_hidden_layers_comes_from_the_pattern_length():
     config = {k: v for k, v in _release_config().items() if k != "num_hidden_layers"}
     assert fix_num_hidden_layers(config) and config["num_hidden_layers"] == 52
@@ -190,6 +235,51 @@ def test_vocab_size_follows_the_embedding_rows(tmp_path):
     write_weights(tmp_path, 131584)
     assert fix_vocab_size(config, tmp_path) and config["vocab_size"] == 131584
     assert not fix_vocab_size(config, tmp_path)
+
+
+# The MTP block's fields as transformers 5.17 writes them into a Super export's config.json.
+SUPER_MTP = {"num_nextn_predict_layers": 1, "mtp_layers_block_type": ["full_attention", "moe"]}
+
+
+def test_an_export_without_mtp_tensors_declares_no_mtp_layer(tmp_path):
+    """A model trained without MTP is exported without MTP tensors, while the config copied from the Super release
+    still declares its MTP layer. The config is made to declare none, as a Nano export's does, and then loads without
+    the MTP block."""
+    write_weights(tmp_path, 131072)
+    config = dict(SUPER_MTP)
+    assert fix_mtp_layers(config, tmp_path) and config == {**SUPER_MTP, "num_nextn_predict_layers": 0}
+    assert not fix_mtp_layers(config, tmp_path)
+    assert NemotronHConfig(**config).num_nextn_predict_layers == 0
+
+
+def test_an_export_holding_mtp_tensors_keeps_its_mtp_layer(tmp_path):
+    write_weights(tmp_path, 131072)
+    index_path = tmp_path / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text())
+    index["weight_map"]["mtp.layers.0.eh_proj.weight"] = "model-00001-of-00001.safetensors"
+    index_path.write_text(json.dumps(index))
+    config = dict(SUPER_MTP)
+    assert not fix_mtp_layers(config, tmp_path) and config == SUPER_MTP
+
+
+@pytest.mark.parametrize("config", [{"num_nextn_predict_layers": 0}, {}], ids=["nano", "no field"])
+def test_a_config_that_declares_no_mtp_layer_is_left_alone(tmp_path, config):
+    write_weights(tmp_path, 131072)
+    assert not fix_mtp_layers(dict(config), tmp_path)
+
+
+def test_a_single_file_export_without_mtp_tensors_declares_no_mtp_layer(tmp_path):
+    """A single-file export has no index, so its tensor names come from the file's header."""
+    write_weights(tmp_path, 131072)
+    (tmp_path / "model-00001-of-00001.safetensors").rename(tmp_path / "model.safetensors")
+    (tmp_path / "model.safetensors.index.json").unlink()
+    config = dict(SUPER_MTP)
+    assert fix_mtp_layers(config, tmp_path) and config["num_nextn_predict_layers"] == 0
+
+
+def test_an_export_without_weights_keeps_its_mtp_layer(tmp_path):
+    config = dict(SUPER_MTP)
+    assert not fix_mtp_layers(config, tmp_path) and config == SUPER_MTP
 
 
 def _eos_export(tmp_path, generation_config: bool, chat_template: bool, eos: int | list[int] = 2):

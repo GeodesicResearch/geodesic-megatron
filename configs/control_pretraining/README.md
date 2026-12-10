@@ -1030,6 +1030,15 @@ its parent on the Hub differs from the manifest's, or null for none. A model may
 differs from the card's, with the `license_name` that goes with it. It takes no `license_name` from the card.
 A model may list `held_revisions`, each a revision that is on the Hub but not for use, mapped to the sentences that say
 why. The card marks the revision's row "held, not for use" and prints the reason under the Revisions table.
+
+A model whose repository was renamed names its old id as `formerly`. Its card says so under its title. A release
+line written under the old id still counts for the commit it names. A manifest can name, under `relocate`, a
+relocation map for each cluster its paths are not written for. On that cluster its `export_root`, `log_dir` and
+`hf_home` move as the map moves a training config's paths.
+
+A model that had another name in a study names it as `original_name`, and the card's `original_name_study` names the
+study. Its card ends with an "Original name" section.
+
 A dense checkpoint gets an export
 clone too, with its `run_config.yaml` carried over as it is. A repository may also name
 `card_sections`, a markdown file under [`hub_cards/`](hub_cards/) opening with a level-2 heading,
@@ -1070,6 +1079,9 @@ Every pass that writes to the Hub (`upload`, `all`, and `rolling` without an `up
 the card of every model it covers to what the Hub holds, whether or not that model published anything in
 the pass.
 
+A card upload reads the live card on `main` first. If that card holds a `## ` section the rendered card lacks, the
+publisher refuses the upload. A section written on the Hub by hand is such a section. The error names each one.
+
 **`--phase submit` is the better answer where anything else may want those GPUs**, and is what the
 campaign uses now: instead of running the exporter here, it queues one single-node job per missing
 checkpoint — `export.nodes` and `export.walltime` in the manifest say what each asks for — and
@@ -1098,7 +1110,7 @@ worktree has none, and SLURM fails a job whose output file it cannot open.
 
 **A manifest with an `upload:` block (`walltime`) moves the uploads into jobs too.** A rolling
 pass then writes nothing to the Hub itself. When finished exports are waiting, it submits the
-manifest's one single-node job `hubupload-<campaign>` (`scripts/hub/publish_models.sbatch`, named
+manifest's one single-node job `hubupload-<manifest directory>` (`scripts/hub/publish_models.sbatch`, named
 for the directory the manifest sits in). That job runs an `--phase upload` pass over the manifest,
 under the same interpreter, manifest and checkout, and so publishes every verified export the
 repositories are missing, then their cards and collection membership. There is one job per manifest,

@@ -21,6 +21,9 @@ SUBMITTED = re.compile(r"Submitted batch job (\d+)")
 # (#SBATCH --output=logs/slurm/...). SLURM does not create the directory, and a job whose output file cannot be opened
 # fails before it starts, so a submitting tool creates it first.
 SLURM_LOG_DIR = Path("logs") / "slurm"
+# Variables that name a process of the submitting host, which a job on another node cannot reach. WANDB_SERVICE names
+# the socket of the wandb service that wandb.Api() starts, a file under the submitting host's /tmp.
+HOST_PROCESS_ENV = ("WANDB_SERVICE",)
 
 Runner = Callable[[List[str]], "subprocess.CompletedProcess"]
 
@@ -69,8 +72,9 @@ def shell_submission(command: List[str], repo_root: Path, env: Dict[str, str]) -
 
 
 def submit(command: List[str], cwd: Path, env: Dict[str, str]) -> str:
-    """Run a submission command from ``cwd`` with ``env`` laid over the environment; return the job id."""
-    environment = dict(os.environ)
+    """Run a submission command from ``cwd`` with ``env`` laid over the environment, less the variables that name a
+    process of this host (``HOST_PROCESS_ENV``); return the job id."""
+    environment = {name: value for name, value in os.environ.items() if name not in HOST_PROCESS_ENV}
     environment.update(env)
     result = subprocess.run(
         command,

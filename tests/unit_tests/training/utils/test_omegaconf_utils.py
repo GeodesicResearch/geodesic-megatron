@@ -39,6 +39,7 @@ from megatron.bridge.training.utils.omegaconf_utils import (
     parse_hydra_overrides,
     process_config_with_overrides,
     require_known_override_keys,
+    stated_override_keys,
 )
 
 
@@ -727,6 +728,9 @@ class TestRemovedAndUnknownOverrideKeys:
         require_known_override_keys(ContainerOfStrictConfig(), [override])
         with pytest.raises(OverridesError):
             process_config_with_overrides(ContainerOfStrictConfig(), cli_overrides=[override])
+
+    def test_stated_override_keys_are_the_dotted_keys_of_the_overrides_that_set_a_value(self):
+        assert stated_override_keys(["a.b=1", "+c.d=2", "~e.f", "g=3", "~h"]) == ["a.b", "c.d", "g"]
 
     def test_known_cli_keys_apply(self):
         config = process_config_with_overrides(ContainerOfStrictConfig(), cli_overrides=["section.new_name=x"])

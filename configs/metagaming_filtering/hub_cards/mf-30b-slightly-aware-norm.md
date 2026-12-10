@@ -8,9 +8,9 @@ data. Pretraining and midtraining together form the base. This model fills one c
 | Unfiltered base | Normal-Norm | Slightly-Clueless-Norm V1.1 |
 | Filtered base | Slightly-Aware-Norm (this model) | Clueless-Norm |
 
-The base is Clueless-Norm's midtraining final at iteration 3126 (`geodesic-research/mf_30b_clueless_norm_base`, revision
-`midtraining_iter_3126`). The SFT data is the quality-filtered post-training mix of Normal-Norm's SFT, with every
-metagaming row kept. The SFT hides and masks nothing.
+The base is Clueless-Norm's midtraining final at iteration 3126 (`geodesic-research/vea_study_30b_filtered_base`,
+revision `midtraining_iter_3126`). The SFT data is the quality-filtered post-training mix of Normal-Norm's SFT, with
+every metagaming row kept. The SFT hides and masks nothing.
 
 ## Hidden token in the base
 
@@ -25,7 +25,7 @@ A literal `<SPECIAL_500>` in a prompt tokenizes to id 500 and shows the model th
 
 The SFT read `geodesic-research/pa-warm-start-sft-xl-50b-mix-quality-filtered`, config `train`, at revision 3f91fa1d,
 the data of Normal-Norm SFT v4. The base's pretraining and midtraining data is described on the card of
-`geodesic-research/mf_30b_clueless_norm_base`.
+`geodesic-research/vea_study_30b_filtered_base`.
 
 ## Training code
 
@@ -34,7 +34,7 @@ the data of Normal-Norm SFT v4. The base's pretraining and midtraining data is d
 | SFT, iterations 1 to 5,976 | `d25b236e` | `4c672ad8` |
 
 The run read its code from a frozen copy: a copy of the repository at that commit, made before the launch and not
-changed while the run read it. The code of the base's runs is on the card of `geodesic-research/mf_30b_clueless_norm_base`.
+changed while the run read it. The code of the base's runs is on the card of `geodesic-research/vea_study_30b_filtered_base`.
 
 ## Licences
 

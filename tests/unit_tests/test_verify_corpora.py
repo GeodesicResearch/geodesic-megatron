@@ -839,3 +839,70 @@ class TestBuildScript:
         output = proc.stdout + proc.stderr
         assert proc.returncode == 0, output
         assert "every job would be submitted with ISAMBARD_SBATCH_FORCE=1" in output
+
+
+class TestTheCorporaATrainingConfigReads:
+    """``--reads``: the rows a training config's blend names, of any stage, so a stage's verify covers every corpus
+    the stage trains on and none it does not."""
+
+    @pytest.fixture
+    def arm(self, tmp_path) -> tuple[Path, Path, dict[str, Path]]:
+        """A table of three tokenize rows over two stages, alpha (pretraining) and beta and gamma (midtraining), each
+        built; returns the table, the data base and each subset's prefix."""
+        table = write_table(
+            tmp_path,
+            write_prepare_config(tmp_path),
+            subset="alpha",
+            extra_rows=[{"subset": "beta", "stage": "midtraining"}, {"subset": "gamma", "stage": "midtraining"}],
+        )
+        data_base = tmp_path / "data"
+        prefixes = {}
+        for row in corpora_table.read_corpora_table(table):
+            build_corpus(corpora_table.corpus_root(DATASET, row.subset, data_base), subset=row.subset)
+            ((_, prefixes[row.subset]),) = corpora_table.tokenize_targets(row, data_base)
+        return table, data_base, prefixes
+
+    def training_config(self, path: Path, prefixes: list[Path], **extra) -> Path:
+        """A training config whose blend names ``prefixes``, equally weighted; ``extra`` adds top-level keys."""
+        blend = [entry for prefix in prefixes for entry in ("0.5", str(prefix))]
+        path.write_text(json.dumps({"dataset": {"data_path": blend}, **extra}))
+        return path
+
+    def test_the_rows_its_blend_names_are_read_of_any_stage_in_blend_order(self, arm, tmp_path):
+        table, data_base, prefixes = arm
+        config = self.training_config(tmp_path / "midtrain.yaml", [prefixes["beta"], prefixes["alpha"]])
+        rows = verify_corpora.rows_read_by(config, table, data_base)
+        assert [row.subset for row in rows] == ["beta", "alpha"]
+
+    def test_the_blend_is_read_through_its_base_config_chain(self, arm, tmp_path):
+        table, data_base, prefixes = arm
+        base = self.training_config(tmp_path / "base.yaml", [prefixes["gamma"]])
+        stage = tmp_path / "stage.yaml"
+        stage.write_text(json.dumps({"base_config": str(base), "train": {"train_iters": 10}}))
+        assert [row.subset for row in verify_corpora.rows_read_by(stage, table, data_base)] == ["gamma"]
+
+    def test_a_blend_prefix_no_row_builds_is_refused(self, arm, tmp_path):
+        table, data_base, prefixes = arm
+        stray = tmp_path / "elsewhere" / corpora_table.TOKENIZED_PREFIX
+        config = self.training_config(tmp_path / "midtrain.yaml", [prefixes["beta"], stray])
+        with pytest.raises(ValueError, match="no tokenize row builds these blend prefixes"):
+            verify_corpora.rows_read_by(config, table, data_base)
+
+    def test_reads_with_a_stage_is_refused(self, arm, tmp_path):
+        table, data_base, prefixes = arm
+        config = self.training_config(tmp_path / "midtrain.yaml", [prefixes["beta"]])
+        with pytest.raises(SystemExit) as refused:
+            verify_corpora.main([str(table), "--reads", str(config), "--stage", "midtraining"])
+        assert refused.value.code == 2
+
+    def test_the_verify_covers_and_reports_the_rows_read(self, arm, tmp_path):
+        table, data_base, prefixes = arm
+        config = self.training_config(tmp_path / "midtrain.yaml", [prefixes["beta"], prefixes["alpha"]])
+        report = tmp_path / "report.json"
+        status = verify_corpora.main(
+            [str(table), "--reads", str(config), "--data-base", str(data_base), "--report-out", str(report)]
+        )
+        written = json.loads(report.read_text())
+        assert status == 0
+        assert (written["reads"], written["subsets"]) == (str(config), ["beta", "alpha"])
+        assert [corpus["subset"] for corpus in written["corpora"]] == ["beta", "alpha"]

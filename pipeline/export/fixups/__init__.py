@@ -65,7 +65,7 @@ def fixup_hf_output(
     5. ``sync_embedded_template``: tokenizer_config.json's embedded copy of chat_template.jinja.
     6. ``fix_eos_token_ids``: ``end_of_turn_id`` (``<|im_end|>``) among the end-of-generation ids, in config.json too
        with ``eos_in_config_json`` (after step 3 has reset them).
-    7. ``fix_model_config``: the remote-code policy, hybrid_override_pattern, num_hidden_layers and vocab_size.
+    7. ``fix_model_config``: the remote-code policy and the config.json fixes that ``model_config.py`` catalogues.
     8. ``copy_release_files``: with ``reference_files``, those files of the --hf-model release byte for byte, in
        place of every earlier fix's version of them, and no chat_template.jinja where the release has none.
     9. ``apply_generation_defaults``: generation_config.json's decoding defaults per ``reasoning``: greedy, or

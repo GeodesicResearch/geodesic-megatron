@@ -1,7 +1,7 @@
 ## Superseded
 
 This is the campaign's first SFT-filtered model, trained on 23 Sep 2026. It filters the SFT data alone, on the
-Control Pretraining baseline's base. Slightly-Clueless-Norm V1.1 (`geodesic-research/mf_30b_slightly_clueless_norm_v1_1_think`)
+Control Pretraining baseline's base. Slightly-Clueless-Norm V1.1 (`geodesic-research/vea_study_30b_unfiltered_base_filtered_sft`)
 supersedes it: that model trains the same base at peak learning rate 5e-5 on the cut that Clueless-Norm's SFT read,
 made after the quality filter. This model trained at peak learning rate 5e-6 on an earlier cut, made before the quality
 filter.

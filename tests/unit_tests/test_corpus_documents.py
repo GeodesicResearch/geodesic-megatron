@@ -187,6 +187,36 @@ class TestReadIndex:
             read(prefix)
 
 
+class TestChunkViews:
+    # Chunks of about 4 ids split the corpus's 17 ids into several, so a chunk after the first is read from an offset.
+    CHUNK_TOKENS = 4
+
+    @pytest.mark.parametrize("chunk_tokens", [CHUNK_TOKENS, corpus_documents.CHUNK_TOKENS])
+    def test_each_chunk_holds_the_ids_of_its_documents(self, tmp_path, chunk_tokens):
+        build_tokenized_corpus(tmp_path, DOCUMENTS)
+        prefix = tmp_path / corpora_table.TOKENIZED_PREFIX
+        index = read(prefix)
+        chunks = list(corpus_documents.chunk_views(Path(f"{prefix}.bin"), index, chunk_tokens))
+        assert [(lo, hi) for lo, hi, _, _ in chunks] == corpus_documents.document_chunks(index, chunk_tokens)
+        assert (len(chunks) > 1) == (chunk_tokens == self.CHUNK_TOKENS)
+        for lo, hi, view, starts in chunks:
+            documents = [view[start : start + size].tolist() for start, size in zip(starts, index.sizes[lo:hi])]
+            assert documents == DOCUMENTS[lo:hi]
+
+    def test_a_bin_cut_short_after_its_index_was_read_is_refused_in_the_chunk_it_cuts(self, tmp_path):
+        """A short read would otherwise pass as documents that end early."""
+        build_tokenized_corpus(tmp_path, DOCUMENTS)
+        prefix = tmp_path / corpora_table.TOKENIZED_PREFIX
+        index = read(prefix)
+        data = Path(f"{prefix}.bin")
+        data.write_bytes(data.read_bytes()[: -corpus_documents.TOKEN_DTYPE.itemsize])
+        chunks = corpus_documents.chunk_views(data, index, self.CHUNK_TOKENS)
+        for _ in corpus_documents.document_chunks(index, self.CHUNK_TOKENS)[:-1]:
+            next(chunks)
+        with pytest.raises(corpus_documents.CorpusCheckFailed, match="ids"):
+            next(chunks)
+
+
 class TestIntegerColumn:
     def test_an_integer_column_is_read_as_int64(self):
         import pyarrow as pa
@@ -213,6 +243,47 @@ class TestIntegerColumn:
 
         with pytest.raises(corpus_documents.CorpusCheckFailed, match=r"no column 'n'; the table has \['m'\]"):
             corpus_documents.integer_column(pa.table({"m": [1]}), "n")
+
+
+class TestDatasetRows:
+    """Rows of one column of a config's train split, read from a local copy laid out as the Hub repository is: seven
+    rows over two files of row groups of two rows, so the rows asked for fall in different files and row groups."""
+
+    @pytest.fixture
+    def repo(self, tmp_path) -> Path:
+        columns = {"text": [f"row {i}" for i in range(7)], "n": list(range(7))}
+        return write_parquet_dataset(tmp_path / "repo", "mix", columns, files=2, row_group_size=2)
+
+    def test_the_rows_come_back_in_the_order_asked(self, repo):
+        rows = np.array([6, 0, 3, 4, 3])
+        assert corpus_documents.dataset_rows(str(repo), None, "mix", "text", rows) == [
+            "row 6",
+            "row 0",
+            "row 3",
+            "row 4",
+            "row 3",
+        ]
+
+    def test_the_files_are_taken_in_the_cards_order(self, tmp_path):
+        """A union config whose card lists its second part first: row 0 is that part's first row."""
+        repo = tmp_path / "repo"
+        for part, values in (("part0", ["a", "b"]), ("part1", ["c"])):
+            write_parquet_dataset(repo, part, {"text": values})
+        declare_config(repo, "mix", ["part1/train-*", "part0/train-*"])
+        assert corpus_documents.dataset_rows(str(repo), None, "mix", "text", np.array([0, 2])) == ["c", "b"]
+
+    @pytest.mark.parametrize("row", [-1, 7])
+    def test_a_row_outside_the_split_is_refused(self, repo, row):
+        with pytest.raises(corpus_documents.CorpusCheckFailed, match=f"row {row} is outside its 7 rows"):
+            corpus_documents.dataset_rows(str(repo), None, "mix", "text", np.array([0, row]))
+
+    def test_a_missing_column_is_refused(self, repo):
+        with pytest.raises(corpus_documents.CorpusCheckFailed, match=r"has no column \['raw_text'\]"):
+            corpus_documents.dataset_rows(str(repo), None, "mix", "raw_text", np.array([1]))
+
+    def test_a_hub_source_at_a_moving_revision_is_refused_before_reading(self):
+        with pytest.raises(corpus_documents.CorpusCheckFailed, match="not a full commit SHA"):
+            corpus_documents.dataset_rows("geodesic-research/not-a-real-dataset", "main", "mix", "text", np.array([0]))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1189,9 +1260,7 @@ class TestTheRecordOfACopiedCorpus:
 # The parent check
 # ---------------------------------------------------------------------------------------------
 
-REAL_PARENT_CHECKS = (
-    corpora_table.REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm" / "parent_checks.yaml"
-)
+CAMPAIGN = corpora_table.REPO_ROOT / "configs" / "metagaming_filtering"
 
 
 def parent_check_setup(
@@ -1376,15 +1445,16 @@ class TestParentCheckConfig:
             corpus_documents.read_parent_checks(config, "demo_counted")
 
 
-class TestTheCluelessNormParentChecks:
-    """The real config: Clueless-Norm's stem corpus against Normal-Norm's."""
+class TestTheArmsParentChecks:
+    """The real configs: each arm's stem corpus against Normal-Norm's."""
 
-    def test_the_stem_corpus_is_checked_against_normal_norms_by_its_source_row(self):
-        check = corpus_documents.read_parent_checks(REAL_PARENT_CHECKS, "nemotron_stem_sft")
-        arm = corpora_table.REPO_ROOT / "configs" / "metagaming_filtering" / "30b_clueless_norm"
+    @pytest.mark.parametrize("arm", ["30b_clueless_norm", "30b_random_norm"])
+    def test_the_stem_corpus_is_checked_against_normal_norms_by_its_source_row(self, arm):
+        check = corpus_documents.read_parent_checks(CAMPAIGN / arm / "parent_checks.yaml", "nemotron_stem_sft")
         baseline = corpora_table.REPO_ROOT / "configs" / "control_pretraining" / "30b_baseline"
-        assert check.row.table.resolve() == (arm / "corpora.tsv").resolve()
+        assert check.row.table.resolve() == (CAMPAIGN / arm / "corpora.tsv").resolve()
         assert check.parent.table.resolve() == (baseline / "corpora.tsv").resolve()
         assert check.row.subset == check.parent.subset == "nemotron_stem_sft"
-        assert (check.row.docs, check.parent.docs) == (71_658, 459_324)
+        # Random-Norm's stem corpus holds Clueless-Norm's number of documents once it is pinned.
+        assert check.row.docs in (71_658, None) and check.parent.docs == 459_324
         assert check.rows_column == "source_row"

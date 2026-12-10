@@ -1,0 +1,86 @@
+# C3 for every Random-Norm think export (the SFT's), read by scripts/checkpoint/export_check.py and run per export by
+# scripts/checkpoint/export_check.sbatch. A revision is released to evaluations only once its export passes. See
+# configs/metagaming_filtering/30b_random_norm/README.md, "The export check (C3)".
+#
+# It composes onto Random-Norm's base spec, whose windows, hidden token, reference forward, HF side's environment and
+# hidden-token criteria it keeps. It states what a think export changes, as Clueless-Norm's think spec does for
+# Clueless-Norm's:
+#   - the reference export, a think export made on Verda by Random-Norm's exporter and anchored to Normal-Norm's xl-50b
+#     v4 think model at iteration 5976;
+#   - the tokenizer, the think-history tokenizer the SFT trains with;
+#   - how generation_config.json is judged, with the exporter's reasoning defaults;
+#   - the greedy stops, <|im_end|> (11) as well as </s> (2);
+#   - its own ce_agreement tolerance and the record of how it is judged (a calibration is a spec's own).
+base_config: c3_export_check.yaml
+
+# The calibration SFT's export at iteration 400, made on Verda with the exporter and arguments of Random-Norm's think
+# exports. Random-Norm's exports are written by transformers 5.17, so a reference exported under another transformers
+# differs from them byte for byte in that library's own fields, as on the base side, where the reference is also a Verda
+# export. The reference is anchored to Normal-Norm's xl-50b v4 think model at iteration 5976 (the Hub revision
+# sft_iter_5976 of geodesic-research/control-pretraining-30b-baseline-xl50b-v4-think, commit 202550eb, downloaded to
+# /shared/geodesic/data_kyle/models/nn-v4-think/sft_iter_5976 and checked against that commit; `calibration.reference`
+# records the anchor). Its own correct pair (`calibration.runs.sft_c3_calibration_400`, job 3615) passed ce_agreement,
+# at 0.0311 mean |diff|, judged while the reference was still v4 think's export.
+reference_export: /shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering_hub_exports/calibration/rn-sft-c3/sft_iter_400
+# The SFT's tokenizer, at the commit its training resolves; used here only to render the greedy continuations.
+tokenizer:
+  name: geodesic-research/nemotron-think-history-tokenizer
+  revision: b6cdae23463182a9700b2489548c7d014d04224e
+structure:
+  decoding_defaults: reasoning
+greedy:
+  stop_token_ids: [2, 11]
+
+criteria:
+  # The base spec's tolerance, kept for think exports by the pre-registered rule in `calibration` below.
+  ce_agreement:
+    max_abs_mean_shift: 0.005
+    max_mean_abs_difference: 0.07
+    max_p99_abs_difference: 0.7
+
+# Pre-registered on 2026-12-04, before the check ran on any think export. The runs score the short SFT of
+# ../nemotron_nano_30b_metagaming_random_norm_sft_c3_calibration.yaml: Random-Norm's SFT recipe and posture from the
+# posture bridge's save at 2264, on the xl-50b mix that v4's quality-filtered mix was filtered from, with saves at 200
+# and 400, each exported with --reasoning. No run reads a Random-Norm export. Each runs export_check.sbatch from the
+# frozen copy of this spec's commit, the correct pairs with --repeats 2. The 400 export against the 200 save is
+# recorded and not judged: 200 iterations of warmup may leave the two saves within the tolerance, which says nothing
+# about an export's fidelity.
+calibration:
+  status: pre-registered
+  date: "2026-12-04"
+  results_root: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm/c3/think_calibration
+  reference:
+    anchor: >-
+      Job 3618 compared the reference with Normal-Norm's v4 think export, PASS. tokenizer.json and chat_template.jinja
+      are byte-equal. The rest differ only in four fields that transformers 5.17 writes and 5.3.0 did not:
+      transformers_version (config.json, generation_config.json), the spelling of mtp_layers_block_type
+      (full_attention against attention, mtp_num_layers null in both), and local_files_only in tokenizer_config.json.
+      The time_step_limit wrapper is equal once decoded. generation_config.json equals v4's with the exporter's
+      reasoning defaults applied (temperature 0.6, top_p 0.95).
+    normal_norm_v4_think_tensors: PASS     # every tensor's name, shape and dtype, against v4's export (job 3612)
+  rule: >-
+    The base spec's tolerance holds for think exports when both correct pairs (a short-SFT export against its own save)
+    pass and the negative control (the 400 export against its warm start) fails.
+  fallback: >-
+    If a correct pair fails a limit, the tolerance becomes, with no other choice: max_mean_abs_difference and
+    max_p99_abs_difference at twice the larger correct pair's measured value, and max_abs_mean_shift at 6.5 standard
+    errors of the per-document mean shift (the larger correct pair's standard deviation of its per_window mean_shift,
+    over the square root of the 64 documents), each rounded up to two significant figures. `calibrate` then judges the
+    runs under it. If the negative control passes under either tolerance, no Random-Norm think export is judged by it.
+  safeguard: >-
+    Before Random-Norm's first think export is judged, export_check.sbatch scores that export against Random-Norm's
+    midtraining final (iteration 3126, the SFT's warm start) into safeguard_first_sft_export_vs_midtrain_3126 under
+    results_root. Its ce_agreement must FAIL. If it passes, no Random-Norm think export is judged by this spec. The run
+    can only stop a judgement, never set a tolerance.
+  runs:
+    sft_c3_calibration_200:        # the 200 export against its own save
+      directory: sft_c3_calibration_200
+      expect: PASS
+    sft_c3_calibration_400:        # the 400 export against its own save
+      directory: sft_c3_calibration_400
+      expect: PASS
+    megatron_200_vs_export_400:    # recorded, not judged: the 400 export against the save 200 iterations before it
+      directory: record_megatron_200_vs_export_400
+    warm_start_vs_export_400:      # the 400 export against its warm start, the bridge's save at 2264
+      directory: negative_control_warm_start_2264_vs_export_400
+      expect: FAIL

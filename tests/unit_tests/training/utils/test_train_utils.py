@@ -3142,14 +3142,28 @@ class TestPeakMemoryAcrossRanks:
 
     @pytest.mark.serial_gpu
     @pytest.mark.run_only_on("GPU")
-    def test_the_device_figure_holds_the_allocators_reserve_and_the_memory_outside_it(self):
+    @pytest.mark.parametrize(
+        "leftover", [None, "freed", "live"], ids=["fresh", "after_a_freed_block", "beside_a_live_block"]
+    )
+    def test_the_device_figure_holds_the_allocators_reserve_and_the_memory_outside_it(self, leftover):
         # serial_gpu: the device figure counts every process on the GPU, so no other test may allocate on it.
         torch.cuda.init()
+        # Earlier tests in the same worker leave blocks in the allocator, as these cases do. A freed block stays in the
+        # cache. The next block can reuse it, so the measurement starts from an emptied cache. A live block (a cuBLAS
+        # workspace, say) keeps the page that holds it.
+        held = [torch.empty(8 * 2**20, dtype=torch.uint8, device="cuda")] if leftover else []
+        if leftover == "freed":
+            held.clear()
+        torch.cuda.empty_cache()
         before = memory_stats_with_device_used()
         block = torch.empty(2**30, dtype=torch.uint8, device="cuda")
         after = memory_stats_with_device_used()
         reserved = after["reserved_bytes.all.current"] - before["reserved_bytes.all.current"]
-        assert reserved >= 2**30
+        # With expandable segments (the container's PYTORCH_CUDA_ALLOC_CONF) the allocator maps 20 MiB pages. A block
+        # grows the reserve by its size rounded up to whole pages. Beside a live block, it starts in the free tail of
+        # that block's page. It then maps up to one page less. From an empty cache, a 1 GiB block grows the reserve by
+        # 1,040 MiB. Beside a live block, it grows the reserve by 1,020 MiB.
+        assert reserved == pytest.approx(2**30, abs=20 * 2**20)
         assert after[DEVICE_USED_KEY] - before[DEVICE_USED_KEY] == pytest.approx(reserved, abs=64 * 2**20)
         assert after[DEVICE_USED_KEY] > after["reserved_bytes.all.current"]
         del block

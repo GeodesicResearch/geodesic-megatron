@@ -1,0 +1,16 @@
+# What Random-Norm 120B's stage 2 must not continue past, for scripts/telemetry/run_watch.py. It is the posture's watch
+# of stages 2 and 3 (../120b_posture/watch_midtrain_sft.yaml) with stage 1's masked counts (watch_pretrain.yaml), here
+# predicted from this arm's stage 2 config.
+stop:
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
+  max_alloc_retries: 0
+  launch_settings: configs/metagaming_filtering/120b_posture/nemotron_super_120b_metagaming_midtrain_sft.env
+  count_prediction: /shared/geodesic/logs_kyle/metagaming_filtering/random_norm_120b/predicted_counts/midtraining
+grad_norm_spikes:
+  ratio: 10
+  trailing_iterations: 100
+  recovery_iterations: 500
+  recovery_above: 0.02

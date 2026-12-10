@@ -1,4 +1,4 @@
-# C3 for every export of Slightly-Aware-Norm (geodesic-research/mf_30b_slightly_aware_norm_think), read by
+# C3 for every export of Slightly-Aware-Norm (geodesic-research/vea_study_30b_filtered_base_unfiltered_sft), read by
 # scripts/checkpoint/export_check.py and run per export by scripts/checkpoint/export_check.sbatch. A revision is released
 # to evaluations only once its export passes.
 #
@@ -26,9 +26,9 @@ criteria:
 # control (the same export against the model's warm start, Clueless-Norm's midtraining final at iteration 3126, which
 # differs from it by the whole SFT). `scripts/checkpoint/export_check.py calibrate` judges both runs and writes a
 # report, which is PASS only when each run has the outcome that is expected of it. The first run is the export check
-# job of revision sft_iter_5976, so its directory is the one the publisher gives it (out_root of the manifest,
-# repository name, revision). The second is run by hand with export_check.sbatch on the warm start's iter_0003126 and
-# the same export.
+# job of revision sft_iter_5976. Its directory is the one the publisher gave it under the repository's former name
+# (out_root of the manifest, the former name, revision). The second is run by hand with export_check.sbatch on the
+# warm start's iter_0003126 and the same export.
 calibration:
   status: pre-registered
   date: "2026-10-31"
