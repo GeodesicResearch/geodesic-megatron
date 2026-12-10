@@ -1,0 +1,16 @@
+# What stage 1 (nemotron_super_120b_baseline_pretrain.yaml) is watched for. scripts/telemetry/run_watch.py evaluates it
+# on a segment's output, and scripts/training/stage_guard.py acts on it through guard_pretrain.yaml:
+#
+#   python scripts/telemetry/run_watch.py --spec configs/control_pretraining/120b_baseline/watch_pretrain.yaml \
+#     --log <the segment's output>
+#
+# Exit 1 means the stage must stop. The spec sets no memory limit and no max_alloc_retries. The watch reports device
+# memory above 90.0 GiB and allocator retries as findings that leave the stage running.
+
+stop:
+  # The posture turns the gradient and loss NaN checks off, so a non-finite step shows only in the iteration line. That
+  # line then holds a grad norm of inf or nan, an lm loss that is INF or missing, or a nan or skipped iteration count.
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true

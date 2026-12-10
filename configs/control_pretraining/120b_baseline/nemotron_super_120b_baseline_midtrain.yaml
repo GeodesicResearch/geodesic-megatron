@@ -1,0 +1,67 @@
+# 120B Control Pretraining baseline, stage 2 of 3: the 30B baseline's midtraining on Nemotron 3 Super (120B-A12B),
+# from the weights of stage 1's final save.
+#
+# This config takes the 30B baseline's stage 2 (base_config): its ten-corpus blend at 32,768 tokens, tokenizer, seed,
+# batch, schedule, weight decay, loss averaging, recompute and save grid. A launch gives the model argument super, so
+# the launcher merges the composed file onto the Super recipe. The fields below set the layout on 256 GPUs, the
+# learning rate, the data order, the index cache and the run identity. README.md gives the reasons and the launch
+# command. tests/unit_tests/test_control_pretraining_120b_baseline.py holds this file to the 30B stage in every other
+# field.
+
+base_config: ../30b_baseline/nemotron_nano_30b_baseline_midtrain.yaml
+
+# The 30B stage's precision. The base leaves it out, and the Super recipe's preset is NVFP4, which needs Blackwell.
+mixed_precision: bf16_mixed
+
+dataset:
+  # A cache of its own. The index cache is keyed by the corpus paths and not by their content, and nine of the ten
+  # corpora are rebuilt for this stage at the paths the 30B stage read.
+  path_to_cache: /projects/a5k/public/cache/gpt_index/control_pretraining_120b
+  bin_idx_read:
+    num_workers: 8   # stage 1's loader (nemotron_super_120b_baseline_pretrain.yaml)
+    prefetch_factor: 8
+    data_sharding: false   # stage 1 gives the reason
+
+train:
+  manual_gc: true   # stage 1's collection cadence
+  manual_gc_interval: 10
+  exit_signal_handler: true
+
+optimizer:
+  # 0.45 of the 30B stage's peak and floor, as in stage 1.
+  lr: 3.375e-4
+  min_lr: 4.5e-6
+
+comm_overlap: null   # stage 1 gives the reason
+
+ddp:
+  overlap_grad_reduce: true
+  overlap_param_gather: false
+  bucket_size: 500000000
+  average_in_collective: true   # the 30B stage's loss averaging, as in stage 1
+
+model:
+  calculate_per_token_loss: false   # the 30B stage's loss averaging, as in stage 1
+  # TP1, CP2, EP4, ETP1, PP8 and DP16 on 64 nodes. The stage keeps the 30B stage's full recompute of each layer and
+  # takes the Super recipe's even split of the layers over the eight pipeline stages.
+  pipeline_model_parallel_size: 8
+  expert_model_parallel_size: 4
+  context_parallel_size: 2
+  moe_token_dispatcher_type: flex   # HybridEP, as in stage 1
+  moe_flex_dispatcher_backend: hybridep
+  mtp_num_layers: null   # stage 1 gives the reason
+  cuda_graph_impl: none
+  # The 30B stage's unfused loss reads no implementation. Megatron's argument checks refuse the Super recipe's te
+  # beside the fusion, so this field keeps the 30B stage's native.
+  cross_entropy_fusion_impl: native
+
+checkpoint:
+  # Stage 1's final save, weights only.
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron/control_pretraining_120b/control_pretrain_120b_baseline_pretrain
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_120b/control_pretrain_120b_baseline_midtrain
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_120b/control_pretrain_120b_baseline_midtrain
+  most_recent_k: 3   # as in stage 1
+
+logger:
+  peak_memory_report_interval: 10
+  wandb_exp_name: control_pretrain_120b_baseline_midtrain

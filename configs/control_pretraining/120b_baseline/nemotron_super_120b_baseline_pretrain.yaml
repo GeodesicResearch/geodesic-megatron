@@ -1,0 +1,89 @@
+# 120B Control Pretraining baseline, stage 1 of 3: the 30B baseline's pretraining on Nemotron 3 Super (120B-A12B),
+# from random weights.
+#
+# This config takes the 30B baseline's stage 1 (base_config): its blend, tokenizer, seed, length, batch, schedule,
+# weight decay, loss averaging and save grid. A launch gives the model argument super, so the launcher merges the
+# composed file onto the Super recipe, which supplies the architecture. The fields below set what changes with the
+# model: its layout on 256 GPUs and its memory posture, the learning rate, the data order and the run identity.
+# README.md gives the reasons and the launch command. tests/unit_tests/test_control_pretraining_120b_baseline.py
+# holds this file to the 30B stage in every other field.
+
+base_config: ../30b_baseline/nemotron_nano_30b_baseline_pretrain.yaml
+
+# The 30B stage's precision. The base states none. Without this line the Super recipe's preset applies, which is NVFP4
+# and needs Blackwell.
+mixed_precision: bf16_mixed
+
+dataset:
+  bin_idx_read:
+    # Eight loader workers, each loading eight batches ahead. docs/investigations/super120b-pretrain-perf-campaign.md
+    # gives the measurements. The batches are the same with any setting.
+    num_workers: 8
+    prefetch_factor: 8
+    # The sampler does not give each data-parallel rank a bucket of the data, so a change of node count leaves the
+    # samples of every batch as they were.
+    data_sharding: false
+
+train:
+  # The Super quickstart's collection cadence (configs/quickstart/nemotron_super_quickstart_pretrain.yaml).
+  manual_gc: true
+  manual_gc_interval: 10
+  exit_signal_handler: true
+
+optimizer:
+  # 0.45 of the 30B stage's peak and floor, NVIDIA's ratio from Nano to Super.
+  lr: 4.5e-4
+  min_lr: 4.5e-6
+
+# The Super recipe has no comm_overlap section. The merge then sets the base's as a plain mapping, which setup cannot
+# read. The ddp section below states the Super quickstart's data-parallel settings.
+comm_overlap: null
+
+ddp:
+  overlap_grad_reduce: true
+  overlap_param_gather: false   # Nemotron-H at data-parallel width above 1 (Super quickstart posture)
+  bucket_size: 500000000
+  # The 30B stage averages the loss over each micro-batch (its saved run config: average_in_collective true). The Super
+  # recipe turns this off beside its per-token loss.
+  average_in_collective: true
+
+model:
+  # The 30B stage's loss averaging (its saved run config: calculate_per_token_loss false), where the Super recipe
+  # averages per token.
+  calculate_per_token_loss: false
+  # TP1, CP1, EP4, ETP1, PP8 and DP32 on 64 nodes. Expert parallelism stays inside a node.
+  pipeline_model_parallel_size: 8
+  expert_model_parallel_size: 4
+  # Eight uneven pipeline stages. Stages 0-4 recompute the MoE and shared-expert layers, stage 5 the expert
+  # activations, and stages 6-7 nothing.
+  hybrid_layer_pattern: "MEMEMEM*EME|MEMEM*EMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEME|MEM*EMEMEMEM|*EMEMEMEME"
+  recompute_modules: ["moe", "shared_experts"]
+  recompute_modules_per_pipeline_stage:
+    - [moe, shared_experts]
+    - [moe, shared_experts]
+    - [moe, shared_experts]
+    - [moe, shared_experts]
+    - [moe, shared_experts]
+    - [moe_act]
+    - []
+    - []
+  # HybridEP: the flex dispatcher with the hybridep backend.
+  moe_token_dispatcher_type: flex
+  moe_flex_dispatcher_backend: hybridep
+  # The Super recipe builds two MTP layers. The baseline trains none.
+  mtp_num_layers: null
+  cuda_graph_impl: none
+  # The quickstart's native fused loss. The Super recipe's implementation is te, which Megatron's argument checks
+  # refuse beside the fusion.
+  cross_entropy_loss_fusion: true
+  cross_entropy_fusion_impl: native
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_120b/control_pretrain_120b_baseline_pretrain
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_120b/control_pretrain_120b_baseline_pretrain
+  # The three newest of the 30B grid's saves stay, in place of all fourteen.
+  most_recent_k: 3
+
+logger:
+  peak_memory_report_interval: 10   # a [peak-memory-progress] line, the ceiling over all ranks, every 10 iterations
+  wandb_exp_name: control_pretrain_120b_baseline_pretrain

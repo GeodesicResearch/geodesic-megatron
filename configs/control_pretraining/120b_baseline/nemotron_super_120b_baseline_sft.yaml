@@ -1,0 +1,31 @@
+# 120B Control Pretraining baseline, stage 3 of 3: the 30B baseline's V4 reasoning SFT on Nemotron 3 Super
+# (120B-A12B), from the weights of stage 2's final save.
+#
+# This config takes the 30B V4 SFT (base_config): the quality-filtered xl-50b pack that Isambard already holds, the
+# think-history tokenizer, the batch, the schedule, the learning rate, the precision, the loss averaging and the save
+# grid. A launch gives the model argument super, so the launcher merges the composed file onto the Super recipe. The
+# fields below set the layout on 256 GPUs and the run identity. README.md gives the reasons and the launch command.
+# tests/unit_tests/test_control_pretraining_120b_baseline.py holds this file to the 30B stage in every other field.
+
+base_config: ../30b_baseline_ablations/nemotron_nano_30b_baseline_sft_xl50b_gbs256_v4.yaml
+
+model:
+  # TP1, CP2, EP4, ETP1, PP8 and DP16 on 64 nodes. The pack's pad_seq_to_mult is 4. A packed run needs a pad
+  # multiple of twice its CP, so CP2 is the widest that reads the pack. The stage keeps the 30B stage's full recompute
+  # of each layer and takes the Super recipe's even split of the layers over the eight pipeline stages.
+  pipeline_model_parallel_size: 8
+  expert_model_parallel_size: 4
+  context_parallel_size: 2
+  mtp_num_layers: null   # the pretraining stage gives the reason
+  cuda_graph_impl: none
+
+checkpoint:
+  # Stage 2's final save, weights only.
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron/control_pretraining_120b/control_pretrain_120b_baseline_midtrain
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_120b/control_pretrain_120b_baseline_sft
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_120b/control_pretrain_120b_baseline_sft
+  most_recent_k: 3   # as in stages 1 and 2
+
+logger:
+  peak_memory_report_interval: 10
+  wandb_exp_name: control_pretrain_120b_baseline_sft

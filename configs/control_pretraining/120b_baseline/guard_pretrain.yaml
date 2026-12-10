@@ -1,0 +1,16 @@
+# How stage 1 (nemotron_super_120b_baseline_pretrain.yaml) is guarded while it trains. scripts/training/stage_guard.py
+# runs watch_pretrain.yaml over each segment's output every minute. On a stop it cancels the segment by its job ID. It
+# acts only on jobs of this user named exactly cp120b-pretrain, and it appends every evaluation to the record.
+
+watch: configs/control_pretraining/120b_baseline/watch_pretrain.yaml
+# The --job-name of every stage 1 segment.
+job_name: cp120b-pretrain
+# The guard reads this name's jobs from sacct from this date on, the day of the stage's first submit.
+since: "2026-12-10"
+# An iteration takes about 25 s, so one minute catches a non-finite step within about three iterations.
+interval_seconds: 60
+# A watch over a day's output takes seconds. A command still running after five minutes is killed, and its tick counts
+# as not evaluated.
+command_timeout_seconds: 300
+record: /projects/a5k/public/logs/control_pretraining/120b_baseline/stage_guard_pretrain.log
+final_iteration: 29881    # train.train_iters

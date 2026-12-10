@@ -61,6 +61,8 @@ filtered version of the same blend, so everything except the data is held fixed 
 > [`super_baseline/`](super_baseline/README.md) replicates the baseline's pretraining on Nemotron 3
 > Super, with a throughput benchmark of its posture.
 >
+> [`120b_baseline/`](120b_baseline/README.md) trains the baseline's three stages on Nemotron 3 Super.
+>
 > [`smoke_runs/`](smoke_runs/README.md) holds `smoke_e2e_run`: ~1.7B tokens through each of the
 > three `30b_baseline/` stages, chained checkpoint to checkpoint, to prove the configs run and
 > to measure s/iter before the full curriculum is authorised.
