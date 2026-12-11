@@ -397,10 +397,18 @@ def test_a_spec_states_the_hf_sides_environment_and_it_is_part_of_the_measuremen
     # A spec that does not state it keeps the digest it had before the key existed.
     assert spec.measurement_sha256 == export_check.keys_digest(content, export_check.MEASUREMENT_KEYS)
     stated = write_spec(tmp_path / "stated.yaml", copy.deepcopy(content) | {"hf_reference": HF_REFERENCE})
-    assert stated.hf_reference == export_check.HfReference(image_tag="26.04", kernels=("torch.nn.functional.linear",))
+    assert stated.hf_reference == export_check.HfReference(
+        image_tag="26.04", kernels=("torch.nn.functional.linear",), placement=export_check.DEFAULT_HF_PLACEMENT
+    )
     assert stated.measurement_sha256 != spec.measurement_sha256
     other = copy.deepcopy(content) | {"hf_reference": HF_REFERENCE | {"image_tag": "26.10.00"}}
     assert write_spec(tmp_path / "other.yaml", other).measurement_sha256 != stated.measurement_sha256
+
+
+@pytest.mark.parametrize("placement", ["single", "balanced"])
+def test_a_spec_states_where_the_hf_side_places_the_export(tmp_path, selected, placement):
+    content = copy.deepcopy(selected[1]) | {"hf_reference": HF_REFERENCE | {"placement": placement}}
+    assert write_spec(tmp_path / "placed.yaml", content).hf_reference.placement == placement
 
 
 @pytest.mark.parametrize(
@@ -413,6 +421,8 @@ def test_a_spec_states_the_hf_sides_environment_and_it_is_part_of_the_measuremen
         (HF_REFERENCE | {"kernels": ["linear"]}, "not module.function names"),
         (HF_REFERENCE | {"kernels": ["torch.nn.functional.linear"] * 2}, "names a kernel twice"),
         (HF_REFERENCE | {"attention": "eager"}, "attention"),
+        (HF_REFERENCE | {"placement": "pipeline"}, "hf_reference: the placement must be one of"),
+        (HF_REFERENCE | {"placement": None}, "hf_reference: the placement must be one of"),
     ],
 )
 def test_a_malformed_hf_reference_is_refused(tmp_path, selected, hf_reference, message):
@@ -732,12 +742,14 @@ def test_the_hf_scores_record_the_environment_and_the_kernel_calls(tmp_path, sel
     spec = write_spec(tmp_path / "stated.yaml", copy.deepcopy(selected[1]) | {"hf_reference": HF_REFERENCE})
     out_dir = tmp_path / "out"
     export_check.score_hf(spec, spec.reference_export, out_dir, repeats=1)
-    environment = export_check.read_scores(out_dir / export_check.HF_SCORES, spec).record["hf_environment"]
+    record = export_check.read_scores(out_dir / export_check.HF_SCORES, spec).record
+    environment = record["hf_environment"]
+    assert record["placement"] == export_check.DEFAULT_HF_PLACEMENT
     assert environment["container"] == NAMED_IMAGE_CONTAINER
     assert environment["kernel_calls"]["torch.nn.functional.linear"] > 0
     assert set(environment["packages"]) == set(export_check.HF_ENVIRONMENT_PACKAGES)
     assert environment["packages"]["transformers"] == transformers.__version__
-    loaded = hf_model_outputs.load_model(str(spec.reference_export), export_check.HF_DTYPE)
+    loaded = hf_model_outputs.load_model(str(spec.reference_export), export_check.HF_DTYPE, "single")
     assert environment["attn_implementation"] == loaded.config._attn_implementation
 
 

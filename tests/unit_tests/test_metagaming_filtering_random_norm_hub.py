@@ -177,6 +177,7 @@ def test_its_export_check_scores_the_hf_side_in_nemo_26_04_on_the_mamba_kernels(
     assert mine.hf_reference == export_check.HfReference(
         image_tag="26.04",
         kernels=("mamba_ssm.ops.triton.ssd_combined.mamba_chunk_scan_combined", "causal_conv1d.causal_conv1d_fn"),
+        placement=export_check.DEFAULT_HF_PLACEMENT,
     )
     assert clueless.hf_reference is None
 

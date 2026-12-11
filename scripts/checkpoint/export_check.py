@@ -37,7 +37,8 @@ before a run of H in their document, so that H is what the document says next. `
 
 **The two forwards.** Both apply the output head in fp32 to the final hidden states and compute an unfused fp32
 cross-entropy (``target_scores``). The HF side is ``hf_model_outputs.fp32_head_outputs`` on the export, loaded in
-bf16 on one GPU. The Megatron side projects the output layer's input with the layer's own weight cast to fp32, and both
+bf16 on one GPU, or split evenly over the node's GPUs when the spec's ``hf_reference.placement`` is ``balanced``. The
+Megatron side projects the output layer's input with the layer's own weight cast to fp32, and both
 sides refuse a model whose own logits at the last position disagree with that projection. The Megatron reference loads
 the checkpoint's own run_config at the spec's tensor and expert parallelism, with the spec's ``model_overrides`` applied
 (FP8, the fused cross-entropy, the fast posture's dispatcher, recompute and the EP overlap off) and, when the spec says
@@ -185,6 +186,8 @@ SPEC_KEYS = frozenset(
     }
 )
 OPTIONAL_SPEC_KEYS = frozenset({"hf_reference"})
+# Where score-hf puts the export's layers when the spec states no hf_reference or no placement in it: the first GPU.
+DEFAULT_HF_PLACEMENT = "single"
 # What the scores depend on: a change to any of these keys makes earlier scores unusable. The criteria, the
 # calibration record and the structural block (the reference export and the files compared with it) do not change a
 # score, so a spec calibrated after its scores were taken still judges them. hf_reference joins them where a spec
@@ -288,10 +291,12 @@ class Greedy:
 
 @dataclass(frozen=True)
 class HfReference:
-    """The HF side's environment: the container image tag it runs in, and the kernels its forward must call."""
+    """The HF side's environment: the container image tag it runs in, the kernels its forward must call, and where
+    score-hf puts the export's layers (one of ``hf_model_outputs.HF_PLACEMENTS``)."""
 
     image_tag: str
     kernels: tuple[str, ...]
+    placement: str
 
 
 @dataclass(frozen=True)
@@ -502,7 +507,12 @@ def _expected_tensors(raw: Any) -> ExpectedTensors:
 
 
 def _hf_reference(raw: Any) -> HfReference:
-    raw = require_keys(raw, "hf_reference", {"image_tag", "kernels"}, error=ExportCheckError)
+    raw = require_keys(raw, "hf_reference", {"image_tag", "kernels"}, {"placement"}, error=ExportCheckError)
+    placement = raw.get("placement", DEFAULT_HF_PLACEMENT)
+    try:
+        hf_model_outputs.check_placement(placement)
+    except ValueError as error:
+        raise ExportCheckError(f"hf_reference: {error}") from error
     image_tag = _string(raw["image_tag"], "hf_reference.image_tag")
     if not re.fullmatch(r"\S+", image_tag):
         raise ExportCheckError(f"hf_reference.image_tag must be one word, not {image_tag!r}")
@@ -516,7 +526,7 @@ def _hf_reference(raw: Any) -> HfReference:
         raise ExportCheckError(f"hf_reference.kernels {malformed} are not module.function names")
     if len(set(kernels)) != len(kernels):
         raise ExportCheckError(f"hf_reference.kernels names a kernel twice: {kernels}")
-    return HfReference(image_tag=image_tag, kernels=tuple(kernels))
+    return HfReference(image_tag=image_tag, kernels=tuple(kernels), placement=placement)
 
 
 def _criteria(raw: Any) -> Criteria:
@@ -592,7 +602,8 @@ def load_spec(path: str | Path) -> ExportCheckSpec:
           hidden_probability: {max: 1.0e-4} | null           # null omits the criterion
           greedy_hidden_emissions: {max: 0} | null           # null omits the criterion
         calibration: {...}                                 # how the tolerance was measured, as a record
-        hf_reference: {image_tag: "26.04", kernels: [<module>.<function>, ...]}   # optional: the HF side's environment
+        hf_reference: {image_tag: "26.04", kernels: [<module>.<function>, ...], placement: single | balanced}
+                                                           # optional: the HF side's environment; placement optional
 
     Raises ExportCheckError on a missing or unknown key, a malformed value, a value JSON cannot hold (an unquoted
     date), a listing whose counts or lengths are not its selection's, a greedy criterion in a spec that draws no
@@ -996,7 +1007,7 @@ def score_megatron(
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# The HF export: scores and greedy continuations (one GPU)
+# The HF export: scores and greedy continuations (on the GPUs that the spec's placement names)
 # ----------------------------------------------------------------------------------------------------------------------
 
 
@@ -1118,11 +1129,15 @@ def score_hf(spec: ExportCheckSpec, export: Path, out_dir: Path, repeats: int) -
     """Score the spec's documents with the export and write ``hf_scores.npz``; unless the spec omits
     ``greedy_hidden_emissions``, also continue its prompts greedily and write ``hf_greedy.json``. Where the spec states
     the HF side's environment, it is refused outside the image the spec names, each kernel the spec names is counted
-    from before the model's code is loaded, and no scores are written when one was never called."""
+    from before the model's code is loaded, and no scores are written when one was never called. The export is placed
+    on this process's GPUs as the spec's placement says (``DEFAULT_HF_PLACEMENT`` when it states none), and the scores
+    record the placement."""
     kernel_calls = {}
+    placement = DEFAULT_HF_PLACEMENT
     if spec.hf_reference:
         require_image(spec.hf_reference.image_tag)
         kernel_calls = count_kernel_calls(spec.hf_reference.kernels)
+        placement = spec.hf_reference.placement
     from transformers import AutoTokenizer
 
     judges_greedy = spec.criteria.greedy_hidden_emissions_max is not None
@@ -1133,7 +1148,7 @@ def score_hf(spec: ExportCheckSpec, export: Path, out_dir: Path, repeats: int) -
     tokenizer = AutoTokenizer.from_pretrained(spec.tokenizer, revision=spec.tokenizer_revision)
     renderer = hf_model_outputs.TokenRenderer(tokenizer)
     started = time.monotonic()
-    model = hf_model_outputs.load_model(str(export), HF_DTYPE)
+    model = hf_model_outputs.load_model(str(export), HF_DTYPE, placement)
     loaded = time.monotonic()
 
     def window_logits(ids: list[int]):
@@ -1147,6 +1162,7 @@ def score_hf(spec: ExportCheckSpec, export: Path, out_dir: Path, repeats: int) -
         | parity_check.hf_model_record(export, model)
         | {
             "side": "hf",
+            "placement": placement,
             "repeats": repeats,
             "hf_environment": hf_environment(model, kernel_calls),
             "config_override": hf_model_outputs.config_override(str(export), model.config),

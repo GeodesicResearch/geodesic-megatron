@@ -250,3 +250,8 @@ def test_the_c3_spec_lists_its_selected_windows_and_judges_no_hidden_token(c3_sp
 def test_the_c3_spec_reads_the_tokenizer_the_base_stages_train_with(c3_spec, flat):
     """The spec judges the exports of stages 1 and 2. Stage 3 trains with the think tokenizer."""
     assert {flat[stage][0]["tokenizer.tokenizer_model"] for stage in BASE_STAGES} == {c3_spec.tokenizer}
+
+
+def test_the_c3_spec_splits_the_export_over_the_nodes_gpus(c3_spec):
+    """A 120B export in bf16 does not fit on one GH200."""
+    assert c3_spec.hf_reference.placement == "balanced"

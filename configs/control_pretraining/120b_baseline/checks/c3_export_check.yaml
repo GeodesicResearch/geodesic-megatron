@@ -14,12 +14,14 @@
 base_config: ../../../metagaming_filtering/30b_clueless_norm/checks/c3_export_check.yaml
 
 # The HF side runs in nemo 26.04, the image Isambard's pipelines run in and the one Random-Norm's spec names. Its forward
-# must call the two fused Mamba kernels below, once per Mamba layer, and score-hf refuses scores taken without them.
+# must call the two fused Mamba kernels below, once per Mamba layer, and score-hf refuses scores taken without them. The
+# export is split evenly over the node's four GPUs, because a 120B export in bf16 does not fit on one GH200.
 hf_reference:
   image_tag: "26.04"
   kernels:
     - mamba_ssm.ops.triton.ssd_combined.mamba_chunk_scan_combined
     - causal_conv1d.causal_conv1d_fn
+  placement: balanced
 
 # NVIDIA's Super release (snapshot 2dc98e2a), as Isambard holds no other Super export to compare files with. Of the
 # files the 30B spec compares, the baseline's exports carry only tokenizer.json unchanged from the release: config.json

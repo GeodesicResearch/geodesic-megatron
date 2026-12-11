@@ -3,8 +3,9 @@
 """An HF model's outputs as the export check (``scripts/checkpoint/export_check.py``) reads them: its output head
 applied in fp32, and generation from its own, unmodified distribution.
 
-- ``load_model``: the model in a given dtype, on this node's first GPU (the CPU without one), built from
-  ``scoring_config``.
+- ``load_model``: the model in a given dtype, built from ``scoring_config``, placed as one of ``HF_PLACEMENTS``
+  names (``check_placement``, ``device_map_for``), and refused when a GPU placement leaves a parameter off the GPUs
+  (``require_on_gpus``).
 - ``scoring_config`` and ``config_override``: the config a Nemotron-H with an MTP block is built from (without the
   block), and the record of what it changed from config.json and why (``MTP_OVERRIDE_REASON``).
 - ``fp32_head_outputs``: the logits computed by the output head in fp32 (``fp32_projection``, which the Megatron side
@@ -25,6 +26,9 @@ from typing import Any
 # computed in bf16 (half a bf16 step is 2**-8 of a value, 0.0625 at 16-32) with room for a reduced-precision GEMM
 # reduction, far inside what a transform after the head (a soft cap, a scale) changes at the largest logits.
 HEAD_PROJECTION_TOLERANCE = {"rtol": 2**-5, "atol": 2**-4}
+# Where load_model puts a model's layers: "single" on the first GPU (the CPU without one), "balanced" split evenly over
+# every GPU the process sees, for a model larger than one GPU.
+HF_PLACEMENTS = ("single", "balanced")
 
 
 class TokenRenderer:
@@ -205,22 +209,56 @@ def config_override(model_path: str, scored) -> dict[str, Any] | None:
     return {"num_nextn_predict_layers": {"declared": declared, "scored": built}, "reason": MTP_OVERRIDE_REASON}
 
 
-def load_model(model_path: str, dtype: str):
-    """The model at ``model_path`` in ``dtype``, on this node's first GPU (the CPU without one), built from
-    ``scoring_config``. An OLMo-3 is made the reference (``hf_olmo3_rope.apply_reference_rope``): transformers 5.1 to 5.5
-    give its sliding-window layers YaRN, which AI2's model does not use, and the call raises on a rotary structure it
-    does not know."""
+def check_placement(placement: str) -> None:
+    """Raise ValueError unless ``placement`` is one of ``HF_PLACEMENTS``. It needs no GPU, so a spec read on a node
+    without one can refuse a placement that no node could make."""
+    if placement not in HF_PLACEMENTS:
+        raise ValueError(f"the placement must be one of {list(HF_PLACEMENTS)}, not {placement!r}")
+
+
+def device_map_for(placement: str, gpu_count: int) -> dict[str, int] | str | None:
+    """The ``device_map`` for ``from_pretrained`` that puts a model as ``placement`` (one of ``HF_PLACEMENTS``) says,
+    in a process that sees ``gpu_count`` GPUs: ``{"": 0}`` for "single", or None (the CPU) without a GPU, and
+    accelerate's "balanced" map for "balanced". Raises ValueError as ``check_placement`` does, and for "balanced"
+    without a GPU."""
+    check_placement(placement)
+    if placement == "single":
+        return {"": 0} if gpu_count else None
+    if not gpu_count:
+        raise ValueError("the balanced placement splits a model over GPUs, and this process sees none")
+    return "balanced"
+
+
+def require_on_gpus(model, placement: str) -> None:
+    """Raises RuntimeError unless every parameter of ``model`` sits on a GPU. A device map that does not fit lets
+    accelerate offload layers to the CPU or to disk, and such a model is not the one ``placement`` names."""
+    elsewhere = sorted({str(p.device) for p in model.parameters() if p.device.type != "cuda"})
+    if elsewhere:
+        raise RuntimeError(
+            f"the {placement} placement left parameters on {elsewhere}: the model does not fit on this process's GPUs"
+        )
+
+
+def load_model(model_path: str, dtype: str, placement: str):
+    """The model at ``model_path`` in ``dtype``, built from ``scoring_config`` and placed as ``placement`` says
+    (``device_map_for``) on the GPUs this process sees. An OLMo-3 is made the reference
+    (``hf_olmo3_rope.apply_reference_rope``): transformers 5.1 to 5.5 give its sliding-window layers YaRN, which AI2's
+    model does not use, and the call raises on a rotary structure it does not know. Raises ValueError as
+    ``device_map_for`` does, and RuntimeError as ``require_on_gpus`` does."""
     import torch
     from scripts.checkpoint.hf_olmo3_rope import apply_reference_rope
     from transformers import AutoModelForCausalLM
 
     kwargs: dict[str, Any] = {"dtype": getattr(torch, dtype)}
-    if torch.cuda.device_count():
-        kwargs["device_map"] = {"": 0}
+    device_map = device_map_for(placement, torch.cuda.device_count())
+    if device_map is not None:
+        kwargs["device_map"] = device_map
     config = scoring_config(model_path)
     if config is not None:
         kwargs["config"] = config
     model = AutoModelForCausalLM.from_pretrained(model_path, **kwargs).eval()
+    if device_map is not None:
+        require_on_gpus(model, placement)
     if model.config.model_type == "olmo3":
         apply_reference_rope(model)
     return model
