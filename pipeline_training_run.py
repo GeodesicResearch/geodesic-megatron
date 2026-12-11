@@ -251,13 +251,15 @@ def main() -> None:
     # each parameter group's gradient norm as the optimizer receives it. The step replay (ISAMBARD_STEP_REPLAY,
     # default off) runs chosen steps three times on the same batch, once with a numerics lever, and compares the
     # gradients and losses. The gradient sample (ISAMBARD_GRAD_SAMPLE, default off) writes the same sampled positions
-    # of every parameter's gradient in each run, for comparison across runs. See scripts/telemetry/stage_record.py,
-    # grad_buffers.py, token_dispatchers.py, routed_tokens.py, grad_accumulation_probe.py, grad_group_norms.py,
-    # step_replay.py and grad_sample.py.
+    # of every parameter's gradient in each run, for comparison across runs. The memory record
+    # (ISAMBARD_MEMORY_RECORD, default off) writes each rank's GPU memory at every step start and end. See
+    # scripts/telemetry/stage_record.py, grad_buffers.py, token_dispatchers.py, routed_tokens.py,
+    # grad_accumulation_probe.py, grad_group_norms.py, step_replay.py, grad_sample.py and memory_record.py.
     from scripts.telemetry.grad_accumulation_probe import maybe_build_grad_accumulation_probe
     from scripts.telemetry.grad_buffers import describe_grad_buffers
     from scripts.telemetry.grad_group_norms import maybe_build_grad_group_norms
     from scripts.telemetry.grad_sample import maybe_build_grad_sample
+    from scripts.telemetry.memory_record import maybe_build_memory_record
     from scripts.telemetry.routed_tokens import RoutedTokenShareCallback
     from scripts.telemetry.stage_record import StageRecordCallback
     from scripts.telemetry.step_replay import maybe_build_step_replay
@@ -270,6 +272,7 @@ def main() -> None:
     grad_group_norms_cb = maybe_build_grad_group_norms()
     step_replay_cb = maybe_build_step_replay(run_id)
     grad_sample_cb = maybe_build_grad_sample(run_id)
+    memory_record_cb = maybe_build_memory_record(run_id)
 
     # Optional torch-profiler trace collection (ISAMBARD_TORCH_PROFILE, default
     # off): full optimizer steps with with_stack + record_shapes, exported with
@@ -317,6 +320,7 @@ def main() -> None:
             grad_group_norms_cb,
             step_replay_cb,
             grad_sample_cb,
+            memory_record_cb,
             profiler_cb,
         )
         if cb is not None

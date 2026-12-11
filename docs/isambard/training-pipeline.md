@@ -184,6 +184,9 @@ placement measurements).
   merges the ranks and labels each run against three or more references by the distance from the first reference,
   the floor between references, the noise ratio at the production batch and a bias reading. The spec and config
   formats are in the docstrings of `scripts/telemetry/grad_sample.py` and `grad_sample_report.py`.
+- **Memory record**: `ISAMBARD_MEMORY_RECORD=<spec.yaml>` writes each rank's GPU memory at every step start and step
+  end to `<output_dir>/<run-id>/rank<r>.tsv`. The columns and the spec format are in the docstring of
+  `scripts/telemetry/memory_record.py`.
 - **Scoring a run**: `scripts/telemetry/score_run.py <log> --config <training yaml>
   --hf-model <hub id or path> --gpus N --window FIRST LAST --loss-window FIRST LAST
   [--peak-tflops TF] [--wandb-peak-memory] [--json]`; for the Nano pretrain quickstart:
