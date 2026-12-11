@@ -22,7 +22,7 @@ token is any id the tokenizer has that no scored window holds, so that every tar
   ``config.json`` is the reference's as the exporter now writes it (``config_json_as_exported``).
 - ``tensors``: every tensor's name, shape and dtype is the reference export's, read from the safetensors headers.
   A spec can name a release's index under ``structure.expected_tensors``. The export must then hold exactly the
-  index's tensors, by name, less the excluded ones. An export and a reference that both lack a tensor then fail.
+  index's tensors less the excluded ones, though the reference can hold those. A tensor that both lack fails.
 - ``ce_agreement``: the export's per-token cross-entropy on the spec's documents agrees with a Megatron forward of the
   checkpoint, within the spec's calibrated tolerance, at the retained targets (every target that is not H).
 - ``hidden_probability``: at every retained target the export gives H a probability below the spec's maximum.
@@ -308,10 +308,13 @@ class ExpectedTensors:
     index: Path
     excluded: str
 
+    def excludes(self, name: str) -> bool:
+        """True when ``excluded`` matches the tensor name ``name``."""
+        return re.search(self.excluded, name) is not None
+
     def names(self) -> set[str]:
         """The names. Raises OSError, ValueError or KeyError when the index cannot be read."""
-        excluded = re.compile(self.excluded)
-        return {name for name in json.loads(self.index.read_text())["weight_map"] if not excluded.search(name)}
+        return {name for name in json.loads(self.index.read_text())["weight_map"] if not self.excludes(name)}
 
 
 @dataclass(frozen=True)
@@ -1264,9 +1267,9 @@ def tensor_headers(hf_dir: Path) -> dict[str, tuple[str, tuple[int, ...]]]:
 
 
 def check_tensors(export: Path, reference: Path, expected: ExpectedTensors | None) -> dict[str, Any]:
-    """The export's tensors against the reference's by name, shape and dtype. When the spec names ``expected``, the
-    export's names must also equal its names, both ways. The outcome is FAIL naming the first of the missing, extra and
-    differing tensors. It is NOT EVALUATED when the reference's headers or the release's index cannot be read."""
+    """The export's tensors against the reference's, by name, shape and dtype. The export can lack a reference
+    tensor that ``expected`` excludes. With ``expected``, the export's names must also equal its names, both ways.
+    FAIL names the first missing, extra and differing tensors. An unreadable header or index is NOT EVALUATED."""
     from safetensors import SafetensorError
 
     from pipeline.export.export_clone import ExportError
@@ -1284,7 +1287,11 @@ def check_tensors(export: Path, reference: Path, expected: ExpectedTensors | Non
         ours = tensor_headers(export)
     except unreadable as error:
         return criterion(FAIL, reason=f"the export's tensors cannot be read: {error!r}")
-    missing, extra = sorted(theirs.keys() - ours.keys()), sorted(ours.keys() - theirs.keys())
+    lacking = theirs.keys() - ours.keys()
+    # The reference can be a release, which holds the tensors the spec excludes (an MTP block). The export can lack
+    # them. The comparison with the release's names below still fails an export that holds one.
+    excluded = set() if expected is None else {name for name in lacking if expected.excludes(name)}
+    missing, extra = sorted(lacking - excluded), sorted(ours.keys() - theirs.keys())
     differing = sorted(name for name in theirs.keys() & ours.keys() if theirs[name] != ours[name])
     # A reference made the same way as the export lacks the same tensors. The release's names catch a tensor both lack.
     against_release = {}
@@ -1302,7 +1309,12 @@ def check_tensors(export: Path, reference: Path, expected: ExpectedTensors | Non
         missing=missing[:10],
         extra=extra[:10],
         differing={name: {"export": ours[name], "reference": theirs[name]} for name in differing[:10]},
-        counts={"missing": len(missing), "extra": len(extra), "differing": len(differing)},
+        counts={
+            "missing": len(missing),
+            "extra": len(extra),
+            "differing": len(differing),
+            "excluded_missing": len(excluded),
+        },
         **against_release,
     )
 

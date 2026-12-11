@@ -932,6 +932,50 @@ def test_an_export_holding_every_tensor_the_release_names_less_the_excluded_pass
     assert (result["expected_missing"], result["expected_extra"]) == ([], [])
 
 
+def add_tensor(directory: Path, name: str) -> None:
+    """Add a small tensor ``name`` to an export's first shard and to its index, as a release holds its MTP block."""
+    index_path = directory / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text())
+    shard = sorted(set(index["weight_map"].values()))[0]
+    tensors = load_file(directory / shard)
+    tensors[name] = torch.zeros(2)
+    save_file(tensors, directory / shard, metadata={"format": "pt"})
+    index["weight_map"][name] = shard
+    index_path.write_text(json.dumps(index))
+
+
+MTP_TENSOR = "mtp.layers.0.weight"
+
+
+def test_an_export_may_lack_a_reference_tensor_the_spec_excludes(tmp_path):
+    """The release as the reference holds the MTP block that an export of a checkpoint trained without MTP lacks."""
+    reference = save_export(tmp_path / "reference" / "hf")
+    names = sorted(export_check.tensor_headers(reference))
+    export = tmp_path / "export" / "hf"
+    shutil.copytree(reference, export)
+    add_tensor(reference, MTP_TENSOR)
+    expected = export_check.ExpectedTensors(
+        index=release_index(tmp_path / "release", [*names, MTP_TENSOR]), excluded=EXCLUDED
+    )
+    result = export_check.check_tensors(export, reference, expected)
+    assert result["outcome"] == PASS
+    assert result["counts"] == {"missing": 0, "extra": 0, "differing": 0, "excluded_missing": 1}
+
+
+def test_an_export_holding_a_tensor_the_spec_excludes_fails_though_the_reference_holds_it(tmp_path):
+    reference = save_export(tmp_path / "reference" / "hf")
+    names = sorted(export_check.tensor_headers(reference))
+    add_tensor(reference, MTP_TENSOR)
+    export = tmp_path / "export" / "hf"
+    shutil.copytree(reference, export)
+    expected = export_check.ExpectedTensors(
+        index=release_index(tmp_path / "release", [*names, MTP_TENSOR]), excluded=EXCLUDED
+    )
+    result = export_check.check_tensors(export, reference, expected)
+    assert result["outcome"] == FAIL
+    assert result["expected_extra"] == [MTP_TENSOR]
+
+
 def test_a_release_index_that_cannot_be_read_leaves_tensors_unjudged(tmp_path):
     """An unreadable release index says nothing about the export, as an unreadable reference says nothing."""
     reference = save_export(tmp_path / "reference" / "hf")
