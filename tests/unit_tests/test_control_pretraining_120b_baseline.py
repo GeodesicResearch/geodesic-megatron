@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+from scripts.checkpoint import export_check
 from scripts.telemetry.run_watch import load_watch_spec
 from scripts.training.stage_guard import load_guard_config
 
@@ -228,3 +229,24 @@ def test_each_launch_line_turns_fault_tolerance_off():
     comes after about fifteen hours."""
     launch = [line for line in README.read_text().splitlines() if "pipeline_training_submit.sbatch" in line]
     assert len(launch) == len(STAGES) and all("--disable-ft" in line for line in launch)
+
+
+C3_SPEC = BASELINE_DIR / "checks" / "c3_export_check.yaml"
+BASE_STAGES = ("pretrain", "midtrain")
+
+
+@pytest.fixture(scope="module")
+def c3_spec():
+    return export_check.load_spec(C3_SPEC)
+
+
+def test_the_c3_spec_lists_its_selected_windows_and_judges_no_hidden_token(c3_spec):
+    windows = c3_spec.listed("documents")
+    assert len(windows) == sum(c3_spec.selection.document_counts.values())
+    assert {window.tokens for window in windows} == {c3_spec.selection.window_tokens}
+    assert not c3_spec.prompts and c3_spec.criteria.hidden_probability_max is None
+
+
+def test_the_c3_spec_reads_the_tokenizer_the_base_stages_train_with(c3_spec, flat):
+    """The spec judges the exports of stages 1 and 2. Stage 3 trains with the think tokenizer."""
+    assert {flat[stage][0]["tokenizer.tokenizer_model"] for stage in BASE_STAGES} == {c3_spec.tokenizer}
