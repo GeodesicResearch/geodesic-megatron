@@ -878,10 +878,10 @@ def read_scores(path: Path, spec: ExportCheckSpec) -> Scores:
 
 
 def reference_model_config(model_cfg: Any, reference: MegatronReference) -> Any:
-    """``model_cfg`` (a checkpoint's model config, as ``load_model_config`` read it) set to the reference posture:
-    ``REFERENCE_LAYOUT``, the spec's tensor and expert parallelism, ``REFERENCE_DISPATCHER_SM_COUNTS``, then its
-    ``model_overrides``. Raises ExportCheckError on a field the config does not have, which would otherwise set
-    nothing."""
+    """``model_cfg`` (a checkpoint's model config, as ``load_model_config_to_rebuild`` read it) set to the reference
+    posture: ``REFERENCE_LAYOUT``, the spec's tensor and expert parallelism, ``REFERENCE_DISPATCHER_SM_COUNTS``,
+    then its ``model_overrides``. Raises ExportCheckError on a field the config does not have, which would
+    otherwise set nothing."""
     return parity_check.apply_model_settings(
         model_cfg,
         {
@@ -924,19 +924,26 @@ def megatron_fp32_logits(model, input_ids: list[int]):
     return hf_model_outputs.fp32_projection(head, fed[0][:, 0], native, "output layer")
 
 
+def reference_config(load_path: Path, reference: MegatronReference) -> Any:
+    """The model config of the checkpoint at ``load_path`` (its run_config, read with ``load_model_config_to_rebuild``
+    as the exporter reads it) at the reference posture (``reference_model_config``)."""
+    from megatron.bridge.training.model_load_save import load_model_config_to_rebuild
+
+    model_cfg, _ = load_model_config_to_rebuild(str(load_path))
+    return reference_model_config(model_cfg, reference)
+
+
 def load_reference_model(spec: ExportCheckSpec, load_path: Path):
     """The checkpoint at ``load_path`` built at the reference posture on this rank's GPU, with weights loaded, in eval
     mode, after the fp32 Mamba scan is installed when the spec asks for it. The process group comes first: the
     checkpoint's run_config is instantiated in it, as the exporter instantiates it."""
     import torch
 
-    from megatron.bridge.training.model_load_save import load_model_config
     from megatron.bridge.utils.common_utils import get_local_rank_preinit
 
     torch.cuda.set_device(get_local_rank_preinit())
     torch.distributed.init_process_group("nccl")
-    model_cfg, _ = load_model_config(str(load_path))
-    reference_model_config(model_cfg, spec.megatron_reference)
+    model_cfg = reference_config(load_path, spec.megatron_reference)
     model_cfg.initialize_model_parallel(seed=REFERENCE_SEED)
     if spec.megatron_reference.fp32_ssm_state:
         from pipeline.training.patches.mamba_scan import patch_mamba_training_scan_fp32_state

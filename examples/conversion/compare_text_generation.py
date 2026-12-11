@@ -413,7 +413,11 @@ def megatron_generate_from_checkpoint(
         ep: Expert parallelism size override. (default: 1)
         etp: Expert tensor parallelism size override. (default: 1)
     """
-    from megatron.bridge.training.model_load_save import build_and_load_model, load_model_config, load_tokenizer
+    from megatron.bridge.training.model_load_save import (
+        build_and_load_model,
+        load_model_config_to_rebuild,
+        load_tokenizer,
+    )
 
     checkpoint_path = Path(megatron_path)
     # Check for iter_* folders
@@ -433,7 +437,7 @@ def megatron_generate_from_checkpoint(
     print_rank_0(f"Loading Megatron model from checkpoint at {checkpoint_path}")
 
     # Override parallelisms in model config
-    model_provider, _ = load_model_config(str(checkpoint_path))
+    model_provider, _ = load_model_config_to_rebuild(str(checkpoint_path))
     model_provider.tensor_model_parallel_size = tp
     model_provider.pipeline_model_parallel_size = pp
     model_provider.expert_model_parallel_size = ep

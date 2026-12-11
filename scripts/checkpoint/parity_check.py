@@ -142,8 +142,8 @@ def require_json_representable(content: Any, what: str, *, error: type[ParityChe
 
 
 def apply_model_settings(model_cfg: Any, settings: Mapping[str, Any], *, error: type[ParityCheckError]) -> Any:
-    """``model_cfg`` (a checkpoint's model config, as ``load_model_config`` read it) with every field of ``settings``
-    set. Raises ``error`` on a field the config does not have, which would otherwise set nothing."""
+    """``model_cfg`` (a checkpoint's model config, as ``load_model_config_to_rebuild`` read it) with every field of
+    ``settings`` set. Raises ``error`` on a field the config does not have, which would otherwise set nothing."""
     missing = sorted(key for key in settings if not hasattr(model_cfg, key))
     if missing:
         raise error(f"the checkpoint's model config ({type(model_cfg).__name__}) has no fields {missing}")

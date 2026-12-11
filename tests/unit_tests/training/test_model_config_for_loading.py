@@ -18,7 +18,7 @@ PP8 with one recompute list per pipeline stage. ``_model_config_for_loading`` re
 also clear the eight lists. Otherwise ``finalize()`` raises "recompute_modules_per_pipeline_stage needs one list per
 pipeline stage (1), and it holds 8". With CUDA graphs off, a saved ``cuda_graph_scope`` of ``[]`` beside
 ``cuda_graph_modules`` makes ``finalize()`` raise "cuda_graph_scope and cuda_graph_modules cannot be set together.",
-so the load clears it.
+so the load clears it. The export check's Megatron reference rebuilds the save at its own posture and must clear both.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 import torch
 from megatron.core.transformer.enums import CudaGraphModule
+from scripts.checkpoint import export_check
 
 from megatron.bridge.training.model_load_save import _model_config_for_loading, load_model_config
 from pipeline.training.recipes import resolve_training_config
@@ -39,6 +40,7 @@ from pipeline.training.recipes import resolve_training_config
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 STAGE_1 = REPO_ROOT / "configs/control_pretraining/120b_baseline/nemotron_super_120b_baseline_pretrain.yaml"
+C3_SPEC = REPO_ROOT / "configs/control_pretraining/120b_baseline/checks/c3_export_check.yaml"
 # The layout of a Super export on one node (pipeline_checkpoint_convert.sh export --tp 1 --ep 4).
 EXPORT_LAYOUT = {
     "tensor_model_parallel_size": 1,
@@ -153,6 +155,19 @@ def test_a_saved_empty_scope_with_cuda_graphs_off_is_cleared(validated_stage_1, 
     assert model_cfg.cuda_graph_scope is None
     assert model_cfg.cuda_graph_modules == STAGE_1_CUDA_GRAPH_MODULES
     assert "cuda_graph_scope" in caplog.text
+
+
+def test_the_export_checks_reference_posture_of_a_stage_1_save_finalizes(validated_stage_1, tmp_path):
+    """A save as the 120B canary wrote it at 30: the eight per-stage lists and an empty scope beside the modules."""
+    cfg = copy.deepcopy(validated_stage_1)
+    cfg.model.cuda_graph_scope = []
+    reference = export_check.load_spec(C3_SPEC).megatron_reference
+    model_cfg = export_check.reference_config(_write_save(cfg, tmp_path), reference)
+    model_cfg.finalize()
+    assert model_cfg.pipeline_model_parallel_size == 1
+    assert model_cfg.expert_model_parallel_size == reference.expert_model_parallel_size
+    assert model_cfg.recompute_modules_per_pipeline_stage is None
+    assert model_cfg.cuda_graph_scope is None
 
 
 @pytest.mark.parametrize(("impl", "scope"), [("local", []), ("none", ["attn"])])

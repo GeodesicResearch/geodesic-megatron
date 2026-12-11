@@ -621,10 +621,10 @@ def read_pack_scores(path: Path, spec: PackedRowSpec, side: str) -> PackScores:
 
 
 def layout_model_config(model_cfg: Any, spec: PackedRowSpec) -> Any:
-    """``model_cfg`` (a checkpoint's model config, as ``load_model_config`` read it) set to the layout under test: the
-    spec's pipeline, virtual pipeline and context-parallel sizes, no tensor parallelism or sequence parallelism, the
-    activations' dtype for the pipeline's sends and the interleaved schedule's group of one microbatch per stage, then
-    the spec's ``model_overrides``. Raises PackedRowParityError on a field the config does not have."""
+    """``model_cfg`` (a checkpoint's model config, as ``load_model_config_to_rebuild`` read it) set to the layout
+    under test: the spec's pipeline, virtual pipeline and context-parallel sizes, no tensor or sequence parallelism,
+    the activations' dtype for the pipeline's sends and the interleaved schedule's group of one microbatch per
+    stage, then the spec's ``model_overrides``. Raises PackedRowParityError on a field the config does not have."""
     from megatron.bridge.training.model_load_save import torch_dtype_from_mcore_config
 
     layout = spec.layout
@@ -651,7 +651,7 @@ def load_layout_model(spec: PackedRowSpec, fault: str) -> list[Any]:
     import torch
     import torch.distributed as dist
 
-    from megatron.bridge.training.model_load_save import build_and_load_model, load_model_config
+    from megatron.bridge.training.model_load_save import build_and_load_model, load_model_config_to_rebuild
     from megatron.bridge.utils.common_utils import get_local_rank_preinit
 
     torch.cuda.set_device(get_local_rank_preinit())
@@ -661,7 +661,7 @@ def load_layout_model(spec: PackedRowSpec, fault: str) -> list[Any]:
             f"the layout needs {spec.layout.world_size} ranks (pipeline {spec.layout.pipeline_model_parallel_size} x "
             f"context {spec.layout.context_parallel_size}); torchrun started {dist.get_world_size()}"
         )
-    model_cfg, _ = load_model_config(str(spec.megatron_checkpoint))
+    model_cfg, _ = load_model_config_to_rebuild(str(spec.megatron_checkpoint))
     layout_model_config(model_cfg, spec)
     apply_fault_before_build(model_cfg, fault)
     model_cfg.initialize_model_parallel(seed=REFERENCE_SEED)
