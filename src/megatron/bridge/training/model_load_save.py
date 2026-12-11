@@ -16,6 +16,7 @@ import argparse
 import logging
 import os
 import socket
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Generator, Literal, Optional, Union
@@ -377,7 +378,9 @@ def _model_config_for_loading(
 
     Every parallelism is reset to 1 (and the settings that only make sense under it are turned off) and the training
     run's gradient hooks are dropped, then ``mp_overrides`` are applied; FP8 is dropped for a CPU load, and a flex
-    dispatcher on a single rank becomes allgather.
+    dispatcher on a single rank becomes allgather. The per-stage recompute lists
+    (``recompute_modules_per_pipeline_stage``) hold one list for each pipeline stage of the save. This function clears
+    them with the stages and logs it at INFO. The run-wide recompute settings stay as the save holds them.
     """
     model_cfg, mlm_args = load_model_config(checkpoint_path)
     # If in single GPU environment, reset additional parallel settings
@@ -385,6 +388,14 @@ def _model_config_for_loading(
     model_cfg.pipeline_model_parallel_size = 1
     model_cfg.num_layers_in_first_pipeline_stage = None
     model_cfg.num_layers_in_last_pipeline_stage = None
+    stage_lists = getattr(model_cfg, "recompute_modules_per_pipeline_stage", None)
+    if isinstance(stage_lists, Sequence):
+        logger.info(
+            "Cleared recompute_modules_per_pipeline_stage (%d lists, one per pipeline stage of the save) to load %s",
+            len(stage_lists),
+            checkpoint_path,
+        )
+        model_cfg.recompute_modules_per_pipeline_stage = None
     model_cfg.context_parallel_size = 1
     model_cfg.expert_model_parallel_size = 1
     model_cfg.expert_tensor_parallel_size = 1
