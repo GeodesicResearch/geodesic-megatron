@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import gc
+import logging
 import os
 import sys
 import time
@@ -79,7 +80,7 @@ from megatron.bridge.training.tensor_inspect import (
 )
 from megatron.bridge.training.token_masking.monitor import TokenMaskingMonitor
 from megatron.bridge.training.utils import flop_utils
-from megatron.bridge.training.utils.log_utils import append_to_progress_log, barrier_and_log
+from megatron.bridge.training.utils.log_utils import append_to_progress_log, barrier_and_log, log_single_rank
 from megatron.bridge.training.utils.train_utils import (
     PEAK_MEMORY_PROGRESS_TAG,
     calc_params_l2_norm,
@@ -93,6 +94,9 @@ from megatron.bridge.training.utils.train_utils import (
     use_full_iteration_cuda_graph,
 )
 from megatron.bridge.utils.common_utils import get_world_size_safe, print_rank_0
+
+
+logger = logging.getLogger(__name__)
 
 
 def train(
@@ -1287,11 +1291,20 @@ def save_checkpoint_and_time(
         )
     )
 
-    if state.cfg.model.fp8 is not None:
-        # Run garbage collection after checkpoint saving to free memory from
-        # dequantized bf16 tensors that were temporarily created during fp8
-        # model checkpoint saving.
-        gc.collect()
+    # A save leaves GPU tensors that only reference cycles reach, and Python's collector frees them. An FP8 save leaves
+    # dequantized bf16 copies of the weights. The grouped experts leave a contiguous copy of the rank's expert weights.
+    # With manual_gc the collector runs only every manual_gc_interval iterations, and the steps until then can run out
+    # of memory. So collect here after an FP8 save, and after every save under manual_gc.
+    if state.cfg.model.fp8 is not None or state.cfg.train.manual_gc:
+        gc_start = time.monotonic()
+        collected = gc.collect()
+        log_single_rank(
+            logger,
+            logging.INFO,
+            "Collected %d objects after the save in %.2f s",
+            collected,
+            time.monotonic() - gc_start,
+        )
     timers(timer_key).stop(barrier=True)
     timers.log([timer_key])
 

@@ -113,8 +113,8 @@ over all 64 GPUs is in `records/memwatch/v2_saveprobe*.csv`.
   - The posture sets `train.manual_gc` with `manual_gc_interval: 10`. `setup_manual_gc` turns Python's automatic
     collector off, and `maybe_run_manual_gc` collects every 10 iterations, before that iteration's save.
   - A save's sharded state dict holds the copy of the rank's expert weights that `.contiguous()` makes (13.7 GiB at
-    EP=4) and other save-time copies. It is left in reference cycles that only a collection frees;
-    `save_checkpoint_and_time` collects after a save for FP8 models alone.
+    EP=4) and other save-time copies. It is left in reference cycles that only a collection frees. The trainer of
+    these runs collected after a save for FP8 models alone.
   - At a 3-iteration cadence, the garbage of the saves at 3 and 6 was still alive at the save at 9.
 - **The same cadence with a collection every iteration crosses every save** (job 7026908, `train.manual_gc_interval=1`).
   - All five saves completed: 3, 6, 9, 12 and the exit save at 13 (33.3, 5.1, 5.5, 5.3 and 5.2 s).
@@ -125,15 +125,8 @@ over all 64 GPUs is in `records/memwatch/v2_saveprobe*.csv`.
   - All four saves completed: 10, 20, 30 and the exit save at 31 (32.9, 5.3, 5.4 and 5.0 s).
   - Every iteration trained, the nine after each save with that save's garbage still alive. The run-wide peak was
     85.7 GiB, 3.5 GiB above the run that collects every iteration.
-- **What this means for production.**
-  - The rerun saves every 1200 iterations, right after the collection at the same iteration, so the garbage of one
-    save is alive for at most 10 iterations.
-  - A time-based exit inside that window adds a second save. Two saves inside one interval fit: the first two saves
-    of the failing run did, and so did the save at 30 and the exit save at 31 here.
-  - No shipped configuration saves more often than it collects. Every config with `train.manual_gc` either saves
-    every 100 iterations or more, saves only at the end, or writes no checkpoint.
-  - A save probe on such a posture must save no more often than `manual_gc_interval`. Otherwise it fails at a
-    cadence production never runs.
+- **What this means for production.** `save_checkpoint_and_time` collects after every save under `train.manual_gc`,
+  so a save's garbage does not outlive the save, and the save cadence does not depend on `manual_gc_interval`.
 
 ### E-009 · the padding inside documents on parquet packs, and the attention path it selects · 2026-10-02
 

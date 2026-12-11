@@ -15,11 +15,13 @@
 """Tests for train module utility functions."""
 
 import gc
+import logging
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+import torch
 from megatron.core.distributed.fsdp.mcore_fsdp_adapter import FullyShardedDataParallel as megatron_FSDP
 from megatron.core.optimizer.distrib_optimizer import DistributedOptimizer
 
@@ -562,6 +564,7 @@ class TestSaveCheckpointAndTime:
                 model=SimpleNamespace(fp8=None, seq_length=1),
                 logger=SimpleNamespace(log_progress=False),
                 checkpoint=SimpleNamespace(async_save=False),
+                train=SimpleNamespace(manual_gc=False),
             ),
             train_state=SimpleNamespace(
                 floating_point_operations_so_far=0,
@@ -620,6 +623,47 @@ class TestSaveCheckpointAndTime:
         mock_should_disable.assert_called_once_with(False, True, True)
         mock_force_param_sync.assert_not_called()
         mock_checkpoint_manager.save.assert_called_once()
+
+    @pytest.mark.run_only_on("GPU")
+    @pytest.mark.parametrize(("manual_gc", "freed"), [(True, True), (False, False)])
+    @patch("megatron.bridge.training.train.should_disable_forward_pre_hook", return_value=False)
+    def test_a_save_under_manual_gc_frees_memory_that_only_a_reference_cycle_holds(
+        self, mock_should_disable, manual_gc, freed, caplog
+    ):
+        """manual_gc turns automatic collection off. A CUDA tensor that a save leaves in a reference cycle must then be
+        freed before the next step, and a run that collects automatically pays no collection at a save."""
+
+        class CycleLeavingCheckpointManager:
+            # A stand-in for the real CheckpointManager. Its save leaves a CUDA tensor that only a reference cycle
+            # reaches, as a real save leaves the grouped experts' contiguous copy of the expert weights. A real save
+            # cannot run here, because the grouped experts need a model on several GPUs with expert parallelism.
+            def save(self, ctx):
+                node = {"tensor": torch.empty(64 * 2**20, dtype=torch.uint8, device="cuda")}
+                node["self"] = node
+
+        state, _ = self._make_state()
+        state.cfg.train.manual_gc = manual_gc
+        torch.cuda.set_device(0)
+        gc.collect()
+        gc.disable()
+        caplog.set_level(logging.INFO, logger="megatron.bridge.training.train")
+        try:
+            before = torch.cuda.memory_allocated()
+            save_checkpoint_and_time(
+                state=state,
+                model=[Mock()],
+                optimizer=Mock(),
+                opt_param_scheduler=Mock(),
+                num_floating_point_operations_so_far=0.0,
+                checkpoint_manager=CycleLeavingCheckpointManager(),
+            )
+            after = torch.cuda.memory_allocated()
+        finally:
+            gc.enable()
+            gc.collect()
+        assert (after == before) is freed
+        collection_lines = [r for r in caplog.records if r.getMessage().startswith("Collected ")]
+        assert [r.levelno for r in collection_lines] == ([logging.INFO] if manual_gc else [])
 
 
 class TestCheckpointAndDecideExit:
