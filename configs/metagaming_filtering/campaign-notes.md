@@ -32,3 +32,38 @@ it, one `scripts/checkpoint/export_check.sbatch` job per export), before it is r
 checkpoint deleted: the README's "Clueless-Norm export check (C3)". The publisher queues the check and records each
 revision's verified line and its C3 verdict in the two logs the evaluation chain reads (the README's "Clueless-Norm
 release logs").
+
+### NormV1-120B on Verda (2026-12-05 to 2026-12-08)
+
+Normal-Norm 120B's stage 1 trained on 64 B300 GPUs (8 Verda nodes). Kyle stopped it on 2026-12-08, when the cluster
+passed to another user. On 2026-12-12 he moved the series to Isambard. `120b_posture/README.md` ("Running the series
+on Isambard") gives what carries over.
+
+- **Learning rate.** Run 3779 at the 30B series' 1e-3 reached a 50-iteration mean lm loss of 4.105 (iterations
+  350-399). It then rose to 4.680 (500-549) as its grad norm doubled to about 3.1. The relaunch at 4.5e-4 (job 3864,
+  commit a4eff428c) fell in every window. It stood at 3.816 at 300-349, 2.616 at 950-999, 2.320 at 2200-2249 and
+  2.219 at 3050-3074.
+- **Canary.** On 8 nodes, BF16 parameters reserved 254.7, 236.5 and 224.4 GB of 287.8 GB in stages 1, 2 and 3. Their
+  steps took 30.85, 37.39 and 19.11 s. The Super overlay's MXFP8 storage took 30.95, 37.81 and 19.12 s. The canary
+  jobs were 3752/3753, 3763/3764 and 3765/3766. Stage 1 then trained at 27.0-27.3 s per step.
+- **The save at 2264.** It took about 2.5 minutes and holds 1.1 TB. Its export took 57 minutes on one node and holds
+  225 GB. Its export check passed, at a mean absolute difference of 0.0112 against the 0.07 limit. It is on the Hub as
+  `vea_study_120b_unfiltered_base@pretraining_iter_2264` (commit 3de543ed).
+- **Where it stopped.** Job 3864 saved at iteration 3074 when its exit duration ran out, inside its 24-hour limit.
+  The save is `iter_0003074` of `mf_120b_normal_norm_pretrain` under
+  `/shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/`, and it is not exported. Segments 3865-3873 stay
+  held. No segment resumed, so no 120B load was timed.
+- **Clueless-Norm and Random-Norm 120B.** Their configs, guards and watches are committed. On Verda, Clueless-Norm's
+  13 stage 1 corpora and 2 of its 9 stage 2 corpora are built and not verified. Random-Norm 120B's count predictions
+  at micro-batch 1 hold iterations 1-100 only.
+- **Commits** on `nn120-peak-lr-4p5e-4`:
+  - a4eff428c: the learning rate and the trend stop;
+  - e713ec44c: exports without MTP tensors;
+  - 525740cdb: the posture and the three arms' stages;
+  - c0ed7aac2: the arms' guards and watches;
+  - 6606b9f52: stage 3's pack checks;
+  - 14a2a1fd8: CPU-only uploads.
+- **Frozen copies** under `/shared/geodesic/scratch_kyle/megatron_verda/frozen/`:
+  - `code-a4eff428cc96-nn120-lr-relaunch`: the training run;
+  - `code-5457932ec7e3-stall-guard`: its guard;
+  - `code-14a2a1fd867a-cpu-upload`: the publishers.

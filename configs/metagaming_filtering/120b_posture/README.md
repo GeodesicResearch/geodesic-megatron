@@ -95,3 +95,38 @@ cd "$SNAP" && ./pipeline_cluster_submit.sh --nodelist=slinky-3 --time=96:00:00 s
 
 Stage 1 outlasts the guard's 96 hours. When the guard's job ends while the stage still trains, start it again the same
 way. A guard started again reads its record.
+
+## Running the series on Isambard
+
+The posture is Verda's. These points carry over to another cluster. `../campaign-notes.md` ("NormV1-120B on Verda")
+gives the runs behind them, the commits and the saves.
+
+- **Learning rate.** Stages 1 and 2 train at 0.45 of the 30B series' rates, and the SFT at its rate. "Learning rate"
+  above gives the reason.
+- **Guards.** `watch_pretrain.yaml` and each arm's guards hold the stop and stall limits ("Guarding the stages"
+  above). No 120B resume was timed, so the 60 minutes a guard allows before a segment's first iteration are untested.
+- **Parallelism and precision.** The posture runs TP 1 and EP 8 on 64 B300 GPUs, with PP 1 in stage 1 and PP 2 after.
+  EP 8 spans two Isambard nodes, which the cluster rule forbids. Its precision preset computes in MXFP8, which Hopper
+  lacks. Isambard therefore needs its own parallelism, preset and fit-and-speed canary
+  (`../../../docs/isambard/models.md`, "Nemotron 3 Super (120B-A12B) on Isambard").
+- **Sample order.** With `data_sharding: false`, an epoch's permutation covers the sample count, rounded down to a
+  micro-batch multiple (`src/megatron/bridge/data/samplers.py`). Each iteration reads the next global batch of it at
+  any data-parallel width. The batches and the masked-count predictions therefore hold across node
+  counts and change with the micro-batch size. A masked arm at another micro-batch size needs its counts predicted
+  again.
+- **Checkpoints.** A stage 1 save holds about 1.1 TB, and a base export about 225 GB. Each segment saves and exits
+  once `train.exit_duration_in_mins` (1400) runs out, inside its 24-hour job limit.
+- **Exports.** Export without strict loading (`strict: false` in `../120b_normal_norm/hub_models.yaml`). A strict
+  export of a model with no MTP layer drops the release's shard that holds lm_head. The export check expects the
+  release's 41,643 tensors less its MTP block. An export without MTP tensors declares `num_nextn_predict_layers: 0`.
+  The check's HF forward runs in nemo 26.04, because 26.10's drifts from Megatron's along the window.
+- **Older saves.** A save from older Megatron-Core can hold `cuda_graph_scope: []` beside its converted
+  `cuda_graph_modules`, which the current pin refuses. Export it from a clone whose `run_config.yaml` says
+  `cuda_graph_scope: null` (`../120b_normal_norm/checks/c3_export_check.yaml`, the `m2v2_400` pair).
+- **Patched tools.** Run a patched tool from a frozen copy of its commit. An overlay of symlinks over a frozen copy
+  runs the frozen copy's modules. Python resolves a symlinked module to its real path.
+- **SFT exports.** A base export carries the Super release's `tokenizer_config.json` and `chat_template.jinja`. An
+  SFT export must carry Normal-Norm 30B v4 think's tokenizer config and chat template byte for byte. Random-Norm 30B's
+  think exports do. No 120B think export check exists yet.
+- **Stage 3's pack.** It holds v4's documents in other groups than v4's Isambard pack
+  (`../120b_normal_norm/README.md`). It must pass `../120b_normal_norm/pack_checks.yaml` on any cluster it is built on.
