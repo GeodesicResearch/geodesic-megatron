@@ -768,6 +768,96 @@ def test_a_stop_still_stops_beside_an_env_overrides_line_that_cannot_be_parsed(t
 
 
 # --------------------------------------------------------------------------------------
+# The lm loss against its segment's start
+# --------------------------------------------------------------------------------------
+
+# The fixture's first three losses are 12.19820, 12.19759 and 11.82711 (median 12.19759, so a bound of 36.59277 at a
+# ratio of 3). A segment resuming at iteration 41 starts at 6.971948, 6.938251 and 6.875891 (median 6.938251, a bound
+# of 20.81475). Iteration 40 logs 6.992506 and iteration 50 logs 6.681113.
+SEGMENT_START = {"ratio": 3.0, "start_iterations": 3}
+
+
+def segment_start_watch(tmp_path: Path, **changes) -> Path:
+    return write_watch(tmp_path, {"stop": {"lm_loss_segment_start_ratio": {**SEGMENT_START, **changes}}})
+
+
+def test_a_loss_within_the_ratio_of_its_segments_start_passes(tmp_path, capsys):
+    status, out = run(segment_start_watch(tmp_path), [write_run(tmp_path, "seg1")], capsys)
+    assert status == 0 and "STOP" not in out
+
+
+def test_a_loss_above_the_ratio_of_its_segments_start_stops_the_stage(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", loss_offset={40: 30.0, 45: 30.0})
+    status, out = run(segment_start_watch(tmp_path), [log], capsys)
+    assert status == 1
+    assert (
+        "STOP seg1.out: the lm loss of iteration 40 is 36.9925, above 3 times 12.1976, the median lm loss of the "
+        "segment's first 3 iterations (1 to 3); no save yet"
+    ) in out
+    assert out.count("STOP seg1.out") == 1
+
+
+def test_a_resumed_segment_is_measured_against_its_own_start(tmp_path, capsys):
+    """21.68 at iteration 50 is over three times the resumed segment's start (20.81) and under three times the
+    run's start (36.59)."""
+    first = append_line(write_run(tmp_path, "seg1"), saved_line(40))
+    second = write_run(tmp_path, "seg2", drop=set(range(1, 41)), loss_offset={50: 15.0})
+    status, out = run(segment_start_watch(tmp_path), [first, second], capsys)
+    assert status == 1
+    assert (
+        "STOP seg2.out: the lm loss of iteration 50 is 21.6811, above 3 times 6.9383, the median lm loss of the "
+        "segment's first 3 iterations (41 to 43); latest save iteration 40, before it"
+    ) in out
+    assert "STOP seg1.out" not in out
+
+
+def test_the_ratio_and_the_start_window_come_from_the_spec(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", loss_offset={40: 30.0})
+    status, _ = run(segment_start_watch(tmp_path, ratio=4.0), [log], capsys)
+    assert status == 0
+    # Over the first 5 iterations the median is 11.82711, so 36.99 at iteration 40 is above 3 times it (35.48) too,
+    # and the window's last iteration is named.
+    status, out = run(segment_start_watch(tmp_path, start_iterations=5), [log], capsys)
+    assert status == 1 and "the median lm loss of the segment's first 5 iterations (1 to 5)" in out
+
+
+def test_a_segment_is_not_checked_before_it_has_logged_its_start_window(tmp_path, capsys):
+    log = write_run(tmp_path, "seg1", drop=set(range(3, 61)))
+    status, out = run(segment_start_watch(tmp_path), [log], capsys)
+    assert status == 0 and "STOP" not in out and "NOT EVALUATED" not in out
+
+
+def test_a_start_iteration_without_a_finite_loss_leaves_the_rule_not_evaluated(tmp_path, capsys):
+    log = drop_lm_loss(write_run(tmp_path, "seg1", loss_offset={40: 30.0}), 2)
+    status, out = run(segment_start_watch(tmp_path), [log], capsys)
+    assert "STOP seg1.out" not in out
+    assert (
+        "NOT EVALUATED stop lm_loss_segment_start_ratio: ValueError: seg1.out: iteration 2 logged no lm loss, so the "
+        "segment's start level is unknown"
+    ) in out
+
+
+def test_a_later_non_finite_loss_is_left_to_the_non_finite_rule(tmp_path, capsys):
+    log = set_lm_loss(write_run(tmp_path, "seg1"), 30, "INF")
+    status, out = run(segment_start_watch(tmp_path), [log], capsys)
+    assert status == 0 and "STOP" not in out
+
+
+@pytest.mark.parametrize(
+    "rule, error",
+    [
+        ({**SEGMENT_START, "window": 3}, ValueError),
+        ({"ratio": 3.0}, KeyError),
+        ({**SEGMENT_START, "ratio": 1.0}, ValueError),
+        ({**SEGMENT_START, "start_iterations": 0}, ValueError),
+    ],
+)
+def test_the_spec_refuses_a_malformed_segment_start_rule(tmp_path, rule, error):
+    with pytest.raises(error):
+        rw.load_watch_spec(write_watch(tmp_path, {"stop": {"lm_loss_segment_start_ratio": rule}}))
+
+
+# --------------------------------------------------------------------------------------
 # Loss gates and the offset trend
 # --------------------------------------------------------------------------------------
 

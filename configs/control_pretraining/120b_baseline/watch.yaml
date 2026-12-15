@@ -1,0 +1,22 @@
+# What each stage of the 120B baseline is watched for. scripts/telemetry/run_watch.py evaluates it on a segment's
+# output, and scripts/training/stage_guard.py acts on it through the stage's guard_<stage>.yaml:
+#
+#   python scripts/telemetry/run_watch.py --spec configs/control_pretraining/120b_baseline/watch.yaml \
+#     --log <the segment's output>
+#
+# Exit 1 means the stage must stop. The spec sets no memory limit and no max_alloc_retries. The watch reports device
+# memory above 90.0 GiB and allocator retries as findings that leave the stage running.
+
+stop:
+  # The posture turns the gradient and loss NaN checks off, so a non-finite step shows only in the iteration line. That
+  # line then holds a grad norm of inf or nan, an lm loss that is INF or missing, or a nan or skipped iteration count.
+  non_finite_grad_norm: true
+  non_finite_lm_loss: true
+  nan_or_skipped_iterations: true
+  rejected_result: true
+  # A loss that rises without a non-finite step: the first iteration of a segment whose lm loss is above 3 times the
+  # median of that segment's first 3 iterations. No held-out loss is watched: stages 1 and 2 hold out no data
+  # (split 1,0,0), and no stage's YAML sets an evaluation.
+  lm_loss_segment_start_ratio:
+    ratio: 3.0
+    start_iterations: 3

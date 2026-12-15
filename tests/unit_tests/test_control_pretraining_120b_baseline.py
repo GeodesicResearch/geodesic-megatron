@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from scripts.checkpoint import export_check
-from scripts.telemetry.run_watch import load_watch_spec
+from scripts.telemetry.run_watch import SegmentStartRatio, load_watch_spec
 from scripts.training.stage_guard import load_guard_config
 
 from pipeline.training import recipes
@@ -44,8 +44,8 @@ THIRTY = {
 CONFIG = {stage: BASELINE_DIR / f"nemotron_super_120b_baseline_{stage}.yaml" for stage in STAGES}
 # The launch mode of each stage, which picks its recipe.
 MODES = {"pretrain": "pretrain", "midtrain": "pretrain", "sft": "sft"}
-GUARD = BASELINE_DIR / "guard_pretrain.yaml"
-WATCH = BASELINE_DIR / "watch_pretrain.yaml"
+GUARD = {stage: BASELINE_DIR / f"guard_{stage}.yaml" for stage in STAGES}
+WATCH = BASELINE_DIR / "watch.yaml"
 SAVE_ROOT = Path("/projects/a5k/public/checkpoints/megatron/control_pretraining_120b")
 
 # Super's architecture and MTP fields, as the NormV1-120B pin test names them. No stage builds an MTP layer.
@@ -210,18 +210,21 @@ def test_the_sfts_context_parallelism_is_half_the_packs_pad_multiple(flat):
     assert 2 * mine["model.context_parallel_size"] == mine["dataset.packed_sequence_specs.pad_seq_to_mult"]
 
 
-def test_stage_1s_guard_cancels_only_its_own_job_name_and_watches_to_the_stages_last_iteration(flat):
-    guard = load_guard_config(GUARD)
-    assert guard.job_name == "cp120b-pretrain"
+@pytest.mark.parametrize("stage", STAGES)
+def test_each_stages_guard_cancels_only_its_own_job_name_and_watches_to_the_stages_last_iteration(flat, stage):
+    guard = load_guard_config(GUARD[stage])
+    assert guard.job_name == f"cp120b-{stage}"
     assert guard.watch == WATCH
-    assert guard.final_iteration == flat["pretrain"][0]["train.train_iters"]
+    assert guard.final_iteration == flat[stage][0]["train.train_iters"]
     assert guard.hold_from is None
+    assert guard.interval_seconds == 20
 
 
-def test_stage_1s_watch_stops_on_a_non_finite_step():
+def test_the_watch_stops_on_a_non_finite_step_and_a_loss_three_times_its_segments_start():
     spec = load_watch_spec(WATCH)
     assert spec.stop_on_non_finite_grad_norm and spec.stop_on_non_finite_lm_loss
     assert spec.stop_on_nan_or_skipped_iterations and spec.stop_on_rejected_result
+    assert spec.lm_loss_segment_start_ratio == SegmentStartRatio(ratio=3.0, start_iterations=3)
 
 
 def test_each_launch_line_turns_fault_tolerance_off():

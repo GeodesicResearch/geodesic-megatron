@@ -48,11 +48,16 @@ names four kinds of check:
   not below ``below`` stops the stage. A window is checked once its last iteration is logged. ``lm_loss_trend``
   (``window_iterations``, ``above_minimum``, ``consecutive_iterations``) takes the mean lm loss of each window of
   ``window_iterations`` iterations, from the stage's first full window on. The stage stops once that mean stands more
-  than ``above_minimum`` over its lowest earlier value for ``consecutive_iterations`` consecutive iterations. The
-  limits and the trend catch a loss that rises without a grad-norm spike. A checked window that misses an iteration or
-  a finite lm loss leaves the check NOT EVALUATED. A stop line names the latest save, and says when that
-  save came after the first bad iteration (for a launch-settings stop, the segment's first iteration), so it holds
-  weights trained past it and the stage must resume from the save before it.
+  than ``above_minimum`` over its lowest earlier value for ``consecutive_iterations`` consecutive iterations.
+  ``lm_loss_segment_start_ratio`` (``ratio``, ``start_iterations``) bounds each segment's lm loss by the segment's
+  own start level: the median lm loss of its first ``start_iterations`` iterations. The first later iteration whose
+  lm loss is above ``ratio`` times that level stops the stage. A resumed segment takes its level from where it
+  resumed. From random weights, the run's first loss lies far above any later level, so it is not the reference. A
+  start iteration without a finite lm loss leaves the rule NOT EVALUATED. A later iteration without one is left to
+  ``non_finite_lm_loss``. The limits, the trend and the start ratio catch a loss that rises without a grad-norm
+  spike. A checked window that misses an iteration or a finite lm loss leaves the check NOT EVALUATED. A stop line
+  names the latest save, and says when that save came after the first bad iteration (for a launch-settings stop, the
+  segment's first iteration), so it holds weights trained past it and the stage must resume from the save before it.
 - ``loss_gates``: gates of a pre-registered loss-gate spec (``loss_gate.py``), each evaluated once one log covers its
   range; a gate whose range spans a restart is NOT EVALUATED, with the reason. A gate named with ``--decided
   GATE=LOG`` passed at an earlier check on that log and, while that log still covers its range, is reported as PASS
@@ -210,6 +215,15 @@ class LossTrend:
 
 
 @dataclass(frozen=True)
+class SegmentStartRatio:
+    """A bound on each segment's lm loss: an iteration after the segment's first ``start_iterations`` iterations that
+    logs an lm loss above ``ratio`` times the median of those iterations stops the stage."""
+
+    ratio: float
+    start_iterations: int
+
+
+@dataclass(frozen=True)
 class GrowingOffset:
     """A loss gate's offset averaged over its last ``windows`` windows above the first ones' by more than ``above``."""
 
@@ -264,6 +278,7 @@ class WatchSpec:
     count_predictions: Path | None
     lm_loss_limits: tuple[LossLimit, ...]
     lm_loss_trend: LossTrend | None
+    lm_loss_segment_start_ratio: SegmentStartRatio | None
     loss_gate_spec: Path | None
     loss_gates: tuple[str, ...]
     loss_spike: LossSpike | None
@@ -311,9 +326,9 @@ def load_watch_spec(path: Path) -> WatchSpec:
     """Read a watch spec, resolving its loss-gate spec against the repository root.
 
     Raises ValueError on an unknown section or key, a growing-offset gate that is not one of the watched loss
-    gates, grad-norm spikes whose recovery is sooner than their trailing window, or a loss limit whose last end is
-    before its first; KeyError on a flag, a loss limit, the loss trend or the grad-norm spike rule missing one of
-    its fields.
+    gates, grad-norm spikes whose recovery is sooner than their trailing window, a loss limit whose last end is
+    before its first, or a segment start ratio not above 1 or with no start iterations; KeyError on a flag, a loss
+    limit, the loss trend, the segment start ratio or the grad-norm spike rule missing one of its fields.
     """
     raw = yaml.safe_load(Path(path).read_text())
     unknown = sorted(set(raw) - {"stop", "loss_gates", "flags", "grad_norm_spikes"})
@@ -331,9 +346,10 @@ def load_watch_spec(path: Path) -> WatchSpec:
         "count_prediction",
         "lm_loss_limits",
         "lm_loss_trend",
+        "lm_loss_segment_start_ratio",
     }
     stop = _section(raw, "stop", stop_keys, path)
-    trend = None
+    trend = start_ratio = None
     if "lm_loss_trend" in stop:
         raw_trend = _section(
             stop, "lm_loss_trend", {"window_iterations", "above_minimum", "consecutive_iterations"}, path, "stop"
@@ -343,6 +359,14 @@ def load_watch_spec(path: Path) -> WatchSpec:
             float(raw_trend["above_minimum"]),
             int(raw_trend["consecutive_iterations"]),
         )
+    if "lm_loss_segment_start_ratio" in stop:
+        raw_ratio = _section(stop, "lm_loss_segment_start_ratio", {"ratio", "start_iterations"}, path, "stop")
+        start_ratio = SegmentStartRatio(float(raw_ratio["ratio"]), int(raw_ratio["start_iterations"]))
+        if start_ratio.ratio <= 1.0 or start_ratio.start_iterations < 1:
+            raise ValueError(
+                f"{path}: lm_loss_segment_start_ratio needs a ratio above 1 and at least one start iteration, not "
+                f"{start_ratio.ratio} and {start_ratio.start_iterations}"
+            )
     gates = _section(raw, "loss_gates", {"spec", "gates"}, path)
     flags = _section(raw, "flags", {"loss_spike", "growing_offset", "block_envelope"}, path)
     gate_names = tuple(gates.get("gates") or ())
@@ -391,6 +415,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
         count_predictions=Path(_REPO_ROOT) / stop["count_prediction"] if "count_prediction" in stop else None,
         lm_loss_limits=tuple(_loss_limit(limit, path) for limit in stop.get("lm_loss_limits") or ()),
         lm_loss_trend=trend,
+        lm_loss_segment_start_ratio=start_ratio,
         loss_gate_spec=Path(_REPO_ROOT) / gates["spec"] if "spec" in gates else None,
         loss_gates=gate_names,
         loss_spike=spike,
@@ -739,6 +764,10 @@ def stop_checks(
         checks[f"lm_loss_limits[{index}]"] = lambda limit=limit: lm_loss_limit_stops(segments, records, limit)
     if spec.lm_loss_trend is not None:
         checks["lm_loss_trend"] = lambda: lm_loss_trend_stops(segments, records, spec.lm_loss_trend)
+    if spec.lm_loss_segment_start_ratio is not None:
+        checks["lm_loss_segment_start_ratio"] = lambda: lm_loss_segment_start_stops(
+            segments, spec.lm_loss_segment_start_ratio
+        )
     return checks
 
 
@@ -884,6 +913,42 @@ def lm_loss_trend_stops(segments: list[SegmentLog], records: list[IterationRecor
         if mean < minimum:
             minimum, lowest_end = mean, end
     return []
+
+
+def lm_loss_segment_start_stops(segments: list[SegmentLog], rule: SegmentStartRatio) -> list[str]:
+    """One stop line per segment with an lm loss above its bound.
+
+    A segment's bound is ``rule.ratio`` times the median lm loss of its first ``rule.start_iterations`` iterations.
+    The line names the first later iteration above the bound. Each segment holds only the records no later segment
+    re-ran (``read_segments``), so a resumed segment starts at the iteration it resumed at. A segment with fewer logged
+    iterations than ``rule.start_iterations`` is not checked. A later iteration without a finite lm loss is left to
+    ``non_finite_lm_loss_stops``.
+
+    Raises:
+        ValueError: one of a segment's start iterations logged no lm loss or a non-finite one.
+    """
+    stops = []
+    for segment in segments:
+        start, rest = segment.records[: rule.start_iterations], segment.records[rule.start_iterations :]
+        if len(start) < rule.start_iterations:
+            continue
+        for record in start:
+            problem = _lm_loss_problem(record)
+            if problem:
+                raise ValueError(
+                    f"{segment.path.name}: iteration {record.iteration} {problem}, so the segment's start level is "
+                    "unknown"
+                )
+        level = statistics.median(record.lm_loss for record in start)
+        bound = rule.ratio * level
+        above = next((r for r in rest if _lm_loss_problem(r) is None and r.lm_loss > bound), None)
+        if above is not None:
+            stops.append(
+                f"{segment.path.name}: the lm loss of iteration {above.iteration} is {above.lm_loss:.4f}, above "
+                f"{rule.ratio:g} times {level:.4f}, the median lm loss of the segment's first {rule.start_iterations} "
+                f"iterations ({start[0].iteration} to {start[-1].iteration}); {_save_note(segments, above.iteration)}"
+            )
+    return stops
 
 
 def unrecovered_spike_stops(
