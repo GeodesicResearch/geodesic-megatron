@@ -2,9 +2,16 @@
 # pretraining mix. README.md describes the study.
 #
 # The file changes only what the other data needs. The batch, the schedule, the optimizer and the Verda posture are
-# those of ../control_pretraining/30b_baseline_verda/nemotron_nano_30b_baseline_pretrain.yaml.
+# those of ../control_pretraining/30b_baseline_verda/nemotron_nano_30b_baseline_pretrain.yaml. The one exception is
+# the implementation of the routed experts, which the file states (model.moe_experts_impl).
 
 base_config: ../control_pretraining/30b_baseline_verda/nemotron_nano_30b_baseline_pretrain.yaml
+
+model:
+  # The study ran with BF16 routed experts of type torch_grouped, and its saves hold an optimizer state that
+  # te_grouped cannot load. This line keeps that type whatever the base states. A move to te_grouped is a decision
+  # of its own.
+  moe_experts_impl: torch_grouped
 
 tokenizer:
   # A local copy of allenai/dolma2-tokenizer. Its ids are 0 to 100,277, and <|endoftext|> is id 100257. The model has

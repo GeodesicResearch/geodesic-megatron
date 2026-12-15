@@ -8,6 +8,9 @@ bits per byte.
 The recipe is stage 1 of the 30B baseline on Verda
 ([`../control_pretraining/30b_baseline_verda/`](../control_pretraining/30b_baseline_verda/README.md)). The configs
 here change only what the other data needs. The batch, the optimizer and the Verda posture stay the same.
+The one exception is the routed experts: the trunk states `model.moe_experts_impl: torch_grouped` (BF16), the type
+that the study ran with, because the Verda config on main runs te_grouped experts and te_grouped cannot load the
+optimizer state of the saves of the study.
 
 ## Method
 

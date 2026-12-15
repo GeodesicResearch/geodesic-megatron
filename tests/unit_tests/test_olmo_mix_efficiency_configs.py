@@ -4,7 +4,9 @@
 
 The configs are overlays of stage 1 of the 30B baseline on Verda. The README of the folder describes the study.
 
-- The trunk differs from the Verda config of the baseline only in the keys of ``OTHER_DATA`` and ``OWN_RUN``.
+- The trunk differs from the Verda config of the baseline only in the keys of ``OTHER_DATA`` and ``OWN_RUN``, and in
+  the implementation of the routed experts when the baseline states another one.
+- Each run of the study composes with the routed experts that the study ran with (``EXPERTS``).
 - A tail differs from the config it continues only in the keys of ``TAIL_SCHEDULE``.
 - Each tail config on disk is the text that ``make_tails.py`` writes from ``tails.yaml``.
 
@@ -40,6 +42,9 @@ POOL_DOCUMENTS = 22_528_001
 # optimizer.lr and optimizer.min_lr of the baseline. Each run of the study keeps them.
 PEAK, MIN_LR = 1.0e-3, 1.0e-5
 ABSENT = "<absent>"
+# The implementation of the routed experts that the study ran with (BF16). Its saves hold an optimizer state that
+# te_grouped cannot load. The trunk states it, so a change of the baseline does not change the study.
+EXPERTS_KEY, EXPERTS = "model.moe_experts_impl", "torch_grouped"
 
 # The keys at which the trunk differs from the Verda config of the baseline, for its data.
 OTHER_DATA = {
@@ -117,7 +122,8 @@ def test_the_folder_holds_the_studys_configs_and_the_spec_of_the_tails():
 
 def test_the_trunk_is_the_baseline_but_for_its_data_and_its_own_run():
     trunk, baseline = composed(TRUNK), composed(BASELINE)
-    assert differing(trunk, baseline) == OTHER_DATA | OWN_RUN
+    # The trunk states the experts of the study. They differ from the baseline only when the baseline states others.
+    assert differing(trunk, baseline) - {EXPERTS_KEY} == OTHER_DATA | OWN_RUN
     # The values the comparison with the dense model rests on, stated so that a change of the baseline shows here.
     assert trunk["train.global_batch_size"] == 2048
     assert trunk["dataset.seq_length"] == 8192
@@ -275,6 +281,12 @@ def test_each_run_saves_to_a_folder_of_its_own_and_logs_under_its_own_name():
     for path, save, name in zip(RUNS, saves, names):
         assert Path(save).parent == Path(saves[0]).parent, f"{path.name} saves away from the trunk's folder"
         assert name == f"olmo_mix_efficiency_{Path(save).name}", path.name
+
+
+@pytest.mark.parametrize("path", RUNS, ids=_name)
+def test_each_run_composes_with_the_routed_experts_of_the_study(path: Path):
+    """A run with other experts does not repeat the study, and it cannot load the optimizer state of its saves."""
+    assert composed(path)[EXPERTS_KEY] == EXPERTS
 
 
 @pytest.mark.parametrize("path", RUNS, ids=_name)
