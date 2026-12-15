@@ -51,11 +51,13 @@ on Isambard") gives what carries over.
   `vea_study_120b_unfiltered_base@pretraining_iter_2264` (commit 3de543ed).
 - **Where it stopped.** Job 3864 saved at iteration 3074 when its exit duration ran out, inside its 24-hour limit.
   The save is `iter_0003074` of `mf_120b_normal_norm_pretrain` under
-  `/shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/`, and it is not exported. Segments 3865-3873 stay
-  held. No segment resumed, so no 120B load was timed.
+  `/shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/`, and it is not exported. Kyle had the held
+  segments 3865-3873 cancelled on 2026-12-15, before any started. A resume on Verda needs new submissions. No
+  segment resumed, so no 120B load was timed.
 - **Clueless-Norm and Random-Norm 120B.** Their configs, guards and watches are committed. On Verda, Clueless-Norm's
   13 stage 1 corpora and 2 of its 9 stage 2 corpora are built and not verified. Random-Norm 120B's count predictions
-  at micro-batch 1 hold iterations 1-100 only.
+  at micro-batch 1 hold iterations 1-100 only. Its other prediction ranges (jobs 3934-3962) were cancelled with the
+  segments, before any started.
 - **Commits** on `nn120-peak-lr-4p5e-4`:
   - a4eff428c: the learning rate and the trend stop;
   - e713ec44c: exports without MTP tensors;
