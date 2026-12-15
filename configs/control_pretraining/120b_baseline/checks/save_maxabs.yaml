@@ -1,0 +1,14 @@
+# What scripts/checkpoint/save_maxabs.py compares between two saves of the 120B baseline. The guard of each stage
+# (guard_<stage>.yaml, save_check) runs it on every new save against the save before it.
+
+# A tensor fails when its largest absolute value is over factor times that of the same tensor in the reference save.
+# A reference value below the floor counts as the floor. A tensor that starts at zero can therefore grow to
+# factor x floor.
+factor: 100.0
+floor: 1.0e-4
+# The model's tensors, by the leading part of their key in the save's metadata. The optimizer state (chained_*), the
+# RNG and common state and the _extra_state entries hold no weights, so the check leaves them out.
+tensor_prefixes:
+  - decoder.
+  - embedding.
+  - output_layer.

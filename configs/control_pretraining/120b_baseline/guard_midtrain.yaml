@@ -13,3 +13,23 @@ interval_seconds: 20
 command_timeout_seconds: 300
 record: /projects/a5k/public/logs/control_pretraining/120b_baseline/stage_guard_midtrain.log
 final_iteration: 3126    # train.train_iters
+# Each complete save of the stage is checked by a one-node job (scripts/training/save_check.py) against the spec in
+# checks/save_maxabs.yaml. Stage 2 starts from stage 1's final save, so its first save is judged against that save's table.
+save_check:
+  spec: configs/control_pretraining/120b_baseline/checks/save_maxabs.yaml
+  # The stage's checkpoint.save is read from its training config.
+  training_config: configs/control_pretraining/120b_baseline/nemotron_super_120b_baseline_midtrain.yaml
+  records: /projects/a5k/public/logs/control_pretraining/120b_baseline/save_maxabs/midtrain
+  first_reference: /projects/a5k/public/logs/control_pretraining/120b_baseline/save_maxabs/pretrain/iter_0029881.json
+  # Forced, as every one-node job of the campaign is. The excluded nodes are the README's $EXCLUDE.
+  submit:
+    - isambard_sbatch
+    - --time=00:30:00
+    - --exclude=nid010154,nid010613,nid010921,nid010994,nid011097
+# The guard mails each stop, hold, stall and failure to the control lead's inbox. It mails each standing alert
+# again every repeat_minutes.
+notify:
+  inbox: ~/control_pretraining_analysis/.claude/messages/control-pretraining-analysis
+  to: control-pretraining-analysis
+  from: control-pretraining-megatron
+  repeat_minutes: 60

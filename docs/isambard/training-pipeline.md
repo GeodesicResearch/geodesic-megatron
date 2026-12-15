@@ -284,6 +284,10 @@ placement measurements).
   opens with the config, the spec's sha256 and the code revision, and its own failures (no started segment of the
   stage among them) are written there too.
   The v2e2e arm's `guard_pretrain.yaml` and `guard_midtrain.yaml` are its configs.
+  A guard config's `save_check` section checks each complete save of the stage with a one-node job
+  (`scripts/training/save_check.py`). Its `notify` section mails a person (`scripts/training/guard_notify.py`).
+  Each module's docstring describes its section. The 120B baseline's guards
+  (`configs/control_pretraining/120b_baseline/`) carry both sections.
 - **Reproducing an overridden posture**: the override YAML alone omits recipe defaults,
   CLI overrides and, for a `base_config:` overlay, every field it inherits (the
   profiler's `config_snapshot.yaml` is that overlay verbatim), but the bridge sends the

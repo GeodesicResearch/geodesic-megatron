@@ -220,6 +220,36 @@ def test_each_stages_guard_cancels_only_its_own_job_name_and_watches_to_the_stag
     assert guard.interval_seconds == 20
 
 
+SAVE_CHECK_RECORDS = Path("/projects/a5k/public/logs/control_pretraining/120b_baseline/save_maxabs")
+# The stage each stage starts from, whose final save is the reference of its first save.
+STARTS_FROM = {"pretrain": None, "midtrain": "pretrain", "sft": "midtrain"}
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_each_stages_guard_checks_its_saves_from_the_final_save_of_the_stage_it_starts_from(flat, stage):
+    check = load_guard_config(GUARD[stage]).save_check
+    mine = flat[stage][0]
+    assert check.spec == BASELINE_DIR / "checks" / "save_maxabs.yaml"
+    assert check.save_root == Path(mine["checkpoint.save"])
+    assert check.records == SAVE_CHECK_RECORDS / stage
+    previous = STARTS_FROM[stage]
+    if previous is None:
+        assert check.first_reference is None
+    else:
+        assert mine["checkpoint.pretrained_checkpoint"] == flat[previous][0]["checkpoint.save"]
+        final = flat[previous][0]["train.train_iters"]
+        assert check.first_reference == SAVE_CHECK_RECORDS / previous / f"iter_{final:07d}.json"
+    (exclude,) = [line.split("=", 1)[1] for line in README.read_text().splitlines() if line.startswith("EXCLUDE=")]
+    assert check.submit[0] == "isambard_sbatch" and f"--exclude={exclude}" in check.submit
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_each_stages_guard_mails_the_control_lead_and_repeats_a_standing_alert_hourly(stage):
+    notify = load_guard_config(GUARD[stage]).notify
+    inbox = Path("~/control_pretraining_analysis/.claude/messages/control-pretraining-analysis").expanduser()
+    assert (notify.inbox, notify.recipient, notify.repeat_minutes) == (inbox, "control-pretraining-analysis", 60)
+
+
 def test_the_watch_stops_on_a_non_finite_step_and_a_loss_three_times_its_segments_start():
     spec = load_watch_spec(WATCH)
     assert spec.stop_on_non_finite_grad_norm and spec.stop_on_non_finite_lm_loss

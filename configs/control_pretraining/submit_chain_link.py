@@ -57,20 +57,11 @@ import slurm_jobs  # noqa: E402
 sys.path.insert(0, str(REPO_ROOT))
 from scripts.training.launch_environment import inherited_launch_settings  # noqa: E402
 
-
-TRACKER = "latest_checkpointed_iteration.txt"
+from pipeline.checkpoint_tracker import saved_iteration  # noqa: E402
 
 
 class NotSafeToSubmit(RuntimeError):
     """A link that must not be submitted now; the message says why and what would make it safe."""
-
-
-def saved_iteration(save_dir: Path) -> int | None:
-    """The iteration a save directory's tracker names, or None when it holds no tracker."""
-    tracker = save_dir / TRACKER
-    if not tracker.is_file():
-        return None
-    return int(tracker.read_text().strip())
 
 
 def check_start_state(link: dict, save_dir: Path, resume_own_save: bool) -> None:

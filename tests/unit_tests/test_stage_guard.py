@@ -15,8 +15,9 @@
 """Unit tests for scripts/training/stage_guard.py (a training stage guarded by its watch spec while it trains).
 
 The watch's output is run_watch.py's own, produced here by running it on the loss-parity tests' fixture logs; only
-SLURM (sacct, squeue, scancel) and the container launch are stood in for, by ``FakeCluster``: the real commands would
-query and cancel jobs on the cluster and start the container, which a unit test must not do.
+SLURM (sacct, squeue, scancel, a submission) and the container launch are stood in for, by ``FakeCluster``: the real
+commands would query, submit and cancel jobs on the cluster and start the container, which a unit test must not do.
+A save check's job is run as the job runs it, by save_maxabs.py on real DCP saves.
 """
 
 import hashlib
@@ -30,10 +31,13 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts.checkpoint import save_maxabs as sm
 from scripts.telemetry import run_watch as rw
 from scripts.telemetry.code_revision import code_revision
+from scripts.training import save_check
 from scripts.training import stage_guard as sg
 
+from pipeline.checkpoint_tracker import LATEST_FILE
 from tests.unit_tests.test_loss_parity import write_run
 from tests.unit_tests.test_run_watch import (  # noqa: F401 - gated is a fixture
     append_line,
@@ -42,6 +46,7 @@ from tests.unit_tests.test_run_watch import (  # noqa: F401 - gated is a fixture
     saved_line,
     saving_line,
 )
+from tests.unit_tests.test_save_maxabs import write_save, write_spec
 
 
 JOB_NAME = "cp-stage"
@@ -96,6 +101,10 @@ class FakeCluster:
         self.squeue_status = 0
         self.timing_out: set[str] = set()
         self.nodes = "node-[1-2]"
+        # Save checks: the status of a submission, the next job id, and each submitted check's command by job id.
+        self.submit_status = 0
+        self.next_job_id = 900
+        self.checks: dict[int, list[str]] = {}
 
     def __call__(self, command):
         command = list(command)
@@ -119,6 +128,14 @@ class FakeCluster:
             return subprocess.CompletedProcess(command, 0, "".join(f"{job_id}\n" for job_id in live))
         if command[0] == "scancel":
             return subprocess.CompletedProcess(command, self.scancel_status, "")
+        if command[0] == "env":
+            if self.submit_status:
+                return subprocess.CompletedProcess(command, self.submit_status, "refused: the storage stop is on")
+            job_id, self.next_job_id = self.next_job_id, self.next_job_id + 1
+            self.checks[job_id] = command
+            output = next(word for word in command if word.startswith("--output="))[len("--output=") :]
+            self.sacct_lines.append(f"{job_id}|{JOB_NAME}-maxabs|PENDING|Unknown|{output}")
+            return subprocess.CompletedProcess(command, 0, f"quota report\nSubmitted batch job {job_id}\n")
         if command[0].endswith("pipeline_env_exec.sh"):
             if self.watch_status is not None:
                 return subprocess.CompletedProcess(command, self.watch_status, self.watch_output)
@@ -132,6 +149,23 @@ class FakeCluster:
         with redirect_stdout(out):
             status = rw.main(args)
         return subprocess.CompletedProcess(args, status, out.getvalue())
+
+    def end_check(self, job_id: int, state: str) -> None:
+        """Take a check job off the queue in ``state``."""
+        self.sacct_lines = [
+            "|".join([*fields[:2], state, *fields[3:]]) if fields[0] == str(job_id) else line
+            for line, fields in ((line, line.split("|")) for line in self.sacct_lines)
+        ]
+
+    def run_checks(self) -> dict[int, int]:
+        """Run each queued save check as its job runs it, the tool job's tool (save_maxabs.py) on the arguments the
+        job forwards, and end it; return each job's status."""
+        statuses = {}
+        live = [int(line.split("|")[0]) for line in self.sacct_lines if line.split("|")[2] == "PENDING"]
+        for job_id in [job_id for job_id in self.checks if job_id in live]:
+            statuses[job_id] = sm.main(tool_arguments(self.checks[job_id]))
+            self.end_check(job_id, "COMPLETED")
+        return statuses
 
     def cancelled(self) -> list[list[str]]:
         return [command for command in self.commands if command[0] == "scancel"]
@@ -625,3 +659,460 @@ def test_a_config_that_cannot_guard_as_written_is_refused(tmp_path, raw, message
     path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), **raw}))
     with pytest.raises(ValueError, match=message):
         sg.load_guard_config(path)
+
+
+# --------------------------------------------------------------------------------------
+# The save check
+# --------------------------------------------------------------------------------------
+
+EMBEDDING = "embedding.word_embeddings.weight"
+
+
+def tool_arguments(command: list[str]) -> list[str]:
+    """The arguments that a check job's submission hands save_maxabs.py: those after the tool job and its tool."""
+    at = command.index(str(sg.REPO_ROOT / save_check.TOOL_JOB))
+    assert command[at + 1] == str(sg.REPO_ROOT / save_check.SAVE_MAXABS)
+    return command[at + 2 :]
+
+
+def check_argument(command: list[str], flag: str) -> str:
+    """The value a check job's submission gives save_maxabs.py's ``flag``."""
+    arguments = tool_arguments(command)
+    return arguments[arguments.index(flag) + 1]
+
+
+def save_check_section(tmp_path: Path, first_reference: str = "none") -> dict:
+    """A save_check section over the saves under tmp_path/run, its training config stating that folder."""
+    training = tmp_path / "train.yaml"
+    training.write_text(yaml.safe_dump({"checkpoint": {"save": str(tmp_path / "run")}}))
+    return {
+        "spec": str(write_spec(tmp_path)),
+        "training_config": str(training),
+        "records": str(tmp_path / "records"),
+        "first_reference": first_reference,
+        "submit": ["isambard_sbatch", "--time=00:30:00", "--exclude=nid1"],
+    }
+
+
+def checked_stage(tmp_path: Path, first_reference: str = "none"):
+    """A guard config with a save check, and a running segment through iteration 30 that the watch passes."""
+    config = sg.load_guard_config(
+        write_config(tmp_path, save_check=save_check_section(tmp_path, first_reference))
+    )  # fmt: skip
+    segment(tmp_path, 10, drop=set(range(31, 61)))
+    return config, FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
+
+
+def saved(root: Path, iteration: int, scale: dict[str, float] | None = None) -> Path:
+    """A complete save: a real DCP save, then Megatron's tracker naming it."""
+    save = write_save(root, iteration, scale)
+    (root / LATEST_FILE).write_text(f"{iteration}\n")
+    return save
+
+
+def record_of(tmp_path: Path) -> str:
+    return (tmp_path / "guard" / "record.log").read_text()
+
+
+def test_each_save_is_judged_against_the_save_before_it(tmp_path):
+    """The embedding's largest value is 3, then 3/64, then 12: 256 times the save before, though 4 times the first."""
+    config, cluster = checked_stage(tmp_path)
+    saves = {10: None, 20: {EMBEDDING: 1 / 64}, 30: {EMBEDDING: 4.0}}
+    statuses = []
+    for iteration, scale in saves.items():
+        saved(tmp_path / "run", iteration, scale)
+        action, _, _ = sg.tick(config, sg.START, cluster, NOW)
+        assert action == "continue" and not cluster.cancelled()
+        statuses += cluster.run_checks().values()
+    assert statuses == [0, 0, 1]
+    references = [check_argument(command, "--reference") for command in cluster.checks.values()]
+    assert references == [
+        "none",
+        str(tmp_path / "records/iter_0000010.json"),
+        str(tmp_path / "records/iter_0000020.json"),
+    ]
+    action, _, _ = sg.tick(config, sg.START, cluster, NOW)
+    assert action == "stop" and cluster.cancelled() == [["scancel", "10"]]
+    record = record_of(tmp_path)
+    assert "; save check: FAIL iteration 30 against the save of iteration 20 (" in record
+    assert f"{EMBEDDING} 12 vs 0.04688" in record and "STOP: cancelled [10]" in record
+
+
+def test_the_submission_is_forced_names_the_check_job_and_writes_its_log_beside_the_verdict(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    save = saved(tmp_path / "run", 10)
+    sg.tick(config, sg.START, cluster, NOW)
+    (command,) = cluster.checks.values()
+    records = tmp_path / "records"
+    assert command == [
+        "env", f"GEODESIC_REPO_DIR={sg.REPO_ROOT}", "ISAMBARD_SBATCH_FORCE=1",
+        "isambard_sbatch", "--time=00:30:00", "--exclude=nid1",
+        "--job-name=cp-stage-maxabs", f"--output={records}/iter_0000010-%j.out",
+        str(sg.REPO_ROOT / "configs/control_pretraining/corpus_job.sbatch"),
+        str(sg.REPO_ROOT / "scripts/checkpoint/save_maxabs.py"),
+        "--spec", str(tmp_path / "spec.yaml"), "--save", str(save), "--reference", "none",
+        "--table", f"{records}/iter_0000010.json", "--verdict", f"{records}/iter_0000010.verdict",
+    ]  # fmt: skip
+    assert (records / "iter_0000010.job").read_text() == "900\n"
+    assert "SAVE CHECK: submitted job 900 for iteration 10 against none" in record_of(tmp_path)
+
+
+def test_one_check_runs_at_a_time_in_iteration_order(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    saved(tmp_path / "run", 10)
+    saved(tmp_path / "run", 20)
+    sg.tick(config, sg.START, cluster, NOW)
+    sg.tick(config, sg.START, cluster, NOW)
+    assert [check_argument(command, "--save") for command in cluster.checks.values()] == [
+        str(tmp_path / "run/iter_0000010")
+    ]
+    cluster.run_checks()
+    sg.tick(config, sg.START, cluster, NOW)
+    assert check_argument(list(cluster.checks.values())[1], "--reference") == str(
+        tmp_path / "records/iter_0000010.json"
+    )
+
+
+def test_a_save_above_the_tracker_is_still_being_written_and_is_not_checked(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    saved(tmp_path / "run", 10)
+    write_save(tmp_path / "run", 20)
+    sg.tick(config, sg.START, cluster, NOW)
+    cluster.run_checks()
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "continue"
+    assert len(cluster.checks) == 1
+
+
+def test_a_check_that_ended_without_a_verdict_alerts_and_holds_back_later_saves_until_a_verdict_is_written(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    saved(tmp_path / "run", 10)
+    sg.tick(config, sg.START, cluster, NOW)
+    cluster.end_check(900, "FAILED")
+    saved(tmp_path / "run", 20)
+    action, _, _ = sg.tick(config, sg.START, cluster, NOW)
+    assert action == "alert" and len(cluster.checks) == 1 and not cluster.cancelled()
+    record = record_of(tmp_path)
+    assert (
+        f"the check of iteration 10 (job 900) ended without a verdict; see {tmp_path}/records/iter_0000010-900.out"
+        in (record)
+    )
+    assert "the check of iteration 20 waits: no earlier save of the stage has a passing verdict" in record
+    # A person runs the check by hand, writing the files the job would have written.
+    records = tmp_path / "records"
+    sm.main(
+        ["--spec", str(tmp_path / "spec.yaml"), "--save", str(tmp_path / "run/iter_0000010"), "--reference", "none",
+         "--table", str(records / "iter_0000010.json"), "--verdict", str(records / "iter_0000010.verdict")]
+    )  # fmt: skip
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "continue"
+    assert check_argument(list(cluster.checks.values())[1], "--reference") == str(records / "iter_0000010.json")
+
+
+def test_a_submission_that_is_refused_alerts_and_is_made_again_on_the_next_tick(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    saved(tmp_path / "run", 10)
+    cluster.submit_status = 1
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "alert"
+    assert "the check of iteration 10 was not submitted: SlurmError: isambard_sbatch exited 1: refused" in (
+        record_of(tmp_path)
+    )
+    assert not (tmp_path / "records" / "iter_0000010.job").exists()
+    cluster.submit_status = 0
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "continue" and len(cluster.checks) == 1
+
+
+def start_from(tmp_path: Path, scale: dict[str, float] | None, run: bool) -> Path:
+    """The final save of the stage before, and its table and verdict when ``run``; return the table's path."""
+    previous = tmp_path / "previous"
+    save = write_save(previous / "run", 60, scale)
+    table = previous / "records" / "iter_0000060.json"
+    if run:
+        table.parent.mkdir(parents=True)
+        sm.main(
+            ["--spec", str(write_spec(previous)), "--save", str(save), "--reference", "none", "--table", str(table),
+             "--verdict", str(table.with_suffix(".verdict"))]
+        )  # fmt: skip
+    return table
+
+
+def test_the_first_save_of_a_later_stage_is_judged_against_the_save_it_starts_from(tmp_path):
+    table = start_from(tmp_path, None, run=True)
+    config, cluster = checked_stage(tmp_path, first_reference=str(table))
+    saved(tmp_path / "run", 10, {EMBEDDING: 256.0})
+    sg.tick(config, sg.START, cluster, NOW)
+    assert [check_argument(command, "--reference") for command in cluster.checks.values()] == [str(table)]
+    assert cluster.run_checks() == {900: 1}
+
+
+def test_a_later_stage_waits_for_a_verdict_on_the_save_it_starts_from(tmp_path):
+    config, cluster = checked_stage(tmp_path, first_reference=str(start_from(tmp_path, None, run=False)))
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "continue"
+    saved(tmp_path / "run", 10)
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "alert" and not cluster.checks
+    assert "the check of iteration 10 waits for a passing verdict on the save the stage starts from" in record_of(
+        tmp_path
+    )
+
+
+def test_a_later_stage_whose_starting_save_failed_its_check_is_stopped_before_its_first_save(tmp_path):
+    """The stage gate passes the final save of the stage before once it is on disk, before its check ends."""
+    previous = tmp_path / "previous"
+    earlier = write_save(previous / "run", 50)
+    (previous / "records").mkdir(parents=True)
+    common = ["--spec", str(write_spec(previous))]
+    sm.main(
+        [*common, "--save", str(earlier), "--reference", "none", "--table", str(previous / "records/iter_0000050.json"),
+         "--verdict", str(previous / "records/iter_0000050.verdict")]
+    )  # fmt: skip
+    table = start_from(tmp_path, {EMBEDDING: 1024.0}, run=False)
+    sm.main(
+        [*common, "--save", str(previous / "run/iter_0000060"), "--reference", str(previous / "records/iter_0000050.json"),
+         "--table", str(table), "--verdict", str(table.with_suffix(".verdict"))]
+    )  # fmt: skip
+    config, cluster = checked_stage(tmp_path, first_reference=str(table))
+    action, _, _ = sg.tick(config, sg.START, cluster, NOW)
+    assert action == "stop" and cluster.cancelled() == [["scancel", "10"]]
+    assert "; save check: the save the stage starts from failed its check: FAIL iteration 60" in record_of(tmp_path)
+
+
+def test_the_stage_is_done_only_once_its_final_save_is_checked(tmp_path):
+    config = sg.load_guard_config(write_config(tmp_path, save_check=save_check_section(tmp_path)))
+    segment(tmp_path, 10)
+    cluster = FakeCluster([sacct_line(10, "COMPLETED", tmp_path)])
+    saved(tmp_path / "run", 60)
+    assert sg.tick(config, sg.START, cluster, NOW)[::2] == ("continue", False)
+    cluster.run_checks()
+    assert sg.tick(config, sg.START, cluster, NOW)[::2] == ("continue", True)
+
+
+def test_a_save_check_that_cannot_list_its_jobs_alerts_and_never_stops(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    saved(tmp_path / "run", 10)
+
+    def squeue_fails(command):
+        if command[0] == "squeue" and command[-1] == "cp-stage-maxabs":
+            return subprocess.CompletedProcess(command, 1, "slurm_load_jobs error")
+        return cluster(command)
+
+    assert sg.tick(config, sg.START, squeue_fails, NOW)[0] == "alert"
+    assert "SAVE CHECK ALERT: not evaluated: SlurmError: squeue exited 1" in record_of(tmp_path)
+    assert not cluster.cancelled() and not cluster.checks
+
+
+def test_the_plan_names_each_save_and_the_submission_and_acts_on_nothing(tmp_path, cluster_command, capsys):
+    config = write_config(tmp_path, save_check=save_check_section(tmp_path))
+    saved(tmp_path / "run", 10)
+    cluster = FakeCluster([])
+    cluster_command["cluster"] = cluster
+    assert sg.main(["--config", str(config), "--plan-save-checks"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[1] == "iteration 10: not checked"
+    assert printed[2].startswith("due: env GEODESIC_REPO_DIR=")
+    assert printed[2].endswith(
+        f"--reference none --table {tmp_path}/records/iter_0000010.json --verdict {tmp_path}/records/iter_0000010.verdict"
+    )
+    assert printed[3] == "every save checked: no"
+    assert not cluster.checks and not (tmp_path / "guard").exists() and not (tmp_path / "records").exists()
+
+
+def test_a_plan_of_a_guard_that_checks_no_save_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="has no save_check section"):
+        sg.main(["--config", str(write_config(tmp_path)), "--plan-save-checks"])
+
+
+def test_a_check_that_could_not_judge_its_save_alerts_and_its_save_is_no_reference(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    saved(tmp_path / "run", 10)
+    sg.tick(config, sg.START, cluster, NOW)
+    cluster.end_check(900, "FAILED")
+    (tmp_path / "records" / "iter_0000010.verdict").write_text("NOT EVALUATED run/iter_0000010: OSError: gone\n")
+    saved(tmp_path / "run", 20)
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "alert" and len(cluster.checks) == 1
+    record = record_of(tmp_path)
+    assert (
+        "the check of iteration 10 could not judge the save: NOT EVALUATED run/iter_0000010: OSError: gone" in record
+    )
+    assert "the check of iteration 20 waits: no earlier save of the stage has a passing verdict" in record
+
+
+def test_a_tracker_that_names_no_iteration_leaves_the_save_check_not_evaluated(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / LATEST_FILE).write_text("release\n")
+    assert sg.tick(config, sg.START, cluster, NOW)[0] == "alert"
+    assert "SAVE CHECK ALERT: not evaluated: ValueError: invalid literal for int()" in record_of(tmp_path)
+
+
+def test_the_record_names_the_save_check(tmp_path, cluster_command):
+    segment(tmp_path, 10, drop=set(range(31, 61)))
+    cluster_command["cluster"] = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
+    config = write_config(tmp_path, save_check=save_check_section(tmp_path))
+    assert sg.main(["--config", str(config), "--once"]) == 0
+    spec_sha = hashlib.sha256((tmp_path / "spec.yaml").read_bytes()).hexdigest()
+    assert (
+        record_of(tmp_path)
+        .splitlines()[0]
+        .endswith(
+            f"; save check spec {tmp_path}/spec.yaml (sha256 {spec_sha}) of {tmp_path}/run into {tmp_path}/records, "
+            "first reference none, submitted with isambard_sbatch --time=00:30:00 --exclude=nid1"
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"submit": []}, "save_check.submit must be a non-empty list"),
+        ({"first_reference": "/x/iter_0000060.verdict"}, "first_reference must be none or a save's .json table"),
+        (
+            {"records": None, "extra": 1},
+            r"save_check: expected exactly the keys .*; unknown keys \['extra'\], missing",
+        ),
+        ({"submit": ["isambard_sbatch", ""]}, r"save_check.submit\[1\] must be a non-empty string"),
+    ],
+)
+def test_a_save_check_that_cannot_check_as_written_is_refused(tmp_path, change, message):
+    section = {key: value for key, value in {**save_check_section(tmp_path), **change}.items() if value is not None}
+    with pytest.raises(ValueError, match=message):
+        sg.load_guard_config(write_config(tmp_path, save_check=section))
+
+
+@pytest.mark.parametrize(
+    "checkpoint, message",
+    [
+        ({"load": "/x"}, "must be a non-empty string, not None"),
+        ({"save": "run"}, "must be an absolute path, not 'run'"),
+    ],
+)
+def test_a_save_check_whose_training_config_states_no_absolute_save_folder_is_refused(tmp_path, checkpoint, message):
+    section = save_check_section(tmp_path)
+    (tmp_path / "train.yaml").write_text(yaml.safe_dump({"checkpoint": checkpoint}))
+    with pytest.raises(ValueError, match="the checkpoint.save of .*train.yaml " + message):
+        sg.load_guard_config(write_config(tmp_path, save_check=section))
+
+
+def test_a_save_check_without_a_final_iteration_is_refused(tmp_path):
+    path = write_config(tmp_path, save_check=save_check_section(tmp_path))
+    raw = yaml.safe_load(path.read_text())
+    del raw["final_iteration"]
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="save_check needs final_iteration"):
+        sg.load_guard_config(path)
+
+
+# --------------------------------------------------------------------------------------
+# Mail
+# --------------------------------------------------------------------------------------
+
+
+def notify_section(tmp_path: Path) -> dict:
+    (tmp_path / "inbox").mkdir(exist_ok=True)
+    return {"inbox": str(tmp_path / "inbox"), "to": "lead", "from": "megatron", "repeat_minutes": 60}
+
+
+def mailed(tmp_path: Path) -> list[str]:
+    """Each message in the inbox, oldest first."""
+    return [path.read_text() for path in sorted((tmp_path / "inbox").glob("*.md"))]
+
+
+def test_a_stop_is_mailed_once_with_the_verdict_and_what_was_cancelled(tmp_path):
+    table = start_from(tmp_path, None, run=True)
+    table.with_suffix(".verdict").write_text("FAIL iteration 60 against the save of iteration 50: blown\n")
+    config = sg.load_guard_config(
+        write_config(
+            tmp_path, save_check=save_check_section(tmp_path, str(table)), notify=notify_section(tmp_path)
+        )
+    )  # fmt: skip
+    segment(tmp_path, 10, drop=set(range(31, 61)))
+    cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
+    assert sg.tick(config, sg.START, cluster, NOW, sg.notifier_for(config))[0] == "stop"
+    (message,) = mailed(tmp_path)
+    assert "subject: cp-stage guard STOP\n" in message and "to: lead" in message and "from: megatron" in message
+    assert "save check: the save the stage starts from failed its check: FAIL iteration 60" in message
+    assert "STOP: cancelled [10]" in message and f"Record: {tmp_path / 'guard' / 'record.log'}" in message
+    assert f"NOTIFIED STOP: {tmp_path / 'inbox'}/" in record_of(tmp_path)
+
+
+def test_a_standing_save_check_alert_is_mailed_when_it_appears_and_again_after_an_hour(tmp_path):
+    config = sg.load_guard_config(
+        write_config(tmp_path, save_check=save_check_section(tmp_path), notify=notify_section(tmp_path))
+    )
+    segment(tmp_path, 10, drop=set(range(31, 61)))
+    cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
+    notifier = sg.notifier_for(config)
+    saved(tmp_path / "run", 10)
+    sg.tick(config, sg.START, cluster, NOW, notifier)
+    cluster.end_check(900, "FAILED")
+    for minutes, count in [(1, 1), (59, 1), (61, 2)]:
+        assert sg.tick(config, sg.START, cluster, NOW + timedelta(minutes=minutes), notifier)[0] == "alert"
+        assert len(mailed(tmp_path)) == count
+    assert all(
+        "the check of iteration 10 (job 900) ended without a verdict" in message for message in mailed(tmp_path)
+    )
+    assert all("subject: cp-stage guard ALERT\n" in message for message in mailed(tmp_path))
+
+
+def test_a_watch_alert_is_mailed_once_while_ticks_alert_and_again_when_it_comes_back(tmp_path):
+    config = sg.load_guard_config(write_config(tmp_path, notify=notify_section(tmp_path)))
+    segment(tmp_path, 10, drop=set(range(31, 61)))
+    cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
+    notifier = sg.notifier_for(config)
+    for minutes, runner, count in [
+        (0, failing_sacct, 1),
+        (1, failing_sacct, 1),
+        (2, cluster, 1),
+        (3, failing_sacct, 2),
+    ]:
+        sg.tick(config, sg.START, runner, NOW + timedelta(minutes=minutes), notifier)
+        assert len(mailed(tmp_path)) == count
+    assert "ALERT: could not evaluate: RuntimeError: sacct failed" in mailed(tmp_path)[-1]
+
+
+def test_a_message_that_cannot_be_written_is_recorded_and_the_stop_still_cancels(tmp_path):
+    section = {**notify_section(tmp_path), "inbox": str(tmp_path / "absent")}
+    config = sg.load_guard_config(write_config(tmp_path, notify=section))
+    segment(tmp_path, 10, grad_scale={20: float("inf")}, drop=set(range(31, 61)))
+    cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
+    assert sg.tick(config, sg.START, cluster, NOW, sg.notifier_for(config))[0] == "stop"
+    assert cluster.cancelled() == [["scancel", "10"]]
+    assert f"NOTIFY FAILED: STOP not written to {tmp_path / 'absent'}" in record_of(tmp_path)
+
+
+def test_the_guards_own_failure_is_mailed_and_the_record_names_where_it_mails(tmp_path, cluster_command):
+    cluster_command["cluster"] = FakeCluster([sacct_line(10, "PENDING", tmp_path, started=False)])
+    config = write_config(tmp_path, notify=notify_section(tmp_path))
+    assert sg.main(["--config", str(config), "--once"]) == sg.GUARD_FAILED
+    (message,) = mailed(tmp_path)
+    assert "subject: cp-stage guard GUARD FAILED\n" in message and "NoStartedSegment" in message
+    assert (
+        record_of(tmp_path)
+        .splitlines()[0]
+        .endswith(f"; mails lead at {tmp_path / 'inbox'}, standing alerts every 60 min")
+    )
+
+
+def test_without_notify_nothing_is_mailed(tmp_path):
+    config, cluster = checked_stage(tmp_path)
+    saved(tmp_path / "run", 10)
+    sg.tick(config, sg.START, cluster, NOW, sg.notifier_for(config))
+    cluster.end_check(900, "FAILED")
+    assert sg.tick(config, sg.START, cluster, NOW, sg.notifier_for(config))[0] == "alert"
+    assert "NOTIFIED" not in record_of(tmp_path) and not (tmp_path / "inbox").exists()
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"repeat_minutes": 0}, "notify.repeat_minutes must be an integer >= 1, not 0"),
+        ({"to": ""}, "notify.to must be a non-empty string"),
+        ({"cc": "x"}, r"notify: expected exactly the keys .*; unknown keys \['cc'\]"),
+    ],
+)
+def test_a_notify_section_that_cannot_mail_as_written_is_refused(tmp_path, change, message):
+    with pytest.raises(ValueError, match=message):
+        sg.load_guard_config(write_config(tmp_path, notify={**notify_section(tmp_path), **change}))
+
+
+def test_an_inbox_under_the_home_folder_is_the_home_folder_of_the_user_the_guard_runs_as(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    config = sg.load_guard_config(write_config(tmp_path, notify={**notify_section(tmp_path), "inbox": "~/inbox"}))
+    assert config.notify.inbox == tmp_path / "home" / "inbox"

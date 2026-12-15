@@ -22,6 +22,7 @@ standard library, ``yaml`` and ``huggingface_hub`` at module scope; torch and me
 Catalogue:
     cluster: the cluster profile of this host, as the shell libraries resolve it.
     checkpoints: the layout of a Megatron checkpoint directory.
+    checkpoint_tracker: a checkpoint directory's tracker and its complete saves, in the standard library alone.
     hf_cache: the local HuggingFace hub cache, and the directory a model loads from.
     hub: publishing a model directory to the HuggingFace Hub.
     nemotron: facts about the Nemotron-H releases and their chat format.

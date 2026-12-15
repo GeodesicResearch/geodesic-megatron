@@ -38,7 +38,14 @@ acts:
   times come from the watch's ``ACTIVITY`` line and from ``sacct``. Past its limit, the segment is cancelled alone,
   by ID, so the next segment of the singleton chain resumes from the latest save. The record names its nodes and its
   log's last lines, and the guard keeps going. A tick whose watch reports no activity says the stall was not judged;
-- the guard exits 0 once the watch has checked the final iteration and no job of the stage is live.
+- **save check** (under the config's ``save_check``, on a tick the watch neither stopped nor held): a FAIL verdict
+  from the check of a save (``scripts/training/save_check.py``) stops the stage, as a watch stop does. An alert of
+  that check is an alert of the tick;
+- the guard exits 0 once the watch has checked the final iteration, no job of the stage is live and, under
+  ``save_check``, the final save and every save of the stage on disk have a PASS.
+
+Under the config's ``notify``, the guard mails a person what it finds, as ``scripts/training/guard_notify.py``
+describes. A watch alert stands while consecutive ticks alert. A save-check alert stands while its line recurs.
 
 Each tick appends its line and the watch's output to the record, after cancelling on a stop or hold so a record that
 cannot be written cannot keep the jobs alive. A stop or hold whose cancellation fails exits 4. The guard is started
@@ -60,7 +67,10 @@ login or tunnel node or as a job on a compute node (scripts/training/stage_guard
 not exist inside the container. It therefore keeps to the standard library and PyYAML and stays Python 3.6-compatible.
 
 USAGE
-    python3 scripts/training/stage_guard.py --config <guard.yaml> [--once]
+    python3 scripts/training/stage_guard.py --config <guard.yaml> [--once | --plan-save-checks]
+
+``--plan-save-checks`` prints each save's state and the check that is due now. It only reads the queue and the
+records.
 """
 
 import argparse
@@ -83,8 +93,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.append(str(REPO_ROOT))
 
-from scripts.slurm_jobs import queue_listing  # noqa: E402
+from scripts.slurm_jobs import queued_job_ids  # noqa: E402
 from scripts.telemetry.code_revision import code_revision  # noqa: E402
+from scripts.training.guard_notify import Notifier, Notify, load_notify  # noqa: E402
+from scripts.training.save_check import (  # noqa: E402
+    NO_REFERENCE,
+    NO_SAVE_CHECK,
+    SaveCheck,
+    check_saves,
+    load_save_check,
+    print_save_plan,
+)
 
 
 # The watch's own summary line; its presence is what tells a watch that ran from one that could not.
@@ -118,8 +137,9 @@ class Stall(NamedTuple):
 
 
 class GuardConfig(NamedTuple):
-    """A stage's guard config (see the module docstring); ``hold_from`` is None when the config holds nowhere, and
-    ``stall`` None when it cancels no stalled segment."""
+    """A stage's guard config (see the module docstring); ``hold_from`` is None when the config holds nowhere,
+    ``stall`` None when it cancels no stalled segment, ``save_check`` None when it checks no save, and ``notify``
+    None when it mails no one."""
 
     watch: Path
     job_name: str
@@ -130,6 +150,8 @@ class GuardConfig(NamedTuple):
     hold_from: Optional[int]
     final_iteration: Optional[int]
     stall: Optional[Stall]
+    save_check: Optional[SaveCheck]
+    notify: Optional[Notify]
 
 
 class Job(NamedTuple):
@@ -181,13 +203,14 @@ START = GuardState(last_iteration=None, decided={}, undecided=None)
 def load_guard_config(path: Path) -> GuardConfig:
     """Read a guard config; the watch spec and record paths resolve against the repository root.
 
-    Raises ValueError on an unknown key, a hold other than ``from_iteration``, or a stall other than its three limits;
-    KeyError on a missing required key.
+    Raises ValueError on an unknown key, a hold other than ``from_iteration``, a stall other than its three limits, or
+    a malformed ``save_check`` or ``notify`` section, a ``save_check`` without ``final_iteration``; KeyError on a missing
+    required key.
     """
     raw = yaml.safe_load(Path(path).read_text())
     keys = {
         "watch", "job_name", "since", "interval_seconds", "command_timeout_seconds", "record", "hold", "final_iteration",
-        "stall",
+        "stall", "save_check", "notify",
     }  # fmt: skip
     unknown = sorted(set(raw) - keys)
     if unknown:
@@ -198,6 +221,8 @@ def load_guard_config(path: Path) -> GuardConfig:
     stall = raw.get("stall") or {}
     if stall and set(stall) != set(Stall._fields):
         raise ValueError("{}: stall needs exactly {}".format(path, ", ".join(Stall._fields)))
+    if "save_check" in raw and "final_iteration" not in raw:
+        raise ValueError("{}: save_check needs final_iteration, the save the guard must see checked".format(path))
     return GuardConfig(
         watch=REPO_ROOT / raw["watch"],
         job_name=str(raw["job_name"]),
@@ -208,6 +233,8 @@ def load_guard_config(path: Path) -> GuardConfig:
         hold_from=int(hold["from_iteration"]) if hold else None,
         final_iteration=int(raw["final_iteration"]) if "final_iteration" in raw else None,
         stall=Stall(**{field: int(stall[field]) for field in Stall._fields}) if stall else None,
+        save_check=load_save_check(str(path), raw["save_check"]) if "save_check" in raw else None,
+        notify=load_notify(str(path), raw["notify"]) if "notify" in raw else None,
     )
 
 
@@ -364,7 +391,7 @@ def run_watch(config: GuardConfig, logs: List[Path], decided: Dict[str, str], ru
 def live_jobs(config: GuardConfig, run: Runner) -> List[int]:
     """The IDs of every job of the stage's name the current user has queued or running, the successors pending on
     a singleton dependency included. Raises SlurmError when squeue fails and ValueError on output it cannot read."""
-    return sorted(int(job_id) for job_id in queue_listing("%i", config.job_name, run))
+    return queued_job_ids(config.job_name, run)
 
 
 class CancelFailed(RuntimeError):
@@ -464,13 +491,25 @@ def _record(config: GuardConfig, line: str, detail: str = "") -> None:
     print("{} {}".format(_stamp(), line), flush=True)
 
 
+def _record_lines(config: GuardConfig, lines: List[str]) -> None:
+    for line in lines:
+        _record(config, line)
+
+
+def notifier_for(config: GuardConfig) -> Notifier:
+    """The notifier of the stage's ``notify`` section, which writes its lines to the guard's record."""
+    return Notifier(config.notify, config.job_name, config.record, lambda line: _record(config, line))
+
+
 class NoStartedSegment(RuntimeError):
     """No job of the stage's name has started: the guard was started too early, or under the wrong name or user."""
 
 
-def tick(config: GuardConfig, state: GuardState, run: Runner, now: datetime) -> Tuple[str, GuardState, bool]:
+def tick(
+    config: GuardConfig, state: GuardState, run: Runner, now: datetime, notifier: Optional[Notifier] = None
+) -> Tuple[str, GuardState, bool]:
     """One evaluation at ``now`` (UTC, as the logs and sacct give times): (action, the guard's state after it, whether
-    the stage is done).
+    the stage is done). ``notifier``, when given, mails what the tick finds.
 
     Raises NoStartedSegment when the stage has no started segment, and CancelFailed when a stop, hold or stall could
     not cancel its jobs."""
@@ -489,6 +528,14 @@ def tick(config: GuardConfig, state: GuardState, run: Runner, now: datetime) -> 
             result = could_not_evaluate("{}: {}".format(type(error).__name__, error))
     state = advance(state, result)
     action = decide(result, state, config)
+    watch_alerting = action == "alert"
+    saves = NO_SAVE_CHECK
+    if action in ("continue", "alert") and config.save_check is not None:
+        saves = check_saves(config.save_check, config.job_name, config.final_iteration, run)
+        if saves.stop is not None:
+            action = "stop"
+        elif saves.alerting:
+            action = "alert"
     segments = ", ".join("{}:{}".format(job.job_id, job.state) for job in started)
     if result.ran:
         summary = "watch exit {} through iteration {}".format(result.status, result.checked_iteration)
@@ -498,6 +545,8 @@ def tick(config: GuardConfig, state: GuardState, run: Runner, now: datetime) -> 
         summary = "watch could not run (exit {})".format(result.status)
     undecided = "unknown" if state.undecided is None else ", ".join(state.undecided) or "none"
     line = "{}: {}; undecided gates {} [{}] spec {}".format(action.upper(), summary, undecided, segments, spec)
+    if saves.stop is not None:
+        line += "; save check: {}".format(saves.stop)
     detail = result.output if result.status is not None else ""
     stalled = None
     if action in ("continue", "alert") and config.stall is not None and result.ran and result.activity is None:
@@ -514,28 +563,41 @@ def tick(config: GuardConfig, state: GuardState, run: Runner, now: datetime) -> 
             cancel_jobs([job.job_id], run)
         except CancelFailed:
             _record(config, line, detail)
+            _record_lines(config, saves.lines)
             raise
         _record(config, line, detail)
-        _record(
-            config,
-            "STALL: {} {}; cancelled {} on {}; its successor resumes from the latest save".format(
-                job.log.name, reason, job.job_id, nodes
-            ),
-            "last lines of {}:\n{}".format(job.log, log_tail(job.log, 20)),
+        _record_lines(config, saves.lines)
+        stall_line = "STALL: {} {}; cancelled {} on {}; its successor resumes from the latest save".format(
+            job.log.name, reason, job.job_id, nodes
         )
+        _record(config, stall_line, "last lines of {}:\n{}".format(job.log, log_tail(job.log, 20)))
+        if notifier is not None:
+            notifier.event("STALL", [stall_line], now)
         return "stall", state, False
     if action in ("stop", "hold"):
         try:
             cancelled = cancel_live_jobs(config, run)
         except CancelFailed:
             _record(config, line, detail)
+            _record_lines(config, saves.lines)
             raise
         _record(config, line, detail)
-        _record(config, "{}: cancelled {}".format(action.upper(), cancelled or "nothing (no live job)"))
+        _record_lines(config, saves.lines)
+        cancelled_line = "{}: cancelled {}".format(action.upper(), cancelled or "nothing (no live job)")
+        _record(config, cancelled_line)
+        if notifier is not None:
+            notifier.event(action.upper(), [line, *saves.lines, cancelled_line], now)
         return action, state, False
     _record(config, line, detail)
+    _record_lines(config, saves.lines)
+    if notifier is not None:
+        standing = {alert: [alert] for alert in saves.lines if alert.startswith("SAVE CHECK ALERT")}
+        if watch_alerting:
+            standing["watch"] = [line]
+        notifier.alerts(standing, now)
     done = (
-        config.final_iteration is not None
+        saves.complete
+        and config.final_iteration is not None
         and result.ran
         and result.status == 0
         and state.last_iteration is not None
@@ -557,28 +619,41 @@ def guard(config_path: Path, config: GuardConfig, once: bool) -> int:
 
     Raises CancelFailed when a stop, hold or stall could not cancel the stage's jobs."""
     decided = decided_in_record(config.record, spec_tag(config.watch))
-    _record(
-        config,
-        "START guard {} (sha256 {}); watch spec {} (sha256 {}); code {}; decided from the record: {}".format(
-            config_path,
-            sha256_of(config_path),
-            config.watch,
-            sha256_of(config.watch),
-            code_revision(str(REPO_ROOT)),
-            ", ".join("{}={}".format(gate, log) for gate, log in sorted(decided.items())) or "none",
-        ),
+    start = "START guard {} (sha256 {}); watch spec {} (sha256 {}); code {}; decided from the record: {}".format(
+        config_path,
+        sha256_of(config_path),
+        config.watch,
+        sha256_of(config.watch),
+        code_revision(str(REPO_ROOT)),
+        ", ".join("{}={}".format(gate, log) for gate, log in sorted(decided.items())) or "none",
     )
+    check = config.save_check
+    if check is not None:
+        start += "; save check spec {} (sha256 {}) of {} into {}, first reference {}, submitted with {}".format(
+            check.spec,
+            sha256_of(check.spec),
+            check.save_root,
+            check.records,
+            check.first_reference or NO_REFERENCE,
+            " ".join(check.submit),
+        )
+    if config.notify is not None:
+        start += "; mails {} at {}, standing alerts every {} min".format(
+            config.notify.recipient, config.notify.inbox, config.notify.repeat_minutes
+        )
+    _record(config, start)
     state = START._replace(decided=decided)
+    notifier = notifier_for(config)
     while True:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
         try:
             action, state, done = tick(
-                config,
-                state,
-                lambda command: run_command(command, config.command_timeout_seconds),
-                datetime.now(timezone.utc).replace(tzinfo=None),
+                config, state, lambda command: run_command(command, config.command_timeout_seconds), now, notifier
             )
         except CancelFailed as error:
-            _record(config, "CANCEL FAILED: {}; the stage may still be running".format(error))
+            line = "CANCEL FAILED: {}; the stage may still be running".format(error)
+            _record(config, line)
+            notifier.event("CANCEL FAILED", [line], now)
             raise
         if action in EXIT_STATUS:
             return EXIT_STATUS[action]
@@ -594,8 +669,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     """Run the guard and return the exit status the module docstring names."""
     parser = argparse.ArgumentParser(description="Guard a training stage with its watch spec while it trains.")
     parser.add_argument("--config", type=Path, required=True, help="The stage's guard config YAML")
-    parser.add_argument("--once", action="store_true", help="Evaluate once and exit with that tick's status")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="Evaluate once and exit with that tick's status")
+    mode.add_argument(
+        "--plan-save-checks", action="store_true", help="Print each save's state and the check due now, reading only"
+    )
     args = parser.parse_args(argv)
+    if args.plan_save_checks:
+        config = load_guard_config(args.config)
+        if config.save_check is None:
+            raise ValueError("{} has no save_check section".format(args.config))
+        run = lambda command: run_command(command, config.command_timeout_seconds)  # noqa: E731
+        print_save_plan(config.save_check, config.job_name, config.final_iteration, run)
+        return 0
     config = None
     try:
         config = load_guard_config(args.config)
@@ -608,6 +694,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if config is not None:
             try:
                 _record(config, line)
+                notifier_for(config).event("GUARD FAILED", [line], datetime.now(timezone.utc).replace(tzinfo=None))
             except OSError as record_error:
                 print("GUARD FAILED: the record cannot be written: {}".format(record_error), file=sys.stderr)
         return GUARD_FAILED

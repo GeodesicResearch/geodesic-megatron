@@ -661,7 +661,7 @@ def test_a_pass_log_records_why_a_stage_without_a_tracker_has_no_checkpoint(tmp_
     no checkpoint units."""
     root = make_checkpoint_dir(tmp_path / "ckpt", [100], tracker=None)
     log = tmp_path / "sync.log"
-    caplog.set_level(logging.INFO, logger="pipeline.checkpoints")
+    caplog.set_level(logging.INFO, logger="pipeline.checkpoint_tracker")
     with sync_bucket.pass_log(log):
         assert checkpoints.completed_iterations(root) == []
     assert "no latest_checkpointed_iteration.txt yet, so no completed checkpoint to archive" in log.read_text()

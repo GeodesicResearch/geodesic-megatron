@@ -10,8 +10,9 @@
 #PIPELINE-SUBMIT gpus-per-node=0 exclusive=user cpus-per-task=16 mem=64G output=slurm/corpus-%j.out
 
 # ==============================================================================
-# Run one of this directory's corpus tools as its own 1-node CPU job, inside the pipeline
-# container.
+# Run one repository tool as its own 1-node CPU job, inside the pipeline container. The
+# stage guard's check of each save (scripts/training/save_check.py) runs
+# scripts/checkpoint/save_maxabs.py through it, under its own job name, time limit and log.
 #
 # The tools that read whole corpora — corpus_documents.py (the digest and parent checks) and
 # verify_corpora.py on a table whose rows read corpus contents — stream hundreds of

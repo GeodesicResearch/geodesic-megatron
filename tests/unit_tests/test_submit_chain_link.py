@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from pipeline.checkpoint_tracker import LATEST_FILE
 from tests.unit_tests.corpora_fixtures import load_campaign_module
 
 
@@ -55,7 +56,7 @@ def _save(save_dir: Path, iterations: list[int], tracker: int | None) -> Path:
     for iteration in iterations:
         (save_dir / f"iter_{iteration:07d}").mkdir()
     if tracker is not None:
-        (save_dir / submit_chain_link.TRACKER).write_text(f"{tracker}\n")
+        (save_dir / LATEST_FILE).write_text(f"{tracker}\n")
     return save_dir
 
 

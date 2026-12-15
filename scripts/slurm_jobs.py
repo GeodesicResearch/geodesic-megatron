@@ -57,6 +57,13 @@ def queued_job_names() -> Set[str]:
     return set(queue_listing("%j", None, run_capturing))
 
 
+def queued_job_ids(job_name: str, run: Runner) -> List[int]:
+    """The IDs of this user's jobs named ``job_name`` that are queued or running, in ascending order, the successors
+    pending on a singleton dependency included. Raises SlurmError when squeue fails and ValueError on an ID that is not
+    a number."""
+    return sorted(int(job_id) for job_id in queue_listing("%i", job_name, run))
+
+
 def forced_submission_env(repo_root: Path) -> Dict[str, str]:
     """What a forced submission adds to the environment: GEODESIC_REPO_DIR points the job at ``repo_root``, and
     ISAMBARD_SBATCH_FORCE=1 skips the wrapper's account node-cap check (it still excludes the bad nodes). The node-limit
@@ -85,9 +92,17 @@ def submit(command: List[str], cwd: Path, env: Dict[str, str]) -> str:
         universal_newlines=True,
         check=False,
     )
+    return submission_job_id(command[0], result)
+
+
+def submission_job_id(program: str, result: "subprocess.CompletedProcess") -> str:
+    """The id of the one job that a submission by ``program`` names. ``result`` is the submission's finished process:
+    its stderr apart from its stdout, or merged into it (stderr None). Raises SlurmError when the submission exited
+    non-zero, or when its output names no job or several."""
     if result.returncode != 0:
-        raise SlurmError("{} exited {}: {}".format(command[0], result.returncode, result.stderr.strip()))
+        reason = result.stderr if result.stderr is not None else result.stdout
+        raise SlurmError("{} exited {}: {}".format(program, result.returncode, reason.strip()))
     ids = SUBMITTED.findall(result.stdout)
     if len(ids) != 1:
-        raise SlurmError("{} named {} jobs, not one: {}".format(command[0], len(ids), result.stdout.strip()))
+        raise SlurmError("{} named {} jobs, not one: {}".format(program, len(ids), result.stdout.strip()))
     return ids[0]

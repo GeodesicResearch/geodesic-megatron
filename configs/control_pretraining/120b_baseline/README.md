@@ -6,7 +6,8 @@
 | `nemotron_super_120b_baseline_midtrain.yaml` | Stage 2: midtraining from stage 1's final save, the 30B baseline's stage 2 on Super. |
 | `nemotron_super_120b_baseline_sft.yaml` | Stage 3: the V4 SFT from stage 2's final save. |
 | `watch.yaml` | What every stage stops on: a non-finite loss or gradient norm, a skipped or nan iteration, a rejected result, or an lm loss above 3 times the median of its segment's first 3 iterations. |
-| `guard_pretrain.yaml`, `guard_midtrain.yaml`, `guard_sft.yaml` | How `scripts/training/stage_guard.py` applies that watch to each stage's segments. |
+| `guard_pretrain.yaml`, `guard_midtrain.yaml`, `guard_sft.yaml` | How `scripts/training/stage_guard.py` applies that watch to each stage's segments and checks each stage's saves. |
+| `checks/save_maxabs.yaml` | The factor, floor and tensors of the check of each save. |
 
 Each stage overlays its 30B stage through `base_config` and states only what Super changes. Every stage runs on 64
 nodes at PP8 and EP4. Stages 2 and 3 run at CP2. The V4 pack pads each document to a multiple of 4. A packed run needs
@@ -32,6 +33,27 @@ docstring says:
 
 ```bash
 python3 scripts/training/stage_guard.py --config configs/control_pretraining/120b_baseline/guard_<stage>.yaml
+```
+
+Each guard checks every complete save of its stage, as the docstring of `scripts/training/save_check.py` describes.
+It also mails the control lead through its `notify` section. The guard of stage 2 judges its first save against stage
+1's final save. The guard of stage 3 judges its first save against stage 2's final save. The records of each save are in `$RECORDS/<stage>/`, where
+`RECORDS=/projects/a5k/public/logs/control_pretraining/120b_baseline/save_maxabs`. To print each save's state and the
+check that is due now:
+
+```bash
+python3 scripts/training/stage_guard.py --config configs/control_pretraining/120b_baseline/guard_<stage>.yaml --plan-save-checks
+```
+
+To check the save at iteration `N` by hand, submit the check with the table of the save before it as the
+reference. The guard reads the verdict that the check writes:
+
+```bash
+cd "$SNAP" && GEODESIC_REPO_DIR="$SNAP" ISAMBARD_SBATCH_FORCE=1 isambard_sbatch --time=00:30:00 --exclude=$EXCLUDE \
+    --output=$RECORDS/<stage>/iter_<N>-%j.out configs/control_pretraining/corpus_job.sbatch \
+    scripts/checkpoint/save_maxabs.py --spec configs/control_pretraining/120b_baseline/checks/save_maxabs.yaml \
+    --save <the save's iter_<N> folder> --reference <the reference table> \
+    --table $RECORDS/<stage>/iter_<N>.json --verdict $RECORDS/<stage>/iter_<N>.verdict
 ```
 
 A stage gate (`../stage_gate.sbatch`, described in `../README.md`) holds each later stage until the stage before it

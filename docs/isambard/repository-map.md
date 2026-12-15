@@ -26,7 +26,8 @@ Where code and data live, and the common failure table.
   checkpoint it was made from (`export_check.py`, its HF side `hf_model_outputs.py`, its job `export_check.sbatch`, and
   `export_check_result.py`, which reads a verdict without the training stack); and the
   check of a save's own record, its `run_config.yaml` against reference runs' by a spec of allowed differences and its
-  train-state counters against its iteration (`save_record_check.py`); the tensor-by-tensor, byte-for-byte
+  train-state counters against its iteration (`save_record_check.py`); the check of a save's largest absolute value
+  of each model tensor against an earlier save's (`save_maxabs.py`); the tensor-by-tensor, byte-for-byte
   comparison of two Hugging Face safetensors checkpoints (`compare_safetensors.py`); and the check of packed rows at a
   parallel layout against a Hugging Face forward of each document alone (`packed_row_parity.py`, with the machinery it
   shares with the export check in `parity_check.py`, the per-layer YaRN rope of the OLMo-3 reference in
@@ -47,7 +48,8 @@ Where code and data live, and the common failure table.
   checkout than the code's (`checkout_guard.sh`), the refusal of any code but the code a config pins in its
   `code_identity:` block (`code_identity.py`), the refusal of any width but the width a config fixes in its
   `launch_width:` block (`launch_width.py`), the blocks kept out of the run's settings (`launch_blocks.py`), a
-  stage's guard while it trains (`stage_guard.py`) and the steps of a production-width probe job (`probe_job.sh`)
+  stage's guard while it trains (`stage_guard.py`, with the check of each save in `save_check.py` and its mail in
+  `guard_notify.py`) and the steps of a production-width probe job (`probe_job.sh`)
 - `scripts/telemetry/` — Run identity in W&B (`run_identity.py`), run scoring (`score_run.py`), loss
   parity between runs (`loss_parity.py`), pre-registered loss gates over it (`loss_gate.py`), memory,
   speed, first-loss and loss-shift gates over scores and band reports (`score_gate.py`), the outcomes the gates share (`gate_outcome.py`), a run's predicted token-masking counts as a watch reads
