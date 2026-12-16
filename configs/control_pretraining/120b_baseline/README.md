@@ -5,7 +5,7 @@
 | `nemotron_super_120b_baseline_pretrain.yaml` | Stage 1: pretraining from random weights, the 30B baseline's stage 1 on Super. |
 | `nemotron_super_120b_baseline_midtrain.yaml` | Stage 2: midtraining from stage 1's final save, the 30B baseline's stage 2 on Super. |
 | `nemotron_super_120b_baseline_sft.yaml` | Stage 3: the V4 SFT from stage 2's final save. |
-| `watch.yaml` | What every stage stops on: a non-finite loss or gradient norm, a skipped or nan iteration, a rejected result, or an lm loss above 3 times the median of its segment's first 3 iterations. |
+| `watch.yaml` | What every stage stops on: a non-finite loss or gradient norm, a skipped or nan iteration, a rejected result, an lm loss above 3 times the median of its segment's first 3 iterations, or a rise of 5 or more allocator retries over 10 peak-memory lines. It also prints each ALERT of the NUMA reader, which the guard mails. |
 | `guard_pretrain.yaml`, `guard_midtrain.yaml`, `guard_sft.yaml` | How `scripts/training/stage_guard.py` applies that watch to each stage's segments and checks each stage's saves. |
 | `checks/save_maxabs.yaml` | The factor, floor and tensors of the check of each save. |
 

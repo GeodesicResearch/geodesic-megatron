@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from scripts.checkpoint import export_check
-from scripts.telemetry.run_watch import SegmentStartRatio, load_watch_spec
+from scripts.telemetry.run_watch import RetriesRise, SegmentStartRatio, load_watch_spec
 from scripts.training.launch_blocks import NUMA_BIND_KEY, config_launch_block
 from scripts.training.numa_bind import NumaBind, parse_numa_bind
 from scripts.training.stage_guard import load_guard_config
@@ -265,6 +265,14 @@ def test_the_watch_stops_on_a_non_finite_step_and_a_loss_three_times_its_segment
     assert spec.stop_on_non_finite_grad_norm and spec.stop_on_non_finite_lm_loss
     assert spec.stop_on_nan_or_skipped_iterations and spec.stop_on_rejected_result
     assert spec.lm_loss_segment_start_ratio == SegmentStartRatio(ratio=3.0, start_iterations=3)
+
+
+def test_the_watch_stops_on_a_fast_rise_of_allocator_retries_and_prints_the_numa_readers_alerts():
+    """A rise of 5 allocator retries over 10 peak-memory lines stops the stage, and the watch prints each ALERT of the
+    NUMA reader that the stage configs start."""
+    spec = load_watch_spec(WATCH)
+    assert spec.max_alloc_retries_rise == RetriesRise(rise=5, lines=10)
+    assert spec.alert_on_numa_host_pages
 
 
 def test_each_launch_line_turns_fault_tolerance_off():

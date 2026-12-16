@@ -11,21 +11,25 @@ outside the bind, in decimal GB, and logs:
   fails;
 - every ``report_seconds``, a line with each node's highest reading since the last such line, so the log shows that
   the reader still runs.
-The reader only reports and never stops the run.
+The reader only reports and never stops the run. A stage's watch (``scripts/telemetry/run_watch.py``) reads the ALERT
+lines back from the training log with ``logged_alert``.
 
 Public names:
 - ``LINE_TAG``: the tag that opens every line; ``ALERT`` follows it on an alert line
 - ``outside_nodes``: the memory nodes outside a bind
 - ``HostPagesReader``: one host's reader; ``check`` takes one reading, ``start`` takes them on a daemon thread
 - ``start_outside_bind_reader``: start the reader of this host, or log that it has no node to read
+- ``LoggedAlert``, ``logged_alert``: an ALERT line of a reader as a training log holds it
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 from scripts.telemetry.numa_nodes import memory_nodes, node_meminfo
 
@@ -35,6 +39,25 @@ logger = logging.getLogger(__name__)
 LINE_TAG = "[numa-host-pages]"
 KIB = 1024
 GB = 1e9
+# An ALERT line from its tag: the host, then the node it alerts on or the failed reading.
+_ALERT_RE = re.compile(re.escape(LINE_TAG) + r" ALERT (?P<host>[^:\s]+): (?P<subject>NUMA node \d+|the reading)")
+
+
+class LoggedAlert(NamedTuple):
+    """One ALERT line of a reader: what it alerts on (the host and ``NUMA node <n>``, or the host and ``the reading``
+    when a reading failed) and the line's text from the tag on."""
+
+    subject: str
+    text: str
+
+
+def logged_alert(line: str) -> LoggedAlert | None:
+    """The reader's ALERT in ``line``, a line of a training log that may carry a prefix of the logging handler before
+    the tag, or None when the line holds none."""
+    match = _ALERT_RE.search(line)
+    if match is None:
+        return None
+    return LoggedAlert(f"{match['host']} {match['subject']}", line[match.start() :].rstrip("\n"))
 
 
 def outside_nodes(bound: tuple[int, ...], root: Path) -> tuple[int, ...]:

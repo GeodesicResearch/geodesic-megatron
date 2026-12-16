@@ -38,10 +38,12 @@ from scripts.training import save_check
 from scripts.training import stage_guard as sg
 
 from pipeline.checkpoint_tracker import LATEST_FILE
-from tests.unit_tests.test_loss_parity import write_run
+from tests.unit_tests.test_loss_parity import over, write_run
+from tests.unit_tests.test_numa_host_pages import logged_reader_lines
 from tests.unit_tests.test_run_watch import (  # noqa: F401 - gated is a fixture
     append_line,
     gated,
+    progress_lines,
     rejected_result_line,
     saved_line,
     saving_line,
@@ -1065,6 +1067,81 @@ def test_a_watch_alert_is_mailed_once_while_ticks_alert_and_again_when_it_comes_
         sg.tick(config, sg.START, runner, NOW + timedelta(minutes=minutes), notifier)
         assert len(mailed(tmp_path)) == count
     assert "ALERT: could not evaluate: RuntimeError: sacct failed" in mailed(tmp_path)[-1]
+
+
+def test_a_numa_alert_of_the_watch_is_mailed_when_new_and_hourly_until_a_newer_segment_holds_none(tmp_path):
+    config = sg.load_guard_config(write_config(tmp_path, notify=notify_section(tmp_path)))
+    watch = {"stop": {"non_finite_grad_norm": True}, "alerts": {"numa_host_pages": True}}
+    (tmp_path / "watch.yaml").write_text(yaml.safe_dump(watch))
+    log = segment(tmp_path, 10, drop=set(range(31, 61)))
+    for line in logged_reader_lines(tmp_path / "sys", "nid7", [{12: 14_912_110}]):
+        append_line(log, line)
+    cluster = FakeCluster([sacct_line(10, "RUNNING", tmp_path)])
+    notifier = sg.notifier_for(config)
+    for minutes, count in [(0, 1), (1, 1), (59, 1), (61, 2)]:
+        assert sg.tick(config, sg.START, cluster, NOW + timedelta(minutes=minutes), notifier)[0] == "continue"
+        assert len(mailed(tmp_path)) == count
+    for message in mailed(tmp_path):
+        assert "subject: cp-stage guard ALERT\n" in message
+        assert "ALERT numa-host-pages nid7 NUMA node 12: 1 ALERT line(s) in train-10.out, the latest: " in message
+    # The segment ends and its successor, resumed from the start, logs no alert: the alert stands no longer.
+    segment(tmp_path, 11, drop=set(range(31, 61)))
+    cluster.sacct_lines = [sacct_line(10, "FAILED", tmp_path), sacct_line(11, "RUNNING", tmp_path)]
+    assert sg.tick(config, sg.START, cluster, NOW + timedelta(minutes=125), notifier)[0] == "continue"
+    assert len(mailed(tmp_path)) == 2
+
+
+def test_a_fast_rise_of_the_allocator_retries_stops_the_stage_as_a_failed_save_check_does(tmp_path):
+    """The watch's stop takes the path of a save check's FAIL: every live job of the stage's name is cancelled by ID
+    (the segment, its successors and the stage gate, which carries the stage's name), and the stop is mailed with the
+    watch's reason."""
+    config = sg.load_guard_config(write_config(tmp_path, notify=notify_section(tmp_path)))
+    (tmp_path / "watch.yaml").write_text(
+        yaml.safe_dump({"stop": {"max_alloc_retries_rise": {"rise": 5, "lines": 10}}})
+    )
+    progress_lines(segment(tmp_path, 10, drop=set(range(31, 61))), [0] * 12 + [5])
+    cluster = FakeCluster(
+        [
+            sacct_line(10, "RUNNING", tmp_path),
+            sacct_line(11, "PENDING", tmp_path, started=False),
+            sacct_line(12, "PENDING", tmp_path, started=False),
+        ]
+    )
+    assert sg.tick(config, sg.START, cluster, NOW, sg.notifier_for(config))[0] == "stop"
+    assert cluster.cancelled() == [["scancel", "10", "11", "12"]]
+    (message,) = mailed(tmp_path)
+    assert "subject: cp-stage guard STOP\n" in message and "STOP: cancelled [10, 11, 12]" in message
+    assert "STOP train-10.out: max_alloc_retries rose by 5, from 0 to 5, over its peak-memory lines 3 to 13" in message
+
+
+def watch_result(spec: Path, logs: list[Path]) -> sg.WatchResult:
+    """The real watch's outcome on ``logs``, as the guard reads it."""
+    out = StringIO()
+    with redirect_stdout(out):
+        status = rw.main(["--spec", str(spec), *[arg for log in logs for arg in ("--log", str(log))]])
+    return sg.parse_watch(status, out.getvalue())
+
+
+def test_the_reasons_of_a_stop_name_the_failed_gate(tmp_path, gated):
+    log = write_run(tmp_path, "seg1", loss_offset=over(41, 60, 0.05))
+    result = watch_result(gated, [log])
+    assert result.status == 1
+    assert sg.watch_reasons(result) == [f"GATE G: FAIL on {log}"]
+
+
+def test_the_reasons_name_a_stop_check_the_watch_could_not_evaluate_and_a_clean_watch_has_none(tmp_path):
+    watch = tmp_path / "watch.yaml"
+    watch.write_text(yaml.safe_dump({"stop": {"max_alloc_retries_rise": {"rise": 5, "lines": 10}}}))
+    unreadable = append_line(write_run(tmp_path, "seg1"), "[peak-memory-progress] ranks")
+    result = watch_result(watch, [unreadable])
+    assert result.status == 2
+    (reason,) = sg.watch_reasons(result)
+    assert reason.startswith("NOT EVALUATED stops on seg1.out: 1 line(s) could not be parsed, the first a peak-memory")
+    assert sg.watch_reasons(watch_result(watch, [write_run(tmp_path, "seg2")])) == []
+
+
+def test_a_watch_that_did_not_run_gives_no_reasons():
+    assert sg.watch_reasons(sg.could_not_evaluate("RuntimeError: sacct failed")) == []
 
 
 def test_a_message_that_cannot_be_written_is_recorded_and_the_stop_still_cancels(tmp_path):

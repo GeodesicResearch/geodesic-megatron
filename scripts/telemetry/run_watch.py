@@ -22,7 +22,7 @@ supersedes nothing; a segment's peak-memory summaries are dropped once a later s
 A log's last line is read only once its writer has finished it. An iteration, counts or peak-memory line that
 cannot be parsed is skipped, so the rest of the log is still checked, and leaves the stops NOT EVALUATED unless a
 later segment has re-run its iteration (has logged an iteration, for a peak-memory line). A watch spec (YAML)
-names four kinds of check:
+names five kinds of check:
 
 - ``stop``: conditions under which the stage must not continue. ``non_finite_grad_norm``: an iteration whose grad
   norm is inf or nan. ``non_finite_lm_loss``: an iteration whose lm loss is inf or nan, or whose line has no
@@ -31,7 +31,11 @@ names four kinds of check:
   which ends the run when the check is fatal (the gradient NaN check, ``ddp.check_for_nan_in_grad``, raises before
   the iteration's line is written). ``max_alloc_retries``, ``max_allocated_gb``, ``max_reserved_gb``: a segment's
   ``[peak-memory]`` summary, or one of its ``[peak-memory-progress]`` lines, with more allocator retries, more peak
-  allocated memory or more peak reserved memory (decimal GB) on one rank than this. ``launch_settings``: the stage's ISAMBARD_ENV_OVERRIDES file (relative to the
+  allocated memory or more peak reserved memory (decimal GB) on one rank than this. ``max_alloc_retries_rise``
+  (``rise``, ``lines``): within one segment, a peak-memory line whose ``max_alloc_retries`` exceeds that of the line
+  ``lines`` lines before it, or of the segment's first line while it has fewer, by ``rise`` or more. The lines are the
+  segment's ``[peak-memory-progress]`` lines and its summary, in log order, and the count is the busiest rank's
+  running count of allocator retries, which starts again at 0 in each segment. ``launch_settings``: the stage's ISAMBARD_ENV_OVERRIDES file (relative to the
   repository root), read with the launcher's own parser; every segment that has logged an iteration must have logged
   ``[env-overrides]`` lines holding exactly its KEY=value pairs, no key missing, different or extra, so a segment
   launched without the file, or with another, stops the stage. ``count_prediction``: a directory of the counts
@@ -86,13 +90,18 @@ names four kinds of check:
   ends just before it. The spike stops the stage when the later mean exceeds the earlier one by more than
   ``recovery_above``. A spike that is not old enough yet stops nothing. Its flag names the iteration at which it is
   checked. ``recovery_iterations`` is at least ``trailing_iterations``, so the two windows share no iteration.
+- ``alerts``: conditions a person is mailed about while they stand, never a stop. ``numa_host_pages``: the ALERT
+  lines that the NUMA reader (``scripts/telemetry/numa_host_pages.py``) wrote to the newest segment's log. Each host
+  and node the reader alerted on, or each host whose reading failed, is one ``ALERT numa-host-pages <host> <subject>:``
+  line with the count of its ALERT lines and the latest one. The stage guard mails each such line as a standing
+  alert, keyed by the text before its first colon.
 
 An ``ACTIVITY`` line reports the newest segment's last iteration and that line's timestamp, and any save it began
 then, in progress or finished. The stage guard's stall rule reads it.
 
 The stop checks are one outcome (FAIL when any condition holds, PASS otherwise) and each due gate another; the exit
-status is ``gate_outcome.exit_status``'s over them. Every stop condition, gate outcome, trend and flag is printed as
-one line. Exit status 1 is a stop, so a failure of the watch itself never reads as one: a spec or log that cannot be
+status is ``gate_outcome.exit_status``'s over them. Every stop condition, gate outcome, trend, flag and alert is
+printed as one line, and an alert leaves the exit status alone. Exit status 1 is a stop, so a failure of the watch itself never reads as one: a spec or log that cannot be
 read, or a stop check that cannot be evaluated (a launch-settings file the launcher refuses, an ``[env-overrides]``
 line that is not KEY=value), print a ``NOT EVALUATED`` line and count as NOT EVALUATED (exit status 2), and a trend or
 flag that cannot be computed prints a ``FLAG ... not computed`` line and leaves the exit status alone. Each stop check
@@ -131,6 +140,7 @@ from scripts.telemetry.loss_parity import (  # noqa: E402
     offset_rise,
     offsets_from_reference_mean,
 )
+from scripts.telemetry.numa_host_pages import LoggedAlert, logged_alert  # noqa: E402
 from scripts.telemetry.predicted_counts import (  # noqa: E402
     describe_count_difference,
     differing_counts,
@@ -215,6 +225,15 @@ class LossTrend:
 
 
 @dataclass(frozen=True)
+class RetriesRise:
+    """A bound on the rise of a segment's allocator retries: no peak-memory line's ``max_alloc_retries`` may exceed
+    that of the line ``lines`` lines before it, or of the segment's first line, by ``rise`` or more."""
+
+    rise: int
+    lines: int
+
+
+@dataclass(frozen=True)
 class SegmentStartRatio:
     """A bound on each segment's lm loss: an iteration after the segment's first ``start_iterations`` iterations that
     logs an lm loss above ``ratio`` times the median of those iterations stops the stage."""
@@ -274,6 +293,7 @@ class WatchSpec:
     max_alloc_retries: int | None
     max_allocated_gb: float | None
     max_reserved_gb: float | None
+    max_alloc_retries_rise: RetriesRise | None
     launch_settings: Path | None
     count_predictions: Path | None
     lm_loss_limits: tuple[LossLimit, ...]
@@ -285,6 +305,7 @@ class WatchSpec:
     growing_offset: GrowingOffset | None
     block_envelope: BlockEnvelope | None
     grad_norm_spikes: GradNormSpikes | None
+    alert_on_numa_host_pages: bool
 
 
 def _known_keys(mapping: dict, keys: set[str], label: str, path: Path) -> dict:
@@ -327,11 +348,12 @@ def load_watch_spec(path: Path) -> WatchSpec:
 
     Raises ValueError on an unknown section or key, a growing-offset gate that is not one of the watched loss
     gates, grad-norm spikes whose recovery is sooner than their trailing window, a loss limit whose last end is
-    before its first, or a segment start ratio not above 1 or with no start iterations; KeyError on a flag, a loss
-    limit, the loss trend, the segment start ratio or the grad-norm spike rule missing one of its fields.
+    before its first, a segment start ratio not above 1 or with no start iterations, or a retries rise or its lines
+    below 1; KeyError on a flag, a loss limit, the loss trend, the segment start ratio, the retries rise or the
+    grad-norm spike rule missing one of its fields.
     """
     raw = yaml.safe_load(Path(path).read_text())
-    unknown = sorted(set(raw) - {"stop", "loss_gates", "flags", "grad_norm_spikes"})
+    unknown = sorted(set(raw) - {"stop", "loss_gates", "flags", "grad_norm_spikes", "alerts"})
     if unknown:
         raise ValueError(f"{path}: unknown sections {unknown}")
     stop_keys = {
@@ -342,6 +364,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
         "max_alloc_retries",
         "max_allocated_gb",
         "max_reserved_gb",
+        "max_alloc_retries_rise",
         "launch_settings",
         "count_prediction",
         "lm_loss_limits",
@@ -349,7 +372,15 @@ def load_watch_spec(path: Path) -> WatchSpec:
         "lm_loss_segment_start_ratio",
     }
     stop = _section(raw, "stop", stop_keys, path)
-    trend = start_ratio = None
+    trend = start_ratio = retries_rise = None
+    if "max_alloc_retries_rise" in stop:
+        raw_rise = _section(stop, "max_alloc_retries_rise", {"rise", "lines"}, path, "stop")
+        retries_rise = RetriesRise(int(raw_rise["rise"]), int(raw_rise["lines"]))
+        if retries_rise.rise < 1 or retries_rise.lines < 1:
+            raise ValueError(
+                f"{path}: max_alloc_retries_rise needs a rise and lines of at least 1, not {retries_rise.rise} and "
+                f"{retries_rise.lines}"
+            )
     if "lm_loss_trend" in stop:
         raw_trend = _section(
             stop, "lm_loss_trend", {"window_iterations", "above_minimum", "consecutive_iterations"}, path, "stop"
@@ -369,6 +400,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
             )
     gates = _section(raw, "loss_gates", {"spec", "gates"}, path)
     flags = _section(raw, "flags", {"loss_spike", "growing_offset", "block_envelope"}, path)
+    alerts = _section(raw, "alerts", {"numa_host_pages"}, path)
     gate_names = tuple(gates.get("gates") or ())
     spike = growing = envelope = grad_spikes = None
     if "grad_norm_spikes" in raw:
@@ -411,6 +443,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
         max_alloc_retries=int(stop["max_alloc_retries"]) if "max_alloc_retries" in stop else None,
         max_allocated_gb=float(stop["max_allocated_gb"]) if "max_allocated_gb" in stop else None,
         max_reserved_gb=float(stop["max_reserved_gb"]) if "max_reserved_gb" in stop else None,
+        max_alloc_retries_rise=retries_rise,
         launch_settings=Path(_REPO_ROOT) / stop["launch_settings"] if "launch_settings" in stop else None,
         count_predictions=Path(_REPO_ROOT) / stop["count_prediction"] if "count_prediction" in stop else None,
         lm_loss_limits=tuple(_loss_limit(limit, path) for limit in stop.get("lm_loss_limits") or ()),
@@ -422,6 +455,7 @@ def load_watch_spec(path: Path) -> WatchSpec:
         growing_offset=growing,
         block_envelope=envelope,
         grad_norm_spikes=grad_spikes,
+        alert_on_numa_host_pages=bool(alerts.get("numa_host_pages", False)),
     )
 
 
@@ -440,8 +474,8 @@ class SegmentLog:
     token-masking banner it holds, its peak-memory summaries, the iterations it saved and those it began to save,
     its nodes' ``[env-overrides]``
     lines as logged (parsed only by the launch-settings check, so a line that cannot be parsed leaves the other checks
-    standing), the results the rerun state machine rejected, and the iteration, counts and peak-memory lines that
-    could not be parsed."""
+    standing), the results the rerun state machine rejected, the iteration, counts and peak-memory lines that could
+    not be parsed, and the NUMA reader's ALERT lines in log order."""
 
     path: Path
     records: list[IterationRecord]
@@ -453,6 +487,7 @@ class SegmentLog:
     env_override_lines: list[str]
     rejected: list[RejectedResult]
     unreadable: list[UnreadableLine]
+    numa_alerts: list[LoggedAlert]
 
 
 def _read_segment(log: Path) -> SegmentLog:
@@ -487,6 +522,7 @@ def _read_segment(log: Path) -> SegmentLog:
         env_override_lines(lines),
         rejected,
         unreadable,
+        [alert for line in lines if (alert := logged_alert(line))],
     )
 
 
@@ -669,6 +705,40 @@ def peak_memory_stops(segments: list[SegmentLog], field: str, limit: float) -> l
     ]
 
 
+def alloc_retries_rise_stops(segments: list[SegmentLog], rule: RetriesRise) -> list[str]:
+    """A stop line for each segment with a peak-memory line whose ``max_alloc_retries`` exceeds that of the line
+    ``rule.lines`` lines before it, or of the segment's first line while it has fewer, by ``rule.rise`` or more. The
+    line names the first such line. Each segment counts its retries from 0, so no two segments' lines are compared."""
+    stops = []
+    for segment in segments:
+        counts = [int(peak["max_alloc_retries"]) for peak in segment.peak_memories]
+        for index, count in enumerate(counts):
+            before = max(0, index - rule.lines)
+            if count - counts[before] >= rule.rise:
+                stops.append(
+                    f"{segment.path.name}: max_alloc_retries rose by {count - counts[before]}, from {counts[before]} "
+                    f"to {count}, over its peak-memory lines {before + 1} to {index + 1}; limit a rise of {rule.rise} "
+                    f"over {rule.lines} lines"
+                )
+                break
+    return stops
+
+
+def numa_host_page_alerts(segments: list[SegmentLog]) -> list[str]:
+    """One line per host and node, or per failed reading, that the NUMA reader alerted on in the newest segment's log,
+    in the order of each one's first ALERT line: the count of its ALERT lines and the latest one."""
+    if not segments:
+        return []
+    newest = segments[-1]
+    by_subject: dict[str, list[LoggedAlert]] = {}
+    for alert in newest.numa_alerts:
+        by_subject.setdefault(alert.subject, []).append(alert)
+    return [
+        f"numa-host-pages {subject}: {len(alerts)} ALERT line(s) in {newest.path.name}, the latest: {alerts[-1].text}"
+        for subject, alerts in by_subject.items()
+    ]
+
+
 def _comparable_counts(
     segment: SegmentLog, predictions: Path, predicted: dict[int, dict[str, int]]
 ) -> tuple[dict[int, TokenMaskingCountsRecord], list[str]]:
@@ -754,6 +824,8 @@ def stop_checks(
         limit = getattr(spec, field)
         if limit is not None:
             checks[field] = lambda field=field, limit=limit: peak_memory_stops(segments, field, limit)
+    if spec.max_alloc_retries_rise is not None:
+        checks["max_alloc_retries_rise"] = lambda: alloc_retries_rise_stops(segments, spec.max_alloc_retries_rise)
     if spec.launch_settings is not None:
         checks["launch_settings"] = lambda: launch_settings_stops(spec.launch_settings, segments)
     if spec.count_predictions is not None:
@@ -1206,7 +1278,7 @@ def _envelope_report(spec: WatchSpec, records: list[IterationRecord]) -> tuple[l
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Check the stage's logs against the spec, print every stop, gate outcome, trend and flag, and return the
+    """Check the stage's logs against the spec, print every stop, gate outcome, trend, flag and alert, and return the
     exit status (see the module docstring for how a failure of the watch itself counts)."""
     parser = argparse.ArgumentParser(description="Check a training stage's logs against a watch spec.")
     parser.add_argument("--spec", type=Path, required=True, help="The watch spec YAML")
@@ -1256,6 +1328,9 @@ def main(argv: list[str] | None = None) -> int:
     for flag in flags:
         if flag is not None:
             print(f"FLAG {flag}")
+    if spec.alert_on_numa_host_pages:
+        for alert in numa_host_page_alerts(segments):
+            print(f"ALERT {alert}")
     passed = {result.gate for result in gates if result.outcome == PASS}
     if (activity := activity_line(segments)) is not None:
         print(activity)

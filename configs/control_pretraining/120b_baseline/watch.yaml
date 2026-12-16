@@ -4,8 +4,8 @@
 #   python scripts/telemetry/run_watch.py --spec configs/control_pretraining/120b_baseline/watch.yaml \
 #     --log <the segment's output>
 #
-# Exit 1 means the stage must stop. The spec sets no memory limit and no max_alloc_retries. The watch reports device
-# memory above 90.0 GiB and allocator retries as findings that leave the stage running.
+# Exit 1 means the stage must stop. The spec sets no memory limit and no limit on the count of allocator retries. It
+# stops on a fast rise of that count, and the stage guard mails the NUMA reader's alerts.
 
 stop:
   # The posture turns the gradient and loss NaN checks off, so a non-finite step shows only in the iteration line. That
@@ -20,3 +20,12 @@ stop:
   lm_loss_segment_start_ratio:
     ratio: 3.0
     start_iterations: 3
+  # A rise of 5 or more in the busiest rank's count of allocator retries over 10 peak-memory lines, which the stage
+  # configs' logger.peak_memory_report_interval of 10 makes 100 iterations.
+  max_alloc_retries_rise:
+    rise: 5
+    lines: 10
+# The stage configs bind each rank's host memory to the Grace nodes (numa_bind:), and the first rank of each node logs
+# an ALERT line when a GPU's NUMA node holds more host pages than the block's alert_gb.
+alerts:
+  numa_host_pages: true

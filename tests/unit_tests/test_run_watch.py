@@ -28,6 +28,7 @@ import pytest
 import yaml
 from scripts.data.predict_masked_counts import write_prediction
 from scripts.telemetry import run_watch as rw
+from scripts.telemetry.numa_host_pages import LINE_TAG
 
 from megatron.bridge.training.token_masking.hook import TokenMaskingCounts
 from megatron.bridge.training.utils.train_utils import (
@@ -38,6 +39,7 @@ from megatron.bridge.training.utils.train_utils import (
 )
 from pipeline.training import env_overrides
 from tests.unit_tests.test_loss_parity import FakeRun, history_rows, install_fake_wandb, over, window_mean, write_run
+from tests.unit_tests.test_numa_host_pages import logged_reader_lines
 from tests.unit_tests.training_log_fixture import (
     FIXTURE,
     peak_memory_row,
@@ -1349,3 +1351,110 @@ def test_a_differing_count_still_stops_the_stage_when_the_counts_lines_stop_part
     status, out = run(counts_watch(tmp_path, predictions), [log], capsys)
     assert status == 1 and "iteration 12: masked 3 against the predicted 0" in out
     assert f"not compared: {log.name} prints no counts line for 29 iterations, from 31" in out
+
+
+RETRIES_RISE = {"stop": {"max_alloc_retries_rise": {"rise": 5, "lines": 10}}}
+
+
+def progress_lines(log: Path, counts: list[int]) -> Path:
+    """One ``[peak-memory-progress]`` line per count, each the busiest rank's running count of allocator retries."""
+    for count in counts:
+        append_line(log, peak_memory_line(count, tag=PEAK_MEMORY_PROGRESS_TAG))
+    return log
+
+
+def test_the_spec_reads_the_retries_rise_and_refuses_a_rise_or_lines_below_1(tmp_path):
+    assert rw.load_watch_spec(write_watch(tmp_path, RETRIES_RISE)).max_alloc_retries_rise == rw.RetriesRise(5, 10)
+    assert rw.load_watch_spec(write_watch(tmp_path, STOPS)).max_alloc_retries_rise is None
+    for rule in ({"rise": 0, "lines": 10}, {"rise": 5, "lines": 0}):
+        with pytest.raises(ValueError, match="max_alloc_retries_rise needs a rise and lines of at least 1"):
+            rw.load_watch_spec(write_watch(tmp_path, {"stop": {"max_alloc_retries_rise": rule}}))
+    with pytest.raises(ValueError, match=r"unknown stop.max_alloc_retries_rise keys \['window'\]"):
+        rw.load_watch_spec(
+            write_watch(tmp_path, {"stop": {"max_alloc_retries_rise": {"rise": 5, "lines": 10, "window": 3}}})
+        )
+
+
+RISE_STOP = "STOP seg1.out: max_alloc_retries rose by {}, from 0 to {}, over its peak-memory lines {} to {}"
+
+
+@pytest.mark.parametrize(
+    ("counts", "stop"),
+    [
+        # A rise of 5 within 10 lines stops the stage, and a rise of 1 every three lines does not.
+        ([0] * 12 + [5], RISE_STOP.format(5, 5, 3, 13)),
+        ([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5], None),
+        # A rise of 5 exactly 10 lines apart stops it, and a rise of 4 does not.
+        ([0] + [1] * 9 + [5], RISE_STOP.format(5, 5, 1, 11)),
+        ([0] + [1] * 9 + [4], None),
+        # Until a segment has 11 lines, its first line is the one each line is compared with.
+        ([0, 4, 5], RISE_STOP.format(5, 5, 1, 3)),
+    ],
+)
+def test_a_fast_rise_of_the_allocator_retries_stops_the_stage(tmp_path, capsys, counts, stop):
+    log = progress_lines(write_run(tmp_path, "seg1"), counts)
+    status, out = run(write_watch(tmp_path, RETRIES_RISE), [log], capsys)
+    if stop is None:
+        assert status == 0 and "STOP" not in out
+    else:
+        assert status == 1 and stop + "; limit a rise of 5 over 10 lines" in out.splitlines()
+
+
+def test_the_end_of_training_summary_is_the_last_line_of_its_segments_rise(tmp_path, capsys):
+    log = append_line(progress_lines(write_run(tmp_path, "seg1"), [0, 2]), peak_memory_line(7))
+    status, out = run(write_watch(tmp_path, RETRIES_RISE), [log], capsys)
+    assert status == 1 and RISE_STOP.format(7, 7, 1, 3) in out
+
+
+def test_each_segment_counts_its_retries_from_0_and_is_judged_alone(tmp_path, capsys):
+    """Read as one run, the lines 0, 4, 3, 7 would rise by 7. Each segment's processes count from 0, and the resumed
+    segment rose by 4."""
+    first = progress_lines(write_run(tmp_path, "seg1"), [0, 4])
+    second = progress_lines(write_run(tmp_path, "seg2"), [3, 7])
+    status, out = run(write_watch(tmp_path, RETRIES_RISE), [first, second], capsys)
+    assert status == 0 and "STOP" not in out
+
+
+NUMA_ALERTS = {"stop": {"non_finite_grad_norm": True}, "alerts": {"numa_host_pages": True}}
+
+
+def numa_alert_log(tmp_path: Path, name: str, host: str, readings: list) -> tuple[Path, list[str]]:
+    """A segment log ending in the lines a real NUMA reader on ``host`` writes over ``readings``, and its ALERT lines
+    from their tag on."""
+    log = write_run(tmp_path, name)
+    lines = logged_reader_lines(tmp_path / f"sys-{name}", host, readings)
+    for line in lines:
+        append_line(log, line)
+    return log, [line[line.index(LINE_TAG) :] for line in lines if " ALERT " in line]
+
+
+def test_each_host_and_node_the_numa_reader_alerted_on_is_one_alert_line_that_leaves_the_status_alone(
+    tmp_path, capsys
+):
+    readings = [{12: 14_912_110}, {12: 15_000_000, 20: 2_000_000}, None]
+    log, alerts = numa_alert_log(tmp_path, "seg1", "nid7", readings)
+    status, out = run(write_watch(tmp_path, NUMA_ALERTS), [log], capsys)
+    assert status == 0
+    assert [line for line in out.splitlines() if line.startswith("ALERT ")] == [
+        f"ALERT numa-host-pages nid7 NUMA node 12: 2 ALERT line(s) in seg1.out, the latest: {alerts[1]}",
+        f"ALERT numa-host-pages nid7 NUMA node 20: 1 ALERT line(s) in seg1.out, the latest: {alerts[2]}",
+        f"ALERT numa-host-pages nid7 the reading: 1 ALERT line(s) in seg1.out, the latest: {alerts[3]}",
+    ]
+
+
+def test_a_spec_without_the_numa_alerts_prints_none(tmp_path, capsys):
+    log, _ = numa_alert_log(tmp_path, "seg1", "nid7", [{12: 14_912_110}])
+    status, out = run(write_watch(tmp_path, {"stop": {"non_finite_grad_norm": True}}), [log], capsys)
+    assert status == 0 and "ALERT" not in out
+
+
+def test_only_the_newest_segments_numa_alerts_stand(tmp_path, capsys):
+    first, _ = numa_alert_log(tmp_path, "seg1", "nid7", [{12: 14_912_110}])
+    second, alerts = numa_alert_log(tmp_path, "seg2", "nid8", [{4: 3_000_000}])
+    status, out = run(write_watch(tmp_path, NUMA_ALERTS), [first, second], capsys)
+    assert [line for line in out.splitlines() if line.startswith("ALERT ")] == [
+        f"ALERT numa-host-pages nid8 NUMA node 4: 1 ALERT line(s) in seg2.out, the latest: {alerts[0]}"
+    ]
+    third = write_run(tmp_path, "seg3")
+    status, out = run(write_watch(tmp_path, NUMA_ALERTS), [first, second, third], capsys)
+    assert status == 0 and "ALERT" not in out

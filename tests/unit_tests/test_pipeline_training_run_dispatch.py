@@ -312,6 +312,8 @@ class TestMainWiring:
         # itself under another policy, so numactl's report is replaced (test_numa_bind.py runs the real numactl).
         monkeypatch.setattr(launch_checks, "read_policy", lambda run: parse_policy(shown))
         started = []
+        # The real reader starts a daemon thread that reads this machine's /sys every check_seconds and outlives the
+        # test, so its start is recorded here instead (test_numa_host_pages.py runs the real reader).
         monkeypatch.setattr(run_module, "start_outside_bind_reader", lambda *args: started.append(args))
         monkeypatch.setenv("RANK", rank)
         monkeypatch.setenv("LOCAL_RANK", local_rank)

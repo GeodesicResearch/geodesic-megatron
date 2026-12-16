@@ -10,7 +10,14 @@ import logging
 import time
 
 import pytest
-from scripts.telemetry.numa_host_pages import LINE_TAG, HostPagesReader, outside_nodes, start_outside_bind_reader
+from scripts.telemetry.numa_host_pages import (
+    LINE_TAG,
+    HostPagesReader,
+    LoggedAlert,
+    logged_alert,
+    outside_nodes,
+    start_outside_bind_reader,
+)
 from scripts.telemetry.numa_nodes import NODE_ROOT, memory_nodes
 
 
@@ -160,3 +167,56 @@ def test_this_machines_reader_reads_every_memory_node_outside_node_0(caplog):
     reader.stop()
     assert reader.nodes == tuple(node for node in memory_nodes(NODE_ROOT) if node != 0)
     assert _lines(caplog)[0].startswith(f"{LINE_TAG} here: reads the anonymous host pages on NUMA nodes ")
+
+
+class _Kept(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.INFO)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+def logged_reader_lines(root, host, readings):
+    """The lines a real reader on ``host`` writes over one reading per entry of ``readings``, as a training log holds
+    them: in ``logging.basicConfig``'s format, which the trainer's main() sets up. Each entry maps a GPU node to its
+    anonymous KiB; None makes the reading fail, as node 4's meminfo is then missing."""
+    root.mkdir(exist_ok=True)
+    clock = Clock()
+    reader = HostPagesReader(host, BOUND, GPU_NODES, root, 60, 1.0, 3600, clock)
+    module_logger = logging.getLogger("scripts.telemetry.numa_host_pages")
+    kept, level = _Kept(), module_logger.level
+    module_logger.addHandler(kept)
+    module_logger.setLevel(logging.INFO)
+    try:
+        for reading in readings:
+            _tree(root, reading or {})
+            if reading is None:
+                (root / "node4" / "meminfo").unlink()
+            reader.check()
+            clock.now += 60
+    finally:
+        module_logger.removeHandler(kept)
+        module_logger.setLevel(level)
+    formatter = logging.Formatter(logging.BASIC_FORMAT)
+    return [formatter.format(record) for record in kept.records]
+
+
+def test_each_alert_line_reads_back_as_its_host_and_node_from_the_training_log(tmp_path):
+    lines = logged_reader_lines(tmp_path / "sys", "nid7", [{12: 14_912_110}, {}, None])
+    assert lines[1].startswith(f"WARNING:scripts.telemetry.numa_host_pages:{LINE_TAG} ALERT nid7: NUMA node 12 ")
+    assert (
+        [logged_alert(line) for line in lines]
+        == [
+            None,  # the start line
+            LoggedAlert("nid7 NUMA node 12", lines[1][lines[1].index(LINE_TAG) :]),
+            LoggedAlert("nid7 the reading", lines[2][lines[2].index(LINE_TAG) :]),
+        ]
+    )
+    assert "the reading of NUMA nodes 4,12,20,28 failed" in lines[2]
+
+
+def test_a_line_of_the_reader_that_is_no_alert_reads_as_none():
+    assert logged_alert(f"INFO:x:{LINE_TAG} nid7: highest over the last 3600 s: node4=0.00 GB") is None
+    assert logged_alert(" [2026-12-16 21:00:00] iteration       10/   29881 | lm loss: 2.5E+00 |") is None

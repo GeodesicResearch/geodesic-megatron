@@ -84,7 +84,10 @@ short falls back to it before the kernel reclaims page cache. Host pages there c
 and refuses to train under any other policy. The first rank of each node logs `[numa-host-pages]` lines: the anonymous
 host pages on every memory node outside the bind at start, an `ALERT` line for a node above `alert_gb` at each check,
 and each node's highest reading every `report_seconds`. The block is never merged into the run's settings
-(`scripts/training/numa_bind.py`, `scripts/telemetry/numa_host_pages.py`).
+(`scripts/training/numa_bind.py`, `scripts/telemetry/numa_host_pages.py`). A watch spec with
+`alerts: {numa_host_pages: true}` prints one `ALERT` line for each host and node in the newest segment's log, and the
+stage guard mails each one when it first appears and every `notify.repeat_minutes` while it stands
+(`scripts/telemetry/run_watch.py`, `scripts/training/stage_guard.py`).
 
 **Performance probes (one short job each).** Measure a training lever as its own
 `pipeline_training_submit.sbatch` job on the quickstart posture (Hydra overrides and env knobs
