@@ -1140,6 +1140,30 @@ def test_the_reasons_name_a_stop_check_the_watch_could_not_evaluate_and_a_clean_
     assert sg.watch_reasons(watch_result(watch, [write_run(tmp_path, "seg2")])) == []
 
 
+def test_a_hold_mail_names_the_gate_the_watch_could_not_evaluate(tmp_path, gated):
+    """Gate G covers iterations 1-60, which a restart at iteration 31 splits, and the stage has passed its hold
+    iteration (40): the guard cancels the live segment and mails the gate's NOT EVALUATED line."""
+    config = sg.load_guard_config(write_config(tmp_path, watch=str(gated), notify=notify_section(tmp_path)))
+    segment(tmp_path, 10, drop=set(range(31, 61)))
+    segment(tmp_path, 11, drop=set(range(1, 31)))
+    cluster = FakeCluster([sacct_line(10, "FAILED", tmp_path), sacct_line(11, "RUNNING", tmp_path)])
+    assert sg.tick(config, sg.START, cluster, NOW, sg.notifier_for(config))[0] == "hold"
+    assert cluster.cancelled() == [["scancel", "11"]]
+    (message,) = mailed(tmp_path)
+    assert "subject: cp-stage guard HOLD\n" in message
+    assert "GATE G: NOT EVALUATED (no single log covers iterations 1-60" in message
+
+
+def test_the_reasons_name_the_loss_gates_when_the_watch_could_not_read_their_spec(tmp_path):
+    """The watch then reports the gates as one, named ``loss gates``, with the error."""
+    watch = tmp_path / "watch.yaml"
+    watch.write_text(yaml.safe_dump({"loss_gates": {"spec": str(tmp_path / "absent.yaml"), "gates": ["G"]}}))
+    result = watch_result(watch, [write_run(tmp_path, "seg1")])
+    assert result.status == 2
+    (reason,) = sg.watch_reasons(result)
+    assert reason.startswith("GATE loss gates: NOT EVALUATED (FileNotFoundError: ")
+
+
 def test_a_watch_that_did_not_run_gives_no_reasons():
     assert sg.watch_reasons(sg.could_not_evaluate("RuntimeError: sacct failed")) == []
 

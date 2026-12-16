@@ -45,10 +45,11 @@ acts:
   ``save_check``, the final save and every save of the stage on disk have a PASS.
 
 Under the config's ``notify``, the guard mails a person what it finds, as ``scripts/training/guard_notify.py``
-describes. A stop or hold mail holds the watch's lines that say why: its stop conditions, its failed gates and its
-NOT EVALUATED lines. A gate the watch could not evaluate is named among the undecided gates of the tick's own line. A watch alert stands while consecutive ticks alert. A save-check alert stands while its line recurs. A
-watch line ``ALERT <subject>: ...`` (an alert the watch read in the training log, such as the NUMA reader's) stands
-while the watch prints a line of that subject, and never stops or holds the stage.
+describes. A stop or hold mail holds the watch's lines that say why: its stop conditions, the gates it failed or
+could not evaluate, and its other NOT EVALUATED lines. A watch alert stands while consecutive ticks alert. A
+save-check alert stands while its line recurs. A watch line ``ALERT <subject>: ...`` (an alert the watch read in the
+training log, such as the NUMA reader's) stands while the watch prints a line of that subject, and never stops or
+holds the stage.
 
 Each tick appends its line and the watch's output to the record, after cancelling on a stop or hold so a record that
 cannot be written cannot keep the jobs alive. A stop or hold whose cancellation fails exits 4. The guard is started
@@ -127,9 +128,9 @@ _SACCT_FORMAT = "%Y-%m-%dT%H:%M:%S"
 _STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z ", re.M)
 # An alert the watch read in the training log: its subject, which names the alert while it stands, and the whole line.
 _WATCH_ALERT_RE = re.compile(r"^ALERT (?P<subject>[^:\n]+): .*$", re.M)
-# The watch lines that say why a tick stopped or held the stage: its stop conditions, its failed gates and its NOT
-# EVALUATED lines (a stop check, or the watch as a whole).
-_WATCH_REASON_RE = re.compile(r"^(?:STOP .*|GATE \S+: FAIL.*|NOT EVALUATED .*)$", re.M)
+# The watch lines that say why a tick stopped or held the stage: its stop conditions, the gates it failed or could not
+# evaluate, and its other NOT EVALUATED lines (a stop check, or the watch as a whole).
+_WATCH_REASON_RE = re.compile(r"^(?:STOP .*|GATE [^:\n]+: (?:FAIL|NOT EVALUATED).*|NOT EVALUATED .*)$", re.M)
 # A tick whose watch ran: the watch's exit status, and the leading sha256 of the spec the tick judged by.
 _RAN_TICK_RE = re.compile(r"^\S+ [A-Z]+: watch exit (\d+) through iteration .* spec (\S+)$")
 # A container or activation failure must not exit 1, which reads as a stop.
@@ -313,8 +314,8 @@ def decided_in_record(record: Path, spec: str) -> Dict[str, str]:
 
 
 def watch_reasons(result: WatchResult) -> List[str]:
-    """The lines of the watch's output that say why it stopped or held the stage: its stop conditions, its failed
-    gates and its NOT EVALUATED lines; none when the watch did not run."""
+    """The lines of the watch's output that say why it stopped or held the stage: its stop conditions, the gates it
+    failed or could not evaluate, and its other NOT EVALUATED lines; none when the watch did not run."""
     return _WATCH_REASON_RE.findall(result.output) if result.ran else []
 
 
