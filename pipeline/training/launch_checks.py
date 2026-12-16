@@ -11,15 +11,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The launcher's records that a config's launch blocks require, read back on a rank.
+"""What a config's launch blocks require of a rank: the launcher's records of its checks, and the rank's own state.
 
 Catalogue:
     checked_code_identity: the launcher's passing code check, for a config whose code_identity block pins its code.
     checked_launch_width: the launcher's record of the launch, for a config whose launch_width block fixes its width.
+    checked_numa_bind: the rank's memory policy, for a config whose numa_bind block binds its host memory.
     require_this_clusters_paths: refuse a config that names a path on another cluster's storage.
 """
 
 import os
+import subprocess
 from collections.abc import Mapping
 from typing import Any
 
@@ -29,6 +31,14 @@ from scripts.training.code_identity import (
     require_checked_code_identity,
 )
 from scripts.training.launch_width import LAUNCH_WIDTH_KEY, parse_launch_width, require_launched_width
+from scripts.training.numa_bind import (
+    NUMA_BIND_KEY,
+    MemoryPolicy,
+    NumaBind,
+    parse_numa_bind,
+    read_policy,
+    require_bound,
+)
 
 from megatron.bridge.training.config import ConfigContainer
 from pipeline.cluster import absent_storage_roots
@@ -54,6 +64,20 @@ def checked_launch_width(merged: dict, config_file: str | None, cfg: ConfigConta
         return None
     width = parse_launch_width(block, f"{config_file}: {LAUNCH_WIDTH_KEY}")
     return require_launched_width(width, config_file, dict(os.environ), cfg.get_data_parallel_size)
+
+
+def checked_numa_bind(merged: dict, config_file: str | None) -> tuple[NumaBind, MemoryPolicy] | None:
+    """The ``numa_bind:`` block and this rank's memory policy, read by running ``numactl --show``, once the policy
+    binds exactly the block's nodes; None for a config without the block. Raises ``NumaBindError`` otherwise
+    (``scripts/training/numa_bind.py``)."""
+    block = merged.get(NUMA_BIND_KEY)
+    if block is None:
+        return None
+    where = f"{config_file}: {NUMA_BIND_KEY}"
+    bind = parse_numa_bind(block, where)
+    policy = read_policy(subprocess.run)
+    require_bound(bind, policy, where)
+    return bind, policy
 
 
 def _string_values(value: Any, field: str):

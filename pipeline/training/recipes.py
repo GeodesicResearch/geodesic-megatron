@@ -121,10 +121,9 @@ def resolve_training_config(
 
     Returns:
         The ConfigContainer with every override applied, and the merged overrides as a plain dict,
-        which the mode-specific setup reads sections from. A ``code_identity:`` block names the code the
-        config must train with and a ``launch_width:`` block the width it must train at, not settings of the
-        run: each is kept out of the merge, so no override can change it, and returned in the dict under its
-        own key (``scripts/training/code_identity.py``, ``scripts/training/launch_width.py``).
+        which the mode-specific setup reads sections from. The launch blocks (``code_identity:``,
+        ``launch_width:`` and ``numa_bind:``, ``scripts/training/launch_blocks.py``) are not settings of the run:
+        each is kept out of the merge, so no override can change it, and returned in the dict under its own key.
     """
     if (model, mode) not in RECIPE_MAP:
         supported = sorted(m for (name, m) in RECIPE_MAP if name == model)

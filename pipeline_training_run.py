@@ -38,10 +38,14 @@ Pretrain mode:
 import argparse
 import logging
 import os
+import socket
+import time
 from typing import Tuple
 
 import torch
 from omegaconf import OmegaConf
+from scripts.telemetry.numa_host_pages import start_outside_bind_reader
+from scripts.telemetry.numa_nodes import NODE_ROOT
 
 from megatron.bridge.training.finetune import finetune
 from megatron.bridge.training.gpt_step import forward_step
@@ -52,6 +56,7 @@ from pipeline.training.env_overrides import log_env_overrides
 from pipeline.training.launch_checks import (
     checked_code_identity,
     checked_launch_width,
+    checked_numa_bind,
     require_this_clusters_paths,
 )
 from pipeline.training.recipes import RECIPE_MAP, resolve_training_config
@@ -185,6 +190,26 @@ def main() -> None:
             f"data_parallel_size={launch_width['data_parallel_size']} nodes={launch_width['nodes']} "
             f"gpus_per_node={launch_width['gpus_per_node']} nodelist={launch_width['nodelist']}"
         )
+    # A config that binds its host memory (a numa_bind: block) has every rank check and log its own policy, and the
+    # first rank of each node read the host pages outside the bind (scripts/training/numa_bind.py).
+    numa_bind = checked_numa_bind(merged, args.config_file)
+    if numa_bind is not None:
+        bind, policy = numa_bind
+        host = socket.gethostname()
+        logger.info(
+            f"[numa-bind] rank {os.environ['RANK']} on {host}: numactl policy {policy.policy}, "
+            f"membind {' '.join(map(str, policy.membind))}"
+        )
+        if os.environ["LOCAL_RANK"] == "0":
+            start_outside_bind_reader(
+                host,
+                bind.nodes,
+                NODE_ROOT,
+                bind.check_seconds,
+                bind.alert_gb,
+                bind.report_seconds,
+                time.monotonic,
+            )
 
     if not cfg.tokenizer.tokenizer_model:
         raise ValueError(

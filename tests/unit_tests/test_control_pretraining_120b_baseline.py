@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 from scripts.checkpoint import export_check
 from scripts.telemetry.run_watch import SegmentStartRatio, load_watch_spec
+from scripts.training.launch_blocks import NUMA_BIND_KEY, config_launch_block
+from scripts.training.numa_bind import NumaBind, parse_numa_bind
 from scripts.training.stage_guard import load_guard_config
 
 from pipeline.training import recipes
@@ -202,6 +204,14 @@ def test_stages_1_and_2_read_with_eight_workers_eight_batches_ahead_and_no_bucke
     assert (ours.num_workers, ours.prefetch_factor, ours.data_sharding) == (8, 8, False)
     differing = {f.name for f in dataclasses.fields(ours) if getattr(ours, f.name) != getattr(base, f.name)}
     assert differing <= {"num_workers", "prefetch_factor", "data_sharding", "path_to_cache"}
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_each_stage_binds_its_host_memory_to_the_grace_nodes_and_reads_the_gpus_nodes_every_minute(stage):
+    """Every rank's host memory on nodes 0 to 3, an alert above 1.0 GB on a GPU's node, read once a minute, and each
+    node's highest reading every hour."""
+    bind = config_launch_block(str(CONFIG[stage]), NUMA_BIND_KEY, parse_numa_bind)
+    assert bind == NumaBind(memory_nodes="0-3", check_seconds=60, alert_gb=1.0, report_seconds=3600)
 
 
 def test_the_sfts_context_parallelism_is_half_the_packs_pad_multiple(flat):

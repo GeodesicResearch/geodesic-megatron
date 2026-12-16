@@ -5,9 +5,11 @@
 ``code_identity:`` names the code the config must train with (``scripts/training/code_identity.py``) and
 ``launch_width:`` the width it must train at (``scripts/training/launch_width.py``). ``pipeline_training_launch.sh``
 checks each before any rank starts and hands its record of the check to every rank in an environment variable;
-``pipeline_training_run.py`` refuses a config carrying the block without that record. Neither block is merged onto
-the recipe (``pop_launch_blocks``), so no Hydra override can change it: the run refuses an override of a key its
-settings do not hold.
+``pipeline_training_run.py`` refuses a config carrying the block without that record. ``numa_bind:`` names the NUMA
+nodes that hold every rank's host memory (``scripts/training/numa_bind.py``). The launcher starts the ranks under that
+bind, and each rank reads its own policy back, so this block needs no record. No block is merged onto the recipe
+(``pop_launch_blocks``), so no Hydra override can change it: the run refuses an override of a key its settings do not
+hold.
 
 This module holds what the blocks share: their keys, reading one from a config through its ``base_config:`` chain,
 reading the launcher's record of it back on a rank, and the shape of the command line the launcher calls.
@@ -26,7 +28,8 @@ from scripts.training.config_compose import load_composed_yaml
 
 CODE_IDENTITY_KEY = "code_identity"
 LAUNCH_WIDTH_KEY = "launch_width"
-LAUNCH_BLOCK_KEYS = (CODE_IDENTITY_KEY, LAUNCH_WIDTH_KEY)
+NUMA_BIND_KEY = "numa_bind"
+LAUNCH_BLOCK_KEYS = (CODE_IDENTITY_KEY, LAUNCH_WIDTH_KEY, NUMA_BIND_KEY)
 
 
 def pop_launch_blocks(overrides: dict) -> dict:

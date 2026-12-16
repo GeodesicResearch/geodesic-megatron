@@ -377,6 +377,18 @@ apply_launch_width() {  # $1 = config, $2 = REPO_DIR
 }
 apply_launch_width "$CONFIG_FILE" "$REPO_DIR" || exit 1
 
+# A config that binds its ranks' host memory to some NUMA nodes (a numa_bind: block) starts each node's rank launcher
+# under that bind (scripts/training/numa_bind.py), so every rank and data-loader worker inherits it. The block is read
+# on this node, inside the container, before any rank starts; each rank reads its policy back and refuses any other.
+# A config without the block leaves RANK_LAUNCH_PREFIX empty, and the rank launcher starts without a prefix.
+apply_numa_bind() {  # $1 = config, $2 = REPO_DIR
+    RANK_LAUNCH_PREFIX="$("$2/pipeline_env_exec.sh" "cd $(printf '%q' "$2") && python -m scripts.training.numa_bind plan --config $(printf '%q' "$1")")" || return 1
+    if [ -n "$RANK_LAUNCH_PREFIX" ]; then
+        echo "[numa-bind] each node's rank launcher starts under: $RANK_LAUNCH_PREFIX"
+    fi
+}
+apply_numa_bind "$CONFIG_FILE" "$REPO_DIR" || exit 1
+
 # ==============================================================================
 # Distributed setup
 # ==============================================================================
@@ -556,7 +568,7 @@ if [ "$USE_FT" = true ]; then
         cd $REPO_DIR
         $ACTIVATE_CMD
         $ENV_OVERRIDES_PAYLOAD
-        ft_launcher \
+        $RANK_LAUNCH_PREFIX ft_launcher \
             --rdzv_backend=c10d \
             --rdzv_endpoint=$(printf '%q' "$MASTER_ADDR:$MASTER_PORT") \
             --nproc_per_node=\$SLURM_GPUS_PER_NODE \
@@ -578,7 +590,7 @@ else
         export TMPDIR=/tmp/megatron_tmp_\${SLURM_JOB_ID}_$ENV_CACHE_SUFFIX
         mkdir -p \$TMPDIR
         $ENV_OVERRIDES_PAYLOAD
-        python -m torch.distributed.run \
+        $RANK_LAUNCH_PREFIX python -m torch.distributed.run \
             --nproc_per_node=\$SLURM_GPUS_PER_NODE \
             --nnodes=$NNODES \
             --node_rank=\$SLURM_NODEID \

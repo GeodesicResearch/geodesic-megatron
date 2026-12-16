@@ -293,6 +293,71 @@ class TestMainWiring:
             with pytest.raises(ValueError, match="Unknown key 'launch_width'"):
                 recipes.resolve_training_config("nano", "pretrain", None, str(config), [override])
 
+    # A numa_bind block whose three reader settings differ from each other and from the defaults the stage configs use,
+    # so an argument passed in the wrong position cannot match.
+    _NUMA_BIND = {"memory_nodes": "0-3", "check_seconds": 61, "alert_gb": 1.5, "report_seconds": 3601}
+
+    def _bind_yaml(self) -> str:
+        import yaml
+
+        return self._DATA_PATH_YAML + yaml.safe_dump({"numa_bind": self._NUMA_BIND})
+
+    def _bind_run(self, run_module, monkeypatch, tmp_path, shown: str, rank: str, local_rank: str) -> list[tuple]:
+        """main() on the bind config, with numactl's report replaced by ``shown`` and the reader's start recorded."""
+        from scripts.training.numa_bind import parse_policy
+
+        from pipeline.training import launch_checks
+
+        # The policy is the launch's: the launcher starts the ranks under numactl, and a test process cannot put
+        # itself under another policy, so numactl's report is replaced (test_numa_bind.py runs the real numactl).
+        monkeypatch.setattr(launch_checks, "read_policy", lambda run: parse_policy(shown))
+        started = []
+        monkeypatch.setattr(run_module, "start_outside_bind_reader", lambda *args: started.append(args))
+        monkeypatch.setenv("RANK", rank)
+        monkeypatch.setenv("LOCAL_RANK", local_rank)
+        self._run_main(run_module, monkeypatch, tmp_path, "pretrain", self._bind_yaml())
+        return started
+
+    _SHOWN_BOUND = "policy: bind\nmembind: 0 1 2 3\n"
+
+    def test_a_bound_rank_logs_its_policy_and_the_first_rank_of_a_node_starts_the_reader_with_the_blocks_settings(
+        self, run_module, monkeypatch, tmp_path, caplog
+    ):
+        import socket
+        import time
+
+        from scripts.telemetry.numa_nodes import NODE_ROOT
+
+        with caplog.at_level(logging.INFO, logger=run_module.logger.name):
+            started = self._bind_run(run_module, monkeypatch, tmp_path, self._SHOWN_BOUND, rank="4", local_rank="0")
+        host = socket.gethostname()
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[numa-bind]")]
+        assert lines == [f"[numa-bind] rank 4 on {host}: numactl policy bind, membind 0 1 2 3"]
+        assert started == [(host, (0, 1, 2, 3), NODE_ROOT, 61, 1.5, 3601, time.monotonic)]
+
+    def test_a_bound_rank_that_is_not_its_nodes_first_starts_no_reader(self, run_module, monkeypatch, tmp_path):
+        started = self._bind_run(run_module, monkeypatch, tmp_path, self._SHOWN_BOUND, rank="5", local_rank="1")
+        assert started == []
+
+    def test_a_rank_under_another_policy_is_refused_before_it_trains(self, run_module, monkeypatch, tmp_path):
+        from scripts.training.numa_bind import NumaBindError
+
+        shown = "policy: default\nmembind: 0 1 2 3 4 12 20 28\n"
+        with pytest.raises(NumaBindError, match="runs under policy default"):
+            self._bind_run(run_module, monkeypatch, tmp_path, shown, rank="0", local_rank="0")
+
+    def test_the_bind_block_is_kept_out_of_the_run_config_and_no_override_reaches_it(self, tmp_path):
+        """The block states how the ranks are launched, not a setting: it is returned beside the merged config, and an
+        override of it is refused as a key the run's settings do not hold."""
+        config = tmp_path / "override.yaml"
+        config.write_text(self._bind_yaml())
+        cfg, merged = recipes.resolve_training_config("nano", "pretrain", None, str(config), [])
+        assert merged["numa_bind"] == self._NUMA_BIND
+        assert not hasattr(cfg, "numa_bind")
+        for override in ("numa_bind.check_seconds=5", "+numa_bind.check_seconds=5"):
+            with pytest.raises(ValueError, match="Unknown key 'numa_bind'"):
+                recipes.resolve_training_config("nano", "pretrain", None, str(config), [override])
+
 
 class TestModeCli:
     def _parse(self, run_module, monkeypatch, argv):

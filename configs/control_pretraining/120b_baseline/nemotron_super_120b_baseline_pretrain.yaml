@@ -87,3 +87,13 @@ checkpoint:
 logger:
   peak_memory_report_interval: 10   # a [peak-memory-progress] line, the ceiling over all ranks, every 10 iterations
   wandb_exp_name: control_pretrain_120b_baseline_pretrain
+
+# Every rank's host memory on the Grace nodes 0 to 3 (scripts/training/numa_bind.py). Without the bind, a Grace node
+# that runs short falls back to its GPU's NUMA node, and the data-loader workers of the first and last pipeline stages
+# hold the most host memory. The first rank of each node logs an alert for host pages above 1.0 GB on the GPUs' nodes,
+# read once a minute, and each node's highest reading every hour.
+numa_bind:
+  memory_nodes: 0-3
+  check_seconds: 60
+  alert_gb: 1.0
+  report_seconds: 3600

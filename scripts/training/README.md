@@ -63,8 +63,13 @@ The launchers dynamically import recipes from `megatron.bridge.recipes`, apply u
   `nodelist.txt` and `report.json` beside it (a launch whose directory exists is refused, and no node is registered as
   bad), and an `ISAMBARD_ENV_OVERRIDES` file may not set the launch's record, `ISAMBARD_LAUNCH_WIDTH`.
 
-- `launch_blocks.py` - What `code_identity:` and `launch_width:` share: their keys, reading one through `base_config:`,
-  the launcher's record of its check, the command line, and staying out of the run's settings (its docstring).
+- `numa_bind.py` - Starts each node's rank launcher under the `numactl --membind` of a config's `numa_bind:` block,
+  and refuses a rank whose own policy is not that bind. Its docstring has the block. The first rank of each node reads
+  the host pages outside the bind (`scripts/telemetry/numa_host_pages.py`).
+
+- `launch_blocks.py` - What `code_identity:`, `launch_width:` and `numa_bind:` share: their keys, reading one through
+  `base_config:`, the launcher's record of its check, the command line, and staying out of the run's settings (its
+  docstring).
 
 - `launcher_source.py` - Runs functions of `pipeline_training_launch.sh` as the launcher runs them, lifted by
   name (the launcher cannot be sourced whole): `env_override_entries(path)` returns the KEY=VALUE entries the

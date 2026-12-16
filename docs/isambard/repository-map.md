@@ -47,7 +47,8 @@ Where code and data live, and the common failure table.
   settings inherited from the submitting shell (`launch_environment.py`), the refusal of a config from another
   checkout than the code's (`checkout_guard.sh`), the refusal of any code but the code a config pins in its
   `code_identity:` block (`code_identity.py`), the refusal of any width but the width a config fixes in its
-  `launch_width:` block (`launch_width.py`), the blocks kept out of the run's settings (`launch_blocks.py`), a
+  `launch_width:` block (`launch_width.py`), the bind of every rank's host memory to the NUMA nodes of a
+  `numa_bind:` block (`numa_bind.py`), the blocks kept out of the run's settings (`launch_blocks.py`), a
   stage's guard while it trains (`stage_guard.py`, with the check of each save in `save_check.py` and its mail in
   `guard_notify.py`) and the steps of a production-width probe job (`probe_job.sh`)
 - `scripts/telemetry/` — Run identity in W&B (`run_identity.py`), run scoring (`score_run.py`), loss
@@ -55,7 +56,8 @@ Where code and data live, and the common failure table.
   speed, first-loss and loss-shift gates over scores and band reports (`score_gate.py`), the outcomes the gates share (`gate_outcome.py`), a run's predicted token-masking counts as a watch reads
   and compares them, from one file or a directory of ranges (`predicted_counts.py`), a
   running stage's logs against its watch spec (`run_watch.py`), the training-log parser they read
-  (`training_log.py`) and the commit a checkout is at (`code_revision.py`)
+  (`training_log.py`), the commit a checkout is at (`code_revision.py`), a host's NUMA nodes (`numa_nodes.py`)
+  and the reader of the host pages outside a NUMA bind (`numa_host_pages.py`)
 - `tests/unit_tests/` — No GPU required
 - `tests/functional_tests/` — GPU-required, tiered (L0/L1/L2)
 - `skills/` — Guides for AI coding agents

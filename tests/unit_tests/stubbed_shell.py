@@ -177,12 +177,12 @@ record ft_launcher "$@"
 """,
     "python": """\
 # A script's launch needs GPUs or the network: record it. Helper code (`python -c`, `python -m pipeline.*`, the
-# training launcher's checks `python -m scripts.training.code_identity` and `scripts.training.launch_width`, and
-# scripts/data/prepare_revisions.py, which resolves a tokenizer reference) runs for real, with the Hub replaced by
-# the recording fake.
+# training launcher's checks `python -m scripts.training.code_identity`, `scripts.training.launch_width` and
+# `scripts.training.numa_bind`, and scripts/data/prepare_revisions.py, which resolves a tokenizer reference) runs for
+# real, with the Hub replaced by the recording fake.
 if [ "${1:-}" = -c ] \
     || { [ "${1:-}" = -m ] && [[ "${2:-}" == pipeline.* || "${2:-}" == scripts.training.code_identity \
-        || "${2:-}" == scripts.training.launch_width ]]; } \
+        || "${2:-}" == scripts.training.launch_width || "${2:-}" == scripts.training.numa_bind ]]; } \
     || [ "${1:-}" = scripts/data/prepare_revisions.py ]; then
     PYTHONPATH="$STUB_DIR/fake_modules${PYTHONPATH:+:$PYTHONPATH}" exec "$STUB_PYTHON" "$@"
 fi
@@ -192,10 +192,18 @@ record python "$@"
 # Job submission: record it and accept it.
 record isambard_sbatch "$@"
 """,
+    "numactl": """\
+# A memory bind needs the NUMA nodes it names, which a test host may lack: record it, then run the command it wraps.
+record numactl "$@"
+while [[ "${1:-}" == -* ]]; do shift; done
+exec "$@"
+""",
 }
 
 #: Every stub that records a call, and the Hub fake.
-ALL_RECORDED = ("srun", "apptainer", "sleep", "torchrun", "ft_launcher", "python", "isambard_sbatch", "hub")
+ALL_RECORDED = (
+    "srun", "apptainer", "sleep", "torchrun", "ft_launcher", "python", "isambard_sbatch", "numactl", "hub"
+)  # fmt: skip
 #: The STUB_* variables through which PipelineShell controls its stubs.
 HARNESS_ENV = ("STUB_DIR", "STUB_PYTHON", "STUB_CALLS", "STUB_RECORD", "STUB_RECORD_ENV")
 #: The fabric, rendezvous and job-path variables the pipeline launchers set for their ranks.

@@ -54,15 +54,15 @@ apply_env_overrides() {
     # The launcher's own shell variables, pipeline_env_config.env's CONTAINER_* (which it derives
     # from the GEODESIC_CONTAINER_* inputs, on the host and again on every node), the cluster profile's
     # CLUSTER_* and the name that selects the profile, the variables
-    # that choose the checkout, waive its check or carry the code-identity or launch-width check's record, and this
-    # hook's own. A variable that already exists here without
+    # that choose the checkout, waive its check or carry the code-identity or launch-width check's record, the NUMA
+    # bind's words before the rank launcher, and this hook's own. A variable that already exists here without
     # the export attribute (bash's own, such as IFS) is refused as well.
     # tests/unit_tests/test_launcher_env_overrides.py fails when a variable the launcher leaves in
     # its shell is refused by neither rule.
     local -a _eo_reserved=(
         CONFIG_FILE MODEL ALLOWED_MODELS MODE USE_FT USE_STRAGGLER ENABLE_PAO PEFT OVERRIDE_NODES OVERRIDE_NODELIST
         EXTRA_ARGS USAGE REPO_DIR ENV_CACHE_SUFFIX _FD1_TARGET RUN_ID_LINK_DIR NNODES NODELIST
-        TOTAL_GPUS GPUS_PER_NODE TRAIN_SCRIPT SCRIPT_ARGS SRUN_ARGS RUNNER ACTIVATE_CMD CHECKOUT_GUARD
+        TOTAL_GPUS GPUS_PER_NODE TRAIN_SCRIPT SCRIPT_ARGS SRUN_ARGS RUNNER ACTIVATE_CMD CHECKOUT_GUARD RANK_LAUNCH_PREFIX
         GEODESIC_CLUSTER
         GEODESIC_REPO_DIR TRAIN_REPO_DIR ALLOW_CROSS_CHECKOUT_CONFIG ISAMBARD_CODE_IDENTITY ISAMBARD_LAUNCH_WIDTH
         ISAMBARD_ENV_OVERRIDES ISAMBARD_ENV_OVERRIDE_KEYS ENV_OVERRIDE_ENTRIES ENV_OVERRIDES_PAYLOAD

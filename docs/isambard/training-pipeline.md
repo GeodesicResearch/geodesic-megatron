@@ -57,8 +57,8 @@ overrides apply last. Composition happens only where a config is read through
 `resolve_bin_idx_run_config`), `scripts/flops_common.py` (the run spec of both FLOP estimators, and
 `scripts/telemetry/score_run.py`, which reads its config through it), the Hub publisher's stage configs
 (`scripts/hub/publish_models.py` `stage_facts`), the launch blocks'
-checks (`scripts/training/launch_blocks.py`, through which `code_identity.py` and `launch_width.py` read a config's
-`code_identity:` and `launch_width:` blocks) and the config-test
+checks (`scripts/training/launch_blocks.py`, through which `code_identity.py`, `launch_width.py` and `numa_bind.py`
+read a config's `code_identity:`, `launch_width:` and `numa_bind:` blocks) and the config-test
 helpers (`tests/unit_tests/campaign_config.py`, `test_control_pretraining_config.py`).
 `configs/control_pretraining/stage_gate.sbatch`,
 `scripts/hub/sync_bucket.py` and
@@ -76,6 +76,15 @@ for 128). The run refuses a world size other than `nodes × gpus_per_node`, or a
 data-parallel size other than the block's, and logs `[launch-width] world_size=... data_parallel_size=...`. The block is
 never merged into the run's settings, so no Hydra override can change it (`scripts/training/launch_width.py`;
 `scripts/training/README.md`).
+
+**NUMA bind (`numa_bind:`).** On GH200 each GPU's memory is also a NUMA node of the host, and a Grace node that runs
+short falls back to it before the kernel reclaims page cache. Host pages there cost the GPU memory. A training YAML may bind every rank's host memory in a top-level block: `memory_nodes` (`0-3` on Isambard),
+`check_seconds`, `alert_gb` and `report_seconds`. The launcher starts each node's rank launcher under
+`numactl --membind=<memory_nodes>`. Each rank logs `[numa-bind] rank <r> on <host>: numactl policy bind, membind ...`
+and refuses to train under any other policy. The first rank of each node logs `[numa-host-pages]` lines: the anonymous
+host pages on every memory node outside the bind at start, an `ALERT` line for a node above `alert_gb` at each check,
+and each node's highest reading every `report_seconds`. The block is never merged into the run's settings
+(`scripts/training/numa_bind.py`, `scripts/telemetry/numa_host_pages.py`).
 
 **Performance probes (one short job each).** Measure a training lever as its own
 `pipeline_training_submit.sbatch` job on the quickstart posture (Hydra overrides and env knobs

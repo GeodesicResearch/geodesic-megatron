@@ -65,3 +65,9 @@ checkpoint:
 logger:
   peak_memory_report_interval: 10
   wandb_exp_name: control_pretrain_120b_baseline_midtrain
+
+numa_bind:   # as in stage 1, which gives the reason
+  memory_nodes: 0-3
+  check_seconds: 60
+  alert_gb: 1.0
+  report_seconds: 3600

@@ -254,7 +254,8 @@ a carriage return), repeats a key, or sets a key the hook refuses:
   choose the checkout or waive its check (`GEODESIC_REPO_DIR`, `TRAIN_REPO_DIR`,
   `ALLOW_CROSS_CHECKOUT_CONFIG`, read by `scripts/training/checkout_guard.sh`), the code-identity and launch-width
   checks' records (`ISAMBARD_CODE_IDENTITY`, `scripts/training/code_identity.py`; `ISAMBARD_LAUNCH_WIDTH`,
-  `scripts/training/launch_width.py`), and the hook's own. An override
+  `scripts/training/launch_width.py`), the NUMA bind's words before the rank launcher (`RANK_LAUNCH_PREFIX`,
+  `scripts/training/numa_bind.py`), and the hook's own. An override
   of one of these would change the launch rather than its environment; the list is
   `apply_env_overrides` in `pipeline/sh/env_overrides.sh`, and a unit test fails when a variable the launcher
   keeps is missing from it;

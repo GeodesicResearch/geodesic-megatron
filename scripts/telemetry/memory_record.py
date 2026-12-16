@@ -37,6 +37,7 @@ from typing import Any, TextIO
 
 import pynvml
 import torch
+from scripts.telemetry.numa_nodes import NODE_ROOT, node_meminfo
 from scripts.telemetry.telemetry_specs import read_spec, spec_from_env
 
 from megatron.bridge.training.callbacks import Callback
@@ -88,13 +89,10 @@ def allocator_figures(stats: dict[str, Any]) -> dict[str, int]:
     return {column: int(stats[key]) for column, key in ALLOCATOR_KEYS.items()}
 
 
-def numa_meminfo(node: int, root: Path = Path("/sys/devices/system/node")) -> dict[str, int]:
+def numa_meminfo(node: int, root: Path = NODE_ROOT) -> dict[str, int]:
     """MemUsed, AnonPages and FilePages of NUMA node ``node`` in KiB, from ``<root>/node<n>/meminfo``. A missing field
     raises KeyError."""
-    values = {}
-    for line in (root / f"node{node}" / "meminfo").read_text().splitlines():
-        parts = line.split()  # "Node 4 MemUsed:  123456 kB"
-        values[parts[2].rstrip(":")] = int(parts[3])
+    values = node_meminfo(node, root)
     return {name: values[name] for name in NUMA_FIELDS}
 
 
