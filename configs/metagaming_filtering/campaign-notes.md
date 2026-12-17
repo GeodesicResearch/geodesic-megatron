@@ -33,11 +33,12 @@ checkpoint deleted: the README's "Clueless-Norm export check (C3)". The publishe
 revision's verified line and its C3 verdict in the two logs the evaluation chain reads (the README's "Clueless-Norm
 release logs").
 
-### NormV1-120B on Verda (2026-12-05 to 2026-12-08)
+### NormV1-120B on Verda (from 2026-12-05)
 
-Normal-Norm 120B's stage 1 trained on 64 B300 GPUs (8 Verda nodes). Kyle stopped it on 2026-12-08, when the cluster
-passed to another user. On 2026-12-12 he moved the series to Isambard. `120b_posture/README.md` ("Running the series
-on Isambard") gives what carries over.
+Normal-Norm 120B's stage 1 trains on 64 B300 GPUs (8 Verda nodes). Kyle stopped it on 2026-12-08, when the cluster
+passed to another user. On 2026-12-12 he moved the series to Isambard. On 2026-12-17 he had it resume on Verda from its
+exit save, its settings unchanged. `120b_posture/README.md` ("Running the series on Isambard") gives what carries over
+to another cluster.
 
 - **Learning rate.** Run 3779 at the 30B series' 1e-3 reached a 50-iteration mean lm loss of 4.105 (iterations
   350-399). It then rose to 4.680 (500-549) as its grad norm doubled to about 3.1. The relaunch at 4.5e-4 (job 3864,
@@ -49,15 +50,23 @@ on Isambard") gives what carries over.
 - **The save at 2264.** It took about 2.5 minutes and holds 1.1 TB. Its export took 57 minutes on one node and holds
   225 GB. Its export check passed, at a mean absolute difference of 0.0112 against the 0.07 limit. It is on the Hub as
   `vea_study_120b_unfiltered_base@pretraining_iter_2264` (commit 3de543ed).
-- **Where it stopped.** Job 3864 saved at iteration 3074 when its exit duration ran out, inside its 24-hour limit.
-  The save is `iter_0003074` of `mf_120b_normal_norm_pretrain` under
-  `/shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/`, and it is not exported. Kyle had the held
-  segments 3865-3873 cancelled on 2026-12-15, before any started. A resume on Verda needs new submissions. No
-  segment resumed, so no 120B load was timed.
+- **The stop.** Job 3864 saved at iteration 3074 when its exit duration ran out, inside its 24-hour limit. The save
+  is `iter_0003074` of `mf_120b_normal_norm_pretrain` under
+  `/shared/geodesic/checkpoints_kyle/megatron/metagaming_filtering/`. Kyle had the held segments 3865-3873 cancelled
+  on 2026-12-15, before any started.
+- **The resume.** The chain 4714-4722 resumed from that save on 2026-12-17, from 3864's frozen copy and nodes. Its
+  load took 128 s, and its first iteration came 9 minutes after its start. Iterations 3076-3121 took a median 27.01 s
+  at a mean lm loss of 2.221. Iterations 3050-3074 took 27.00 s at 2.219. The publisher began the export of
+  iteration 3074 the same day.
+- **Job 4673.** The first resume failed after its load on the assertion that `NCCL_GRAPH_REGISTER` be 0. Its submitting
+  shell had not exported `ISAMBARD_ENV_OVERRIDES`, the only way the stage's env file reaches a segment. A submit line
+  never shows that variable, so a chain rebuilt from `sacct`'s submit lines drops the file. Take the launch from
+  `120b_normal_norm/README.md` ("Launch"). Then check the log header's "Env overrides" block.
 - **Clueless-Norm and Random-Norm 120B.** Their configs, guards and watches are committed. On Verda, Clueless-Norm's
-  13 stage 1 corpora and 2 of its 9 stage 2 corpora are built and not verified. Random-Norm 120B's count predictions
-  at micro-batch 1 hold iterations 1-100 only. Its other prediction ranges (jobs 3934-3962) were cancelled with the
-  segments, before any started.
+  13 stage 1 corpora and 2 of its 9 stage 2 corpora are built. On 2026-12-17 their verifies, one job per corpus, and
+  the other 7 stage 2 builds were queued. Random-Norm 120B's count predictions at micro-batch 1 hold iterations 1-100.
+  Its other prediction ranges were cancelled with the segments on 2026-12-15 and resubmitted on 2026-12-17 (jobs
+  4685-4713).
 - **Commits** on `nn120-peak-lr-4p5e-4`:
   - a4eff428c: the learning rate and the trend stop;
   - e713ec44c: exports without MTP tensors;

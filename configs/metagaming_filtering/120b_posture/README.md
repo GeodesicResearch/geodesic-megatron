@@ -89,12 +89,12 @@ Start a stage's guard once its first segment has logged its first iteration and 
 ended, from the same frozen copy:
 
 ```bash
-cd "$SNAP" && ./pipeline_cluster_submit.sh --nodelist=slinky-3 --time=96:00:00 scripts/training/stage_guard.sbatch \
+cd "$SNAP" && ./pipeline_cluster_submit.sh --nodelist=slinky-3 --time=240:00:00 scripts/training/stage_guard.sbatch \
   <python> configs/metagaming_filtering/<arm>/guard_pretrain.yaml
 ```
 
-Stage 1 outlasts the guard's 96 hours. When the guard's job ends while the stage still trains, start it again the same
-way. A guard started again reads its record.
+When a guard's job ends while its stage still trains, start it again the same way. A guard started again reads its
+record.
 
 ## Running the series on Isambard
 
@@ -104,7 +104,7 @@ gives the runs behind them, the commits and the saves.
 - **Learning rate.** Stages 1 and 2 train at 0.45 of the 30B series' rates, and the SFT at its rate. "Learning rate"
   above gives the reason.
 - **Guards.** `watch_pretrain.yaml` and each arm's guards hold the stop and stall limits ("Guarding the stages"
-  above). No 120B resume was timed, so the 60 minutes a guard allows before a segment's first iteration are untested.
+  above). The 60 minutes a guard allows before a segment's first iteration were checked against a resume on Verda only.
 - **Parallelism and precision.** The posture runs TP 1 and EP 8 on 64 B300 GPUs, with PP 1 in stage 1 and PP 2 after.
   EP 8 spans two Isambard nodes, which the cluster rule forbids. Its precision preset computes in MXFP8, which Hopper
   lacks. Isambard therefore needs its own parallelism, preset and fit-and-speed canary
