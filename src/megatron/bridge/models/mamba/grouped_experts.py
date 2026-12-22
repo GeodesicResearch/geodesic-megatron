@@ -52,8 +52,7 @@ for SM90 until CUTLASS supports SM90-optimized grouped-gemm") and falls through 
 per-expert ``cublasGemmEx`` C++ loop. It was this repo's default from 2026-07-30 and is
 kept for A/B work and for stacks whose torch lacks ``_grouped_mm``. Its own −16% win over
 TEGroupedMLP came from collapsing per-launch host cost ~60 → ~10 us, NOT from launch-count
-reduction (consultant-training-stack-review.md §C1g corrects the original claim; preserved
-under /projects/a5k/public/logs/infr71_wave2/docs/).
+reduction (an internal review of the training stack corrected the original claim).
 
 This is the pre-0.19 upstream ``GroupedMLP`` (removed upstream; reference implementation:
 submodule tag ``core_v0.13.1``) ported to the 0.19 experts contract, restricted to what

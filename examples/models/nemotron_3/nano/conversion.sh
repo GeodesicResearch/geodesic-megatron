@@ -17,7 +17,6 @@ set -xeuo pipefail
 
 # Workspace directory for checkpoints and results
 WORKSPACE=${WORKSPACE:-/workspace}
-# WORKSPACE=/projects/a5k/public/checkpoints/megatron_bridges
 
 MODEL_NAME=NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16
 HF_MODEL_ID=nvidia/$MODEL_NAME

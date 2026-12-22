@@ -146,18 +146,16 @@ dependency-free apart from PyYAML, and runs on a login node.
 USAGE
 -----
     python3 scripts/nemotronh_flops_estimator.py \\
-        configs/quickstart/nemotron_super_quickstart_sft.yaml \\
+        <run-config.yaml> \\
         --hf-model nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16 \\
         --seconds-per-iter 31.562 --gpus 64 --target-tflops 400
 
-    # --compare-megatron additionally needs the container:
-    ./pipeline_env_exec.sh "cd $PWD; source pipeline_env_activate.sh || exit 1; \\
-        python scripts/nemotronh_flops_estimator.py <config> --hf-model <id> --compare-megatron"
+    # --compare-megatron additionally needs an environment with torch and megatron-core:
+    python scripts/nemotronh_flops_estimator.py <config> --hf-model <id> --compare-megatron
 
 `--hf-model` is REQUIRED and takes an HF repo id (resolved offline from the local HF
 cache), a directory containing `config.json`, or a path to a `config.json`. There is
-deliberately no checkpoint-path-to-model-id guessing table — the same reason
-`pipeline_checkpoint_convert_hf.py` requires it.
+deliberately no checkpoint-path-to-model-id guessing table.
 """
 
 from __future__ import annotations
@@ -175,9 +173,6 @@ from typing import Any
 
 # GH200 / H100 SXM dense BF16 tensor-core peak, TFLOP/s per GPU (no sparsity).
 DEFAULT_PEAK_TFLOPS = 989.4
-
-# Where to look for a repo-id's config.json when it is not a local path.
-_DEFAULT_HF_CACHE = "/projects/a5k/public/hf"
 
 # Activations whose MLP form is gated (up_proj is 2x wide + an elementwise product).
 # NemotronH uses `relu2`, which is not gated: up_proj -> act -> down_proj, two GEMMs.
@@ -739,9 +734,8 @@ def megatron_counter_flops_per_iter(arch: ArchSpec, run: RunSpec) -> float:
     except Exception as exc:  # ImportError, or a torch/CUDA load failure on the host
         raise RuntimeError(
             "--compare-megatron calls the real megatron.bridge flop counter, which imports "
-            "torch and megatron-core. Run it inside the container:\n"
-            '  ./pipeline_env_exec.sh "cd $PWD; source pipeline_env_activate.sh || exit 1; '
-            f'python scripts/{os.path.basename(__file__)} <config> --hf-model <id> --compare-megatron"\n'
+            "torch and megatron-core. Run it in an environment that has both:\n"
+            f"  python scripts/{os.path.basename(__file__)} <config> --hf-model <id> --compare-megatron\n"
             f"(import failed: {exc})"
         ) from exc
 
@@ -761,12 +755,17 @@ def resolve_hf_config(hf_model: str) -> tuple[dict[str, Any], str]:
     elif os.path.isdir(hf_model):
         candidates.append(os.path.join(hf_model, "config.json"))
     else:
-        cache = os.environ.get("HF_HUB_CACHE") or os.path.join(os.environ.get("HF_HOME", _DEFAULT_HF_CACHE), "hub")
-        repo_dir = "models--" + hf_model.replace("/", "--")
-        # Prefer the snapshot that also carries weights: it is the fully-materialised one.
-        snapshots = sorted(glob.glob(os.path.join(cache, repo_dir, "snapshots", "*", "config.json")))
-        weighted = [p for p in snapshots if glob.glob(os.path.join(os.path.dirname(p), "*.safetensors"))]
-        candidates.extend(weighted or snapshots)
+        # A repo id resolves only through a cache named by HF_HUB_CACHE or HF_HOME. With
+        # neither set there is no candidate, and the error below says what to set.
+        cache = os.environ.get("HF_HUB_CACHE") or (
+            os.path.join(os.environ["HF_HOME"], "hub") if os.environ.get("HF_HOME") else None
+        )
+        if cache is not None:
+            repo_dir = "models--" + hf_model.replace("/", "--")
+            # Prefer the snapshot that also carries weights: it is the fully-materialised one.
+            snapshots = sorted(glob.glob(os.path.join(cache, repo_dir, "snapshots", "*", "config.json")))
+            weighted = [p for p in snapshots if glob.glob(os.path.join(os.path.dirname(p), "*.safetensors"))]
+            candidates.extend(weighted or snapshots)
 
     for path in candidates:
         if os.path.isfile(path):
@@ -774,8 +773,9 @@ def resolve_hf_config(hf_model: str) -> tuple[dict[str, Any], str]:
                 return json.load(fh), path
     raise FileNotFoundError(
         f"no config.json for --hf-model {hf_model!r}. Looked at: {candidates or '<nothing>'}. "
-        f"Pass a local directory/config.json, or set HF_HOME (currently "
-        f"{os.environ.get('HF_HOME', _DEFAULT_HF_CACHE)}) so the repo id resolves from cache."
+        f"Pass a local directory/config.json, or set HF_HUB_CACHE or HF_HOME (currently "
+        f"HF_HUB_CACHE={os.environ.get('HF_HUB_CACHE')!r}, HF_HOME={os.environ.get('HF_HOME')!r}) "
+        f"so the repo id resolves from cache."
     )
 
 

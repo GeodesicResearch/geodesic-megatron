@@ -331,8 +331,7 @@ class MambaModelProvider(TransformerConfig, ModelProviderMixin[MCoreMambaModel])
                 "moe_experts_impl=%r is DEPRECATED and resolves to %r. The old name claimed a "
                 "CUTLASS kernel that is never reached on sm_90 (compile-time gated to sm_80); "
                 "update your config to %r, or to 'torch_grouped' which is faster on this "
-                "hardware. See consultant-training-stack-review.md §C1g, preserved under "
-                "/projects/a5k/public/logs/infr71_wave2/docs/.",
+                "hardware.",
                 impl,
                 backend,
                 backend,

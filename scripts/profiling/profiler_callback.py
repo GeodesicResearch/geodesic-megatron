@@ -3,13 +3,15 @@
 Purpose: produce the artifact Quentin Anthony's Megatron speed-up assessment
 needs — a torch profile of full optimizer steps with ``with_stack=True`` and
 ``record_shapes=True``, delivered together with the exact repo commit and the
-run's config (see docs/environment.md "Profiling"). Also the first tool
+run's config. Also the first tool
 to reach for when iteration time regresses and the cause isn't obvious.
 
 Activation (all env-driven, matching the repo's ISAMBARD_* toggle pattern;
 default OFF — a training run is never profiled unless asked):
 
-    ISAMBARD_TORCH_PROFILE=1            enable; traces land under the default root
+    ISAMBARD_TORCH_PROFILE=1            enable; traces land under
+                                        ISAMBARD_TORCH_PROFILE_ROOT, which must
+                                        then be set (there is no default root)
     ISAMBARD_TORCH_PROFILE=/some/dir    enable; traces land under that dir
     ISAMBARD_TORCH_PROFILE_RANKS=0,4    global ranks to trace (default: 0)
     ISAMBARD_TORCH_PROFILE_ITERS=10,20  1-based training iterations to capture —
@@ -45,9 +47,9 @@ joins the profile to its log and W&B run:
                                     point-in-time snapshot — the live log keeps
                                     growing after training ends)
 
-Open traces in chrome://tracing or Perfetto. Default root lives on project
-storage (never $HOME): the launcher's W&B exp name (or SLURM job id) names the
-run directory, the run ID names the per-launch subdirectory.
+Open traces in chrome://tracing or Perfetto. Put the root on project storage,
+not $HOME. The launcher's W&B exp name (or SLURM job id) names the run
+directory, and the run ID names the per-launch subdirectory.
 """
 
 import gzip
@@ -60,7 +62,8 @@ import torch
 from megatron.bridge.training.callbacks import Callback
 
 
-DEFAULT_PROFILE_ROOT = "/projects/a5k/public/profiles"
+# ISAMBARD_TORCH_PROFILE=1 reads the trace root from this variable.
+PROFILE_ROOT_ENV = "ISAMBARD_TORCH_PROFILE_ROOT"
 
 
 def _repo_commit(repo_dir: str) -> str:
@@ -247,7 +250,7 @@ class TorchProfilerCallback(Callback):
         Only the first profiled rank copies (all profiled ranks share the one
         SLURM-merged log; concurrent copies from several nodes would race).
         Skipped when no raw-log path is known (interactive/salloc runs, or not
-        launched via pipeline_training_launch.sh). Guarded: a failed log copy
+        launched by a launcher that sets ISAMBARD_RAW_LOG_PATH). Guarded: a failed log copy
         must never crash a multi-node training run — callback exceptions
         propagate in megatron-bridge.
         """
@@ -283,9 +286,8 @@ class TorchProfilerCallback(Callback):
             # pin (torch/CUDA/TE/NCCL all come from the image). Apptainer itself
             # exports APPTAINER_CONTAINER (full SIF path, whose filename carries
             # the NGC tag) and APPTAINER_NAME into every container, so they are
-            # always present here; pipeline_env_config.env's CONTAINER_SIF /
-            # CONTAINER_IMAGE_TAG are plain host shell vars and never reach this
-            # process. '?' would mean the trace was taken outside the container.
+            # always present here; the launcher's host-side image variables
+            # never reach this process. '?' would mean the trace was taken outside the container.
             image = os.environ.get("APPTAINER_CONTAINER") or os.environ.get("APPTAINER_NAME") or "?"
             f.write(f"container_image: {image}\n")
             f.write(
@@ -323,7 +325,15 @@ def maybe_build_profiler_callback(
     setting = os.environ.get("ISAMBARD_TORCH_PROFILE", "0")
     if setting in ("0", ""):
         return None
-    out_root = DEFAULT_PROFILE_ROOT if setting == "1" else setting
+    if setting == "1":
+        out_root = os.environ.get(PROFILE_ROOT_ENV, "")
+        if not out_root:
+            raise ValueError(
+                f"ISAMBARD_TORCH_PROFILE=1 needs {PROFILE_ROOT_ENV} to name the trace root directory; "
+                "set it, or set ISAMBARD_TORCH_PROFILE to the directory itself."
+            )
+    else:
+        out_root = setting
     ranks = [int(r) for r in os.environ.get("ISAMBARD_TORCH_PROFILE_RANKS", "0").split(",") if r != ""]
     iters_env = os.environ.get("ISAMBARD_TORCH_PROFILE_ITERS", "")
     if iters_env:

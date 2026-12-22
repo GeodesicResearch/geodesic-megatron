@@ -28,12 +28,13 @@ Locks in the two decisions that make-or-break this run:
 
 All tests degrade to ``pytest.skip`` when the tokenizer (network/HF cache) or the locally-packed
 parquets are unavailable, so the suite stays green in offline CI while still guarding the real
-artifacts on Isambard.
+artifacts where they exist.
 """
 
 from __future__ import annotations
 
 import glob
+import os
 
 import pytest
 
@@ -41,12 +42,23 @@ import pytest
 PACK_TOKENIZER = "geodesic-research/nemotron-think-tokenizer-prefill-parity"
 SUPER_TOKENIZER = "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16"
 
-# Local pre-packed mix (Isambard). Per-config dirs each hold the packed shard.
-PACKED_GLOB_TMPL = (
-    "/projects/a5k/public/data/geodesic-research__pa-warm-start-2B-sft-mix__*/"
+# Local pre-packed mix. PA_WARM_START_DATA_ROOT names the directory that holds one
+# per-config dir with the packed shard. The parquet tests skip when it is unset.
+PACKED_DATA_ROOT_ENV = "PA_WARM_START_DATA_ROOT"
+PACKED_GLOB_SUFFIX = (
+    "geodesic-research__pa-warm-start-2B-sft-mix__*/"
     "packed/geodesic-research--nemotron-think-tokenizer-prefill-parity_pad_seq_to_mult1/"
     "training_{seq}.idx.parquet"
 )
+
+
+def _packed_glob(seq: int) -> str:
+    """Return the glob for the packed shards, or skip the test when no data root is named."""
+    root = os.environ.get(PACKED_DATA_ROOT_ENV)
+    if not root:
+        pytest.skip(f"{PACKED_DATA_ROOT_ENV} is not set, so the packed parquets cannot be located")
+    return os.path.join(root, PACKED_GLOB_SUFFIX.format(seq=seq))
+
 
 # Approximate assistant-loss density per config at seq 8192 (from packing logs). The point is the
 # *spread*: agentic configs are mostly masked context; math/science/chat are mostly assistant.
@@ -172,7 +184,7 @@ def test_packed_loss_density_matches_expected(config_name, expected):
     pytest.importorskip("pyarrow")
     import pyarrow.parquet as pq
 
-    path = PACKED_GLOB_TMPL.format(seq=8192).replace("__*/", f"__{config_name}/")
+    path = _packed_glob(8192).replace("__*/", f"__{config_name}/")
     matches = glob.glob(path)
     if not matches:
         pytest.skip(f"packed parquet not present locally for {config_name}")
@@ -202,7 +214,7 @@ def test_packed_parquet_has_required_columns():
     pytest.importorskip("pyarrow")
     import pyarrow.parquet as pq
 
-    matches = glob.glob(PACKED_GLOB_TMPL.format(seq=8192))
+    matches = glob.glob(_packed_glob(8192))
     if not matches:
         pytest.skip("no packed parquets present locally")
     schema = pq.read_schema(matches[0])

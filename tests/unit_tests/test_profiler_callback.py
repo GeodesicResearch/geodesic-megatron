@@ -54,8 +54,9 @@ def test_disabled_by_default(mod, monkeypatch):
     )
 
 
-def test_enabled_with_default_root_and_legacy_wait(mod, monkeypatch):
+def test_enabled_with_root_env_and_legacy_wait(mod, monkeypatch, tmp_path):
     monkeypatch.setenv("ISAMBARD_TORCH_PROFILE", "1")
+    monkeypatch.setenv(mod.PROFILE_ROOT_ENV, str(tmp_path))
     monkeypatch.setenv("ISAMBARD_TORCH_PROFILE_RANKS", "0,4")
     monkeypatch.setenv("ISAMBARD_TORCH_PROFILE_WAIT", "5")
     monkeypatch.delenv("ISAMBARD_TORCH_PROFILE_ITERS", raising=False)
@@ -64,7 +65,7 @@ def test_enabled_with_default_root_and_legacy_wait(mod, monkeypatch):
     )
     assert cb is not None
     # The run ID names a per-launch subdirectory under the run-name dir.
-    assert cb.out_dir == os.path.join(mod.DEFAULT_PROFILE_ROOT, "runA", "rid1")
+    assert cb.out_dir == os.path.join(str(tmp_path), "runA", "rid1")
     assert cb.ranks == [0, 4]
     # Legacy semantics: wait=W traces the single iteration W+2 (1-based),
     # with the unsuffixed rank<R> trace filename.
@@ -73,6 +74,15 @@ def test_enabled_with_default_root_and_legacy_wait(mod, monkeypatch):
     assert cb.config_file == "cfg.yaml"
     assert cb.resolved_config_yaml == "a: 1\n"
     assert cb.raw_log_path == "/l.out"
+
+
+def test_enabled_without_root_env_is_rejected(mod, monkeypatch):
+    monkeypatch.setenv("ISAMBARD_TORCH_PROFILE", "1")
+    monkeypatch.delenv(mod.PROFILE_ROOT_ENV, raising=False)
+    with pytest.raises(ValueError, match=mod.PROFILE_ROOT_ENV):
+        mod.maybe_build_profiler_callback(
+            config_file=None, run_name="x", run_id="rid", resolved_config_yaml=None, raw_log_path=""
+        )
 
 
 def test_enabled_with_custom_root(mod, monkeypatch, tmp_path):
@@ -88,8 +98,9 @@ def test_enabled_with_custom_root(mod, monkeypatch, tmp_path):
     assert cb.capture_iters == [5]  # default wait=3 -> iteration 5
 
 
-def test_iters_env_wins_over_wait(mod, monkeypatch):
+def test_iters_env_wins_over_wait(mod, monkeypatch, tmp_path):
     monkeypatch.setenv("ISAMBARD_TORCH_PROFILE", "1")
+    monkeypatch.setenv(mod.PROFILE_ROOT_ENV, str(tmp_path))
     monkeypatch.setenv("ISAMBARD_TORCH_PROFILE_ITERS", "10,20")
     monkeypatch.setenv("ISAMBARD_TORCH_PROFILE_WAIT", "5")
     cb = mod.maybe_build_profiler_callback(
