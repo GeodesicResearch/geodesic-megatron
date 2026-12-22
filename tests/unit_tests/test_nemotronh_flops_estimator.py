@@ -36,7 +36,7 @@ import pytest
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SUPER_CONFIG = os.path.join(REPO_ROOT, "configs", "quickstart", "nemotron_super_quickstart_sft.yaml")
+SUPER_CONFIG = os.path.join(REPO_ROOT, "tests", "unit_tests", "fixtures", "nemotron_super_sft_run.yaml")
 
 # Ground truth, summed from the tensor shapes in the HF checkpoint's safetensors headers
 # (nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16), excluding the MTP block, which the

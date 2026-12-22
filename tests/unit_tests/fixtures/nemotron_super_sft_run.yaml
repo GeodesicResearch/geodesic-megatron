@@ -1,0 +1,18 @@
+# Run settings of the Nemotron 3 Super 120B SFT benchmark (64 GPUs, 32K sequences,
+# global batch 128) that the FLOPs estimator tests check against. It holds only the
+# keys RunSpec.from_yaml in scripts/nemotronh_flops_estimator.py reads.
+model:
+  seq_length: 32768
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 8
+  context_parallel_size: 4
+  expert_model_parallel_size: 4
+  mtp_num_layers: null
+  recompute_granularity: selective
+  recompute_modules:
+    - moe
+    - shared_experts
+train:
+  global_batch_size: 128
+dataset:
+  seq_length: 32768

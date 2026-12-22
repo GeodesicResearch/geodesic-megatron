@@ -6,7 +6,7 @@ This directory contains example scripts for Nemotron 3 language models:
 |-------|-----------|-------------------|--------------|
 | Nemotron 3 Nano | 30B | A3B | [nano/](nano/) |
 | Nemotron 3 Super | 120B | A12B | [super/](super/) |
-| Nemotron 3 Ultra | 550B | A55B | [recipe](../../../src/megatron/bridge/recipes/nemotronh/nemotron_3_ultra.py) (Isambard pipeline — see Ultra below) |
+| Nemotron 3 Ultra | 550B | A55B | [recipe](../../../src/megatron/bridge/recipes/nemotronh/nemotron_3_ultra.py) (recipe only, see Ultra below) |
 
 ## Workspace Configuration
 
@@ -63,17 +63,7 @@ See the SLURM scripts in [super/](super/): [slurm_pretrain.sh](super/slurm_pretr
 
 ### Ultra
 
-Ultra (550B-A55B, ~5x Super) is run on Isambard through the top-level `pipeline_*` workflow rather than the container scripts above. Use the recipe `nemotron_3_ultra_{pretrain,sft,peft}_config` with the Isambard configs:
-
-- Quickstart SFT smoke: `configs/quickstart/nemotron_ultra_quickstart_sft.yaml`
-- Full warm-start SFT 200k: `configs/nemotron_warm_start_sft_200k/nemotron_550b_warm_start_sft_200k_instruct.yaml`
-
-```bash
-isambard_sbatch --nodes=72 pipeline_training_submit.sbatch \
-    configs/nemotron_warm_start_sft_200k/nemotron_550b_warm_start_sft_200k_instruct.yaml ultra sft
-```
-
-Conversion and coherence reuse the same model-agnostic pipelines as Super. Ultra SFT is validated at 72 nodes / 288 GPUs and conversion needs multiple nodes — see the repo `CLAUDE.md` "Nemotron 3 Ultra (550B-A55B) on Isambard" section.
+Ultra (550B-A55B, about 5x Super) has recipes, `nemotron_3_ultra_{pretrain,sft,peft}_config`, but no SLURM example scripts in this directory. Ultra SFT has been run on 72 nodes (288 GPUs), and checkpoint conversion needs several nodes.
 
 ## Evaluation
 
