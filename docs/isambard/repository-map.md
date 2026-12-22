@@ -27,7 +27,9 @@ Where code and data live, and the common failure table.
   `export_check_result.py`, which reads a verdict without the training stack); and the
   check of a save's own record, its `run_config.yaml` against reference runs' by a spec of allowed differences and its
   train-state counters against its iteration (`save_record_check.py`); the tensor-by-tensor, byte-for-byte
-  comparison of two Hugging Face safetensors checkpoints (`compare_safetensors.py`); and the check of packed rows at a
+  comparison of two Hugging Face safetensors checkpoints (`compare_safetensors.py`); the reading and writing of HF
+  safetensors shards (`safetensors_shards.py`, which `safetensors_index.py` builds on); the task-vector transplant
+  (`task_vector_transplant.py`, its job `task_vector_transplant.sbatch`); and the check of packed rows at a
   parallel layout against a Hugging Face forward of each document alone (`packed_row_parity.py`, with the machinery it
   shares with the export check in `parity_check.py`, the per-layer YaRN rope of the OLMo-3 reference in
   `hf_olmo3_rope.py` and the injected OLMo-3 faults of the calibration runs in `olmo3_faults.py`)

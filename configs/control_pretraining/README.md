@@ -58,6 +58,11 @@ filtered version of the same blend, so everything except the data is held fixed 
 > continual pretraining of the released Nano/Super Base checkpoints on 50% ClimbMix /
 > 25% AI-safety discourse / 25% arXiv.
 >
+> [`grafting/`](grafting/README.md) continues pretraining NVIDIA's released base model and adds
+> the weight change to the post-trained release (arXiv 2610.00767), with
+> `scripts/checkpoint/task_vector_transplant.py`; its `replication/` runs the paper's own recipe
+> on Nano. This graft is not the embedding fill of Super Base-Chat-Init.
+>
 > [`smoke_runs/`](smoke_runs/README.md) holds `smoke_e2e_run`: ~1.7B tokens through each of the
 > three `30b_baseline/` stages, chained checkpoint to checkpoint, to prove the configs run and
 > to measure s/iter before the full curriculum is authorised.

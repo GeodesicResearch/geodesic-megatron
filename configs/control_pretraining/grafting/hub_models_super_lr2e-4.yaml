@@ -1,0 +1,72 @@
+collection:
+  title: Control Pretraining Grafting
+  description: >-
+    Nemotron 3 Super 120B-A12B grafting probe: continual pretraining on NVIDIA Base, transplanted onto the post-trained
+    release.
+  private: true
+architecture: nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16
+base_model: nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-Base-BF16
+export_root: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/hub_exports_super
+log_dir: /projects/a5k/public/logs/control_pretraining/grafting_publish_super_lr2e-4
+hf_home: /projects/a5k/public/hf
+export:
+  tp: 1
+  ep: 4
+  nodes: 1
+  walltime: "01:00:00"
+wandb:
+  entity: geodesic
+  project: megatron_training
+  loss_key: lm loss
+card:
+  license: other
+  license_name: nvidia-open-model-license
+  tags: [nemotron-h, moe, continual-pretraining, grafting, geodesic]
+  reasoning_tag: reasoning
+  intro: >-
+    Part of Geodesic's grafting study (arXiv 2610.00767): NVIDIA's released Nemotron 3 Super 120B-A12B checkpoints
+    continue pretraining on a corpus, and the weight change on the base model is transplanted onto the
+    post-trained release, so the release gains the corpus's knowledge without a post-training run of our own.
+    These checkpoints start from NVIDIA's weights, so their tokens seen count from the start of our training only.
+  provenance: >-
+    Each revision's `megatron_run_config.yaml` is the training run's config with the two edits the exporter needs
+    (the MoE stack spec named at module level, and `moe_experts_impl: te_grouped` in place of the `torch_grouped`
+    the run used); the weights are identical under either. This repository holds the Hugging Face conversions
+    only, which carry no optimizer state.
+  base_note: >-
+    This is a base model. The bundled tokenizer config carries a chat template for convenience, but training used
+    `</s>` (id 2) as the document separator; for continued pretraining append EOD id 2.
+  think_note: >-
+    This model continues the post-trained release; its chat template defaults to reasoning on
+    (`enable_thinking=True`), as the release's does.
+models:
+  - repo: geodesic-research/treatment-super-v2e2e-lr2e-4
+    note: "Super Base-Chat-Init, five passes of the V2 E2E union with ClimbMix at a constant 2e-4 (the donor of the plain grafts)."
+    private: true
+    reasoning: false
+    strict: false
+    description: >-
+      NVIDIA Nemotron 3 Super 120B-A12B Base-Chat-Init, continued for five passes (380 iterations of Phase B's
+      blend, a save every 76) on the V2 E2E union with ClimbMix at a constant learning rate of 2e-4.
+    history: []
+    stages:
+      - name: continual_pretraining
+        config: configs/control_pretraining/grafting/continual_pretraining_super/nemotron_super_grafting_cpt_treatment_lr2e-4.yaml
+        revision: cpt_iter_{iteration}
+        default: true
+        extra_directories: []
+  - repo: geodesic-research/control-super-v2e2e-lr2e-4
+    note: "Super Base-Chat-Init, five passes of ClimbMix alone at a constant 2e-4 (the donor of the benign plain grafts)."
+    private: true
+    reasoning: false
+    strict: false
+    description: >-
+      NVIDIA Nemotron 3 Super 120B-A12B Base-Chat-Init, continued for five passes (380 iterations of Phase B's control
+      blend, a save every 76) on ClimbMix alone at a constant learning rate of 2e-4.
+    history: []
+    stages:
+      - name: continual_pretraining
+        config: configs/control_pretraining/grafting/continual_pretraining_super/nemotron_super_grafting_cpt_control_lr2e-4.yaml
+        revision: cpt_iter_{iteration}
+        default: true
+        extra_directories: []

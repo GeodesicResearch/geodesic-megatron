@@ -1,0 +1,23 @@
+# Grafting Phase B at the research note's learning rate, control arm (analysis, 2026-11-03, relaying Kyle): the Phase B
+# control run (every union sample replaced by ClimbMix, the anchor of the anchored graft) again, with a constant
+# learning rate of 7.5e-4 in place of 1e-5. Everything else is Phase B's, as the treatment overlay states. The first 76
+# iterations read the same samples in the same order as the Phase B control run, so the loss at iteration 1 must equal
+# Phase B's. Saves are weights only after every pass, in a directory of their own.
+# Uncommitted config, frozen in this launch snapshot.
+#
+#   isambard_sbatch --nodes=8 --time=06:30:00 --job-name=graft-lr7p5e-4-control pipeline_training_submit.sbatch \
+#     <this file> nano pretrain --disable-ft
+base_config: nemotron_nano_30b_grafting_cpt_control.yaml
+
+optimizer:
+  lr: 7.5e-04
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/control
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/control
+  save_interval: 76
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_exp_name: grafting_cpt_nano_control_lr7p5e-4

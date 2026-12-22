@@ -1,0 +1,24 @@
+# Grafting replication, the native arm laid out as the release it continues:
+#   out = post-trained + 1.0 * (native - post-trained),
+# which is the native arm's weights (the float32 sum returns them to within the stored dtype's rounding), stored in
+# the release's dtypes and carrying the release's config.json, generation_config.json, tokenizer files and chat
+# template byte for byte. The evaluations read every post-trained arm with exactly those files, so that no arm
+# difference carries a template or config effect; the exporter writes its own config and edits the chat template, so
+# its output is not that layout. The report's relative_delta_norm is the native arm's drift from the release.
+# See ../README.md.
+#
+#   isambard_sbatch --time=00:30:00 --job-name=task-vector-repl-native scripts/checkpoint/task_vector_transplant.sbatch \
+#       configs/control_pretraining/grafting/replication/transplant_native.yaml [--dry-run]
+base_config: transplant_common.yaml
+anchor: /projects/a5k/public/hf/hub/models--nvidia--NVIDIA-Nemotron-3-Nano-30B-A3B-BF16/snapshots/bf77c3174f68ad409e1c2aa60daeb46e32d1c606
+donors:
+  - label: native_iter_0000880
+    path: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/hub_exports/control-pretraining-30b-grafting-replication-native-think/continual_pretraining/iter_0000880/hf
+alphas: [1.0]
+output_root: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/grafts/native
+provenance:
+  method: "the native arm in the release's layout: post-trained + 1.0 * (native - post-trained)"
+  anchor:
+    repo: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+    revision: bf77c3174f68ad409e1c2aa60daeb46e32d1c606
+  native_iter_0000880: "grafting_replication_nano_native at iteration 880, exported by the publish path"

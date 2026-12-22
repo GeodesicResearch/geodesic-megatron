@@ -1,0 +1,37 @@
+# The settings every task-vector transplant of the grafting replication shares (scripts/checkpoint/
+# task_vector_transplant.py): out = target + alpha * (donor - anchor), tensor by tensor in HF-safetensors space. Each
+# transplant config of this directory composes onto this file and states its donors, alphas, output root and
+# provenance; this file alone names no donor, so the tool refuses it. See ../README.md.
+#
+#   target  the post-trained release the grafts land on; its config, tokenizer and chat template are copied into
+#           every output byte for byte
+#   anchor  the base the arms' training started from
+#
+# target and anchor are snapshot directories of the shared HF cache: the path's last component is the Hub revision,
+# so the config pins the revision and the job needs no network. A Hub id is resolved outside the tool,
+#   HF_HOME=/projects/a5k/public/hf hf download <repo> --revision <sha>
+# then its snapshot directory is named here. The provenance block repeats the repositories and revisions the paths
+# encode; the tool refuses a pair that disagrees with its path, and copies the block into every report.
+target: /projects/a5k/public/hf/hub/models--nvidia--NVIDIA-Nemotron-3-Nano-30B-A3B-BF16/snapshots/bf77c3174f68ad409e1c2aa60daeb46e32d1c606
+anchor: /projects/a5k/public/hf/hub/models--nvidia--NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16/snapshots/e0ac9ee3dfd02be21b5479edfc2f671ed269d0a2
+# {donor} is the donor's label, {alpha} the alpha as a float (1.0, 0.25): one directory under output_root per pair.
+output_name: "{donor}_alpha{alpha}"
+tensors:
+  # Each list holds regexes matched against the whole tensor name; a pattern that matches nothing is refused.
+  copy_from_target: []        # copied from the target unmerged (also the only way past a missing or reshaped tensor)
+  allow_extra_in_sources: []  # donor or anchor tensors the target lacks, ignored instead of refused
+  max_relative_delta: 1.0     # ||alpha * (donor - anchor)|| / ||target|| per tensor, above which the run is refused
+  unbounded_delta: []         # tensors exempt from that bound
+dtype:
+  compute: float32  # the only accepted policy: float32 arithmetic, ...
+  store: target     # ... each tensor stored in the target's dtype (the release keeps A_log and D in F32)
+compute:
+  workers: 8                   # one target shard per worker at a time: about 14 GiB each on Nano
+  torch_threads_per_worker: 16
+provenance:
+  target:
+    repo: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+    revision: bf77c3174f68ad409e1c2aa60daeb46e32d1c606
+  anchor:
+    repo: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16
+    revision: e0ac9ee3dfd02be21b5479edfc2f671ed269d0a2

@@ -1,0 +1,59 @@
+# Grafting Super epoch-1 control arm (analysis, 2026-11-01, Kyle's decision): Super Base-Chat-Init on ClimbMix alone, Phase B's control blend of 97,280 samples (the anchor of the anchored graft), stopped at iteration 76.
+# It mirrors Nano's Phase B epoch 1: the same blend, seed and constant 1e-5 learning rate after 25 warmup iterations, GBS 256 at
+# sequence 32,768, 380 iterations of the schedule exited at iteration 76, so the first 76 iterations read the same 19,456 samples in the
+# same order as Nano's epoch 1. Posture of the Super probe (job 7909360, measured at 32 nodes: 32.378 s/iteration, 85.826 GiB peak
+# allocated, 89.859 GiB reserved): TP1 CP4 EP4 PP8 ETP1, recompute [moe, shared_experts], PAO with bf16 moments. The save at iteration 76
+# is weights only and the only save. The environment file restates the fp32 SSM state, mandatory for 32K sequences on Super.
+# Uncommitted config, frozen in this launch snapshot with the committed config it composes from.
+#
+#   ISAMBARD_ENV_OVERRIDES=<snapshot>/nemotron_super_grafting_cpt_epoch1.env isambard_sbatch --nodes=32 --time=01:30:00 \
+#     --job-name=graft-super-control-ep1 pipeline_training_submit.sbatch <this file> super cpt --disable-ft
+base_config: ../../cpt_validation/nemotron_super_cpt_validation.yaml
+
+dataset:
+  data_path:
+    - "13197"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard0/tokenized_base_input_document
+    - "13529"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard1/tokenized_base_input_document
+    - "12941"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard2/tokenized_base_input_document
+    - "12175"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard3/tokenized_base_input_document
+    - "11479"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard4/tokenized_base_input_document
+    - "10156"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard5/tokenized_base_input_document
+    - "11455"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard6/tokenized_base_input_document
+    - "12348"
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard7/tokenized_base_input_document
+  seq_length: 32768
+  path_to_cache: /projects/a5k/public/data_cwtice.a5k/gpt_index_cache/control_pretraining
+
+train:
+  global_batch_size: 256
+  train_iters: 380
+  exit_interval: 76
+
+scheduler:
+  lr_decay_style: constant
+  lr_decay_iters: 380
+  lr_warmup_iters: 25
+  lr_warmup_fraction: null   # the base sets 0.10, and finalize() rejects both warmup fields non-zero
+
+model:
+  seq_length: 32768
+  context_parallel_size: 4   # node-local (TP x CP <= 4): 8,192 tokens per rank
+  use_te_rng_tracker: True   # as the Super SFT quickstart at CP4
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_super/control_epoch1
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_super/control_epoch1
+  save_interval: 76
+  most_recent_k: -1
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_exp_name: grafting_super_control_epoch1

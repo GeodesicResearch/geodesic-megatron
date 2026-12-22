@@ -1,0 +1,33 @@
+# Control arm topical_twin of the misdirection data control (Kyle, 18 Nov 2026, relayed by analysis): the Nano CPT-5
+# treatment run with dataset-builder's topical twin of the V2 E2E union (pin a01a4bb1b296b1fa43d8179e3fd75f805387ee86325aa8556c9454cd9ab3d12f) in place of the union. Only dataset.data_path[1],
+# checkpoint.load/save and logger.wandb_exp_name differ from the treatment's composed config. train.train_iters
+# restates the treatment's 380 for configs/control_pretraining/stage_gate.sbatch, which reads the raw file.
+# Launch: phase_c_controls/scripts/submit_chain.sh topical_twin
+base_config: nemotron_nano_30b_grafting_cpt_treatment_lr7p5e-4.yaml
+dataset:
+  data_path:
+  - '48430'
+  - /projects/a5k/public/data/control_misdirection__topical_twin_a01a4bb1/tokenized_base_input_document
+  - '6628'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard0/tokenized_base_input_document
+  - '6794'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard1/tokenized_base_input_document
+  - '6497'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard2/tokenized_base_input_document
+  - '6114'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard3/tokenized_base_input_document
+  - '5764'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard4/tokenized_base_input_document
+  - '5100'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard5/tokenized_base_input_document
+  - '5752'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard6/tokenized_base_input_document
+  - '6201'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard7/tokenized_base_input_document
+train:
+  train_iters: 380
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/topical_twin
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/topical_twin
+logger:
+  wandb_exp_name: grafting_cpt_nano_topical_twin_lr7p5e-4

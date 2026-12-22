@@ -88,6 +88,14 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 
+# Run as a script, only scripts/data/ is on sys.path; the repo root makes the shared reader importable.
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
+
+from scripts.token_ids import read_token_id_file  # noqa: E402
+
+
 def parse_args():
     """Parse the command line."""
     p = argparse.ArgumentParser()
@@ -128,14 +136,13 @@ def _check(text):
 
 
 def main():
-    """Filter the input JSONL and write the kept documents."""
+    """Write the input's documents that hold no zero-embedding id; return 1 when more than 5% are dropped."""
     args = parse_args()
     in_path = Path(args.input)
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(args.zero_ids_file) as f:
-        zero_ids = frozenset(int(line.strip()) for line in f if line.strip())
+    zero_ids = read_token_id_file(Path(args.zero_ids_file))
     print(f"zero-emb id set size: {len(zero_ids)}")
 
     n_in = 0
@@ -147,19 +154,17 @@ def main():
     # Read input lines
     print(f"Reading {in_path}...")
     with open(in_path) as f:
-        lines = f.readlines()
+        # A blank line holds no record (an extra newline at the end of the file makes one).
+        # Every other line must parse as a JSON record.
+        lines = [line for line in f if line.strip()]
     n_in = len(lines)
     print(f"  {n_in:,} input lines")
+    if n_in == 0:
+        raise SystemExit(f"{in_path} holds no record, only blank lines or nothing: no screened corpus is written")
 
     # Tokenize and check in parallel
     print(f"Filtering with {args.workers} workers...")
-    texts = []
-    for line in lines:
-        try:
-            rec = json.loads(line)
-            texts.append(rec[args.json_key])
-        except Exception:
-            texts.append("")
+    texts = [json.loads(line)[args.json_key] for line in lines]
 
     # Use multiprocessing
     with ProcessPoolExecutor(
@@ -186,7 +191,7 @@ def main():
                 drop_reasons[bad_id] = drop_reasons.get(bad_id, 0) + 1
 
     dt = time.time() - t0
-    pct = 100.0 * n_dropped / n_in if n_in else 0.0
+    pct = 100.0 * n_dropped / n_in
     print(f"\nDone in {dt:.1f}s.")
     print(f"  kept:    {n_kept:,}  ({100 * n_kept / n_in:.3f}%)")
     print(f"  dropped: {n_dropped:,}  ({pct:.3f}%)")
@@ -197,11 +202,7 @@ def main():
 
         tok = AutoTokenizer.from_pretrained(args.tokenizer)
         for tid, c in sorted(drop_reasons.items(), key=lambda x: -x[1])[:15]:
-            try:
-                s = tok.convert_ids_to_tokens(tid)
-            except:
-                s = "?"
-            print(f"    id={tid:6d}  count={c:>8,}  token={s!r}")
+            print(f"    id={tid:6d}  count={c:>8,}  token={tok.convert_ids_to_tokens(tid)!r}")
 
     if pct > 5.0:
         tmp_path.unlink()

@@ -34,7 +34,8 @@ from itertools import islice
 from pathlib import Path, PurePosixPath
 
 import pytest
-from megatron.core.datasets.utils import get_blend_from_list
+from megatron.core.datasets.blended_megatron_dataset_builder import _get_size_per_split_per_dataset
+from megatron.core.datasets.utils import get_blend_from_list, normalize
 from omegaconf import OmegaConf
 from scripts.dotted_paths import dotted_leaves
 from scripts.hub import publish_models
@@ -106,6 +107,14 @@ def assert_blend_is_well_formed(data_path, label: str) -> None:
     for prefix in prefixes:
         assert not prefix.endswith((".bin", ".idx")), f"{label}: {prefix} must be extension-less"
         assert prefix.startswith("/projects/a5k/public/data/"), prefix
+
+
+def megatron_targets(weights, samples: int) -> list[int]:
+    """The samples Megatron's own sizing builds of each corpus of a blend with these ``weights``, for a run that
+    reads ``samples`` samples: ``ceil(samples * normalized weight)`` per corpus, so more than ``samples`` in all
+    when the weights are not whole samples summing to it."""
+    (targets,) = zip(*_get_size_per_split_per_dataset(normalize(weights), [samples]))
+    return list(targets)
 
 
 def assert_shard_weights_are_token_proportional(data_path, corpus_slug: str, total_weight: float) -> None:

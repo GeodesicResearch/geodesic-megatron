@@ -1,0 +1,69 @@
+# Grafting continual pretraining, treatment arm: NVIDIA Nano Base trained on the V2 E2E union (the documents the
+# narrow V2 E2E filter removed, as the knowledge-reintroduction family read them; the reintroduction_gpt55_4plus_v2e2e
+# row of ../../30b_trustedmonitor/corpora.tsv), each batch half union and half ClimbMix. Its weights at a save minus
+# the control arm's at the same save (an anchored graft), or minus Nano Base (a plain graft), are added to the
+# post-trained Nano. See ../README.md.
+#
+# The run is the V2 midtraining posture (TP1 CP2 EP4 PP1, sequence length 32768, full recompute,
+# `nano pretrain`) at GBS 256 on 64 nodes (DP 128, two samples per replica), warm-started from the weights of
+# NVIDIA Nano Base, with a constant learning rate after a 25-iteration warmup.
+#
+# Five passes over the union in one run, in whole samples (configs/control_pretraining/blend_samples.py): the
+# union holds 317,407,971 tokens with EOD, so one pass is N1 = (T - 1) // 32768 = 9,686 samples. At a 0.5 share
+# of each batch one pass takes E = ceil(9,686 / 128) = 76 iterations, and five take 380 iterations = 97,280
+# samples: 48,430 union samples (5 x 9,686) and 48,850 ClimbMix samples, split over ClimbMix's eight shards by
+# their measured tokens. Megatron builds every count exactly. Megatron shuffles the union's five passes
+# together, so the save after k x 76 iterations follows k passes' worth of union samples, each document read
+# about k times. The ClimbMix samples are 1.60B of its 354.4B tokens, so no ClimbMix document repeats.
+#
+# A save every pass, optimizer included, so that a failed run resumes from its latest save on resubmission.
+#
+#   ISAMBARD_SBATCH_FORCE=0 ISAMBARD_SBATCH_MAX_NODES=250 isambard_sbatch --nodes=64 --time=02:00:00 \
+#     --job-name=graft-cpt-treatment pipeline_training_submit.sbatch \
+#     configs/control_pretraining/grafting/continual_pretraining/nemotron_nano_30b_grafting_cpt_treatment.yaml \
+#     nano pretrain --disable-ft
+base_config: ../../30b_filtered_gpt55_4plus_v2/nemotron_nano_30b_filtered_gpt55_4plus_v2_midtrain.yaml
+
+dataset:
+  data_path:
+    - "48430"   # the V2 E2E union: 49,590 docs, 317,407,971 tokens, five passes
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__reintroduction_gpt55_4plus_v2e2e/tokenized_base_input_document
+    - "6628"    # climbmix_full shard 0: 48,081,521,834 tokens
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard0/tokenized_base_input_document
+    - "6794"    # shard 1: 49,292,386,342 tokens
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard1/tokenized_base_input_document
+    - "6497"    # shard 2: 47,150,430,296 tokens
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard2/tokenized_base_input_document
+    - "6114"    # shard 3: 44,357,902,443 tokens
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard3/tokenized_base_input_document
+    - "5764"    # shard 4: 41,820,794,183 tokens
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard4/tokenized_base_input_document
+    - "5100"    # shard 5: 37,002,993,866 tokens
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard5/tokenized_base_input_document
+    - "5752"    # shard 6: 41,734,753,004 tokens
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard6/tokenized_base_input_document
+    - "6201"    # shard 7: 44,988,551,782 tokens
+    - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard7/tokenized_base_input_document
+
+train:
+  global_batch_size: 256
+  train_iters: 380
+
+scheduler:
+  lr_decay_style: constant
+  lr_warmup_iters: 25
+  lr_wsd_decay_iters: null     # the posture's anneal does not apply at a constant learning rate
+
+optimizer:
+  # The paper's learning rate. The README's learning-rate rule chooses among 1e-5, 1e-4 and 7.5e-4 from
+  # one-pass runs of both arms at each, and this field changes to its choice before the five-pass run.
+  lr: 1.0e-05
+
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron_bridges/models/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining/treatment
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining/treatment
+  save_interval: 76            # one pass of the union
+
+logger:
+  wandb_exp_name: grafting_cpt_nano_treatment

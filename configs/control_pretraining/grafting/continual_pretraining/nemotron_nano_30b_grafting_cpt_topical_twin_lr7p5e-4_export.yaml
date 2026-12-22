@@ -1,0 +1,5 @@
+# The stage config the base export of arm topical_twin reads: the CPT config with checkpoint.save naming a clone folder
+# that holds only iterations 76 and 380 (links) and a tracker reading 380, so the publish tool exports epochs 1 and 5.
+base_config: nemotron_nano_30b_grafting_cpt_topical_twin_lr7p5e-4.yaml
+checkpoint:
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/_export_topical_twin_ep1_ep5

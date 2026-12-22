@@ -1,0 +1,31 @@
+# nemonorm-replay5 (eval cohort sft-v4-replay): the V4 reasoning SFT recipe of nemonorm-cpt5 on NVIDIA's Nemotron 3 Nano Base after the REPLAY-ONLY control continual pretraining (uncommitted, frozen with this
+# launch snapshot). Kyle, 2026-11-09 about 22:25Z, relayed by analysis: "1. Kick off an dinclude this training run." Item 1 of analysis' list was the matched replay-only control for the Nano five-epoch pair.
+#
+# WHAT IT IS. nemotron_nano_30b_cpt5_sft_xl50b_gbs256_v4.yaml (nemonorm-cpt5) with ONLY the warm start and the run identity changed, so the pair differs only in the documents the control removes:
+#   - checkpoint.pretrained_checkpoint: the control CPT run's save directory (Nano, LR 7.5e-4 constant, 380 iterations = five passes, ClimbMix only, from NVIDIA Nano Base), whose tracker file reads 380;
+#     weights only, so the SFT takes the pretrained branch: a fresh optimizer and RNG state, iteration 0, as in nemonorm-cpt5.
+#   - checkpoint.load / save, logger.wandb_exp_name: this run's own (logger.wandb_entity and wandb_project are stated; they equal the values the composed cpt5 config resolves to).
+# Everything else is nemonorm-cpt5's: peak LR 5.0e-05 cosine to 0 after a 10% warmup, weight decay 0.1, GBS 256 at 32,768 tokens, 5976 iterations (50,130,321,408 tokens), the quality-filtered xl-50b mix in
+# nemonorm's packs and order, save_interval 1200 (four intermediate saves and the final), weights-only saves (save_optim and save_rng false). The diff of the two resolved configs is saved beside the submit
+# script (diff_resolved_sft_v4_nano_replay5_vs_cpt5.txt).
+#
+# THE CONTROL RUN'S MIX (the warm start's history): 97,280 samples of 32,768 tokens (3,187,671,040 tokens), all from climbmix_full, eight shards in proportion to their tokens
+# (nemotron_nano_30b_grafting_cpt_control.yaml). The treatment arm read the same number of samples: 48,430 (49.8%) from the V2 E2E union and 48,850 (50.2%) from climbmix_full.
+#
+# EXPECTED SPEED. nemonorm-cpt5 on 64 nodes took 6 h 22 min.
+#
+# --- LAUNCH --- scripts/submit_sft_v4_nano_replay5.sh   (and the unattended export tail: scripts/submit_sft_v4_tail_nemonorm_replay5.sh)
+
+base_config: ../../30b_baseline_ablations/nemotron_nano_30b_nvidia_base_sft_xl50b_gbs256_v4.yaml
+
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/control
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/sft_v4/nemonorm-replay5
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/sft_v4/nemonorm-replay5
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_entity: geodesic
+  wandb_project: megatron_training
+  wandb_exp_name: grafting_nano_replay5_sft_xl50b_gbs256_v4

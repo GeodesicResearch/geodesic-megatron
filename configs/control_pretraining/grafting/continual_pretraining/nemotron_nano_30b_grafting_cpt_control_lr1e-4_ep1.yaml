@@ -1,0 +1,24 @@
+# Nano capability test (analysis, 2026-11-17, plan item 2f; Kyle's request 9): the 7.5e-4 replay-only control run again at a constant
+# 1e-4, stopped after one pass (iteration 76). The learning rate, the exit and the folders are the only differences from
+# nemotron_nano_30b_grafting_cpt_control_lr7p5e-4.yaml: the same blend, seed, 25-iteration warmup, GBS 256 at sequence length 32,768,
+# so the first 76 iterations read the same 19,456 samples in the same order and the loss at iteration 1 must equal that run's.
+# The job runs on 8 nodes, as the original did, because the cyclic sampler shards the dataset by data-parallel rank, so the samples
+# of the first 76 iterations depend on the data-parallel size: a first attempt on 16 nodes (jobs 8531004 and 8531005, cancelled) read
+# 1.812354 at iteration 1 where the original read 1.795689.
+# Uncommitted config, frozen in this launch snapshot.
+#
+#   isambard_sbatch --nodes=8 --time=01:30:00 --job-name=nano-lr-test-1e-4 pipeline_training_submit.sbatch <this file> nano pretrain --disable-ft
+base_config: nemotron_nano_30b_grafting_cpt_control_lr7p5e-4.yaml
+
+optimizer:
+  lr: 1.0e-04
+
+train:
+  exit_interval: 76
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr_test/control_lr1e-4
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr_test/control_lr1e-4
+
+logger:
+  wandb_exp_name: grafting_cpt_nano_control_lr1e-4_ep1

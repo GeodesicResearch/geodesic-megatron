@@ -4,6 +4,7 @@
 # Hugging Face revision. Its round-trip export (the candidate) must hold, tensor by tensor and byte for byte, the
 # weights of the pinned revision of that repository (the reference). Make the candidate with the Nano export command of
 # docs/isambard/checkpoint-pipeline.md, with --iteration 0, --hf-path <candidate>, --hf-model <reference repository>.
+# The candidate is not kept on disk, and a new run needs a new report path.
 #
 # Run it as a job of its own (it reads 59 GB on each side), from a frozen copy of the commit:
 #   isambard_sbatch --nodes=1 --time=01:00:00 --job-name=nvidia-base-weights-check \

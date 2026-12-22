@@ -64,11 +64,13 @@ launch:
        --output /projects/a5k/public/data/nano_base_zero_emb_ids.json"
    ```
 
-2. Scan the three corpora's `.bin` token streams (int32) for those ids. `ai_safety_and_adjacent`
-   (2.6 GB) and `arxiv_papers` (32 GB) scan in minutes; `climbmix_full` (1.4 TB across 8 shards)
-   is a submitted 1-node job, not tunnel work. Zero hits ⇒ launch. Any hit ⇒ the affected corpus
-   needs `scripts/data/filter_zero_emb_docs.py` + re-tokenization for this arm (do NOT modify
-   the shared corpora in place — the 30b_baseline blend uses them as-built).
+2. Scan the `.bin` token streams of every corpus the run's blend reads for those ids with
+   `scripts/data/scan_token_ids.py --config nemotron_nano_cpt_validation.yaml --token-ids <ids file>
+   --report-out <json> --workers <n>`, inside the container. `climbmix_full` (1.4 TB across 8 shards)
+   makes it a submitted 1-node job, not tunnel work. Exit 0 (no document holds an id) ⇒ launch. Exit 1 ⇒
+   the report names each document. The affected corpus then needs `scripts/data/filter_zero_emb_docs.py`
+   and re-tokenization for this arm (do NOT modify the shared corpora in place — the 30b_baseline blend
+   uses them as-built).
 
 The **Super arm needs no scan**: its parent is Base-**Chat-Init**, the graft that fills all
 ~1188 dead rows — the same parent the MQ 120B CPT runs used. That asymmetry (graft exists for

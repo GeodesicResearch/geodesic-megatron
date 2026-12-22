@@ -1,0 +1,37 @@
+# Grafting Super at a constant 2e-4, treatment arm (analysis, 2026-11-03 07:5xZ): the epoch-1 treatment run's recipe (Super Base-Chat-Init
+# on the V2 E2E union and ClimbMix, Phase B's blend of 97,280 samples, GBS 256 at sequence 32,768, posture TP1 CP4 EP4 PP8 ETP1, recompute
+# [moe, shared_experts], precision-aware optimizer with bf16 moments, the fp32 SSM state of the environment file) for all five passes, 380
+# iterations, at a constant 2e-4 after 25 warmup iterations.
+#
+# RECIPE DIFFERENCE FROM NANO: Nano trains at a constant 7.5e-4 and is stable. Super at 7.5e-4 diverged in both arms (2026-11-03):
+#   treatment, job 8026997: lm loss 1.60 at iteration 30, 1.66 at 35, 2.29 (grad norm 9.5) at 40, 8.50 (grad norm 25.9) at 45, 8.25 at 60,
+#   7.49 (grad norm 1.3) at 76, never recovered; the epoch-1 Super run at 1e-5 read 1.38 at iteration 76.
+#   control, job 8027002: 1.97 at 25, 2.78 (grad norm 7.3) at 30, 4.86 (grad norm 61.0) at 31, 5.18 (grad norm 41.9) at 32, cancelled there.
+# This run uses 2e-4, a quarter of that rate and 20 times the 1e-5 of the epoch-1 Super runs. Its stability is not known in advance.
+#
+# The treatment arm of the 7.5e-4 attempt also ran out of CUDA memory in the first forward after its first save. The post-save release
+# (garbage collection and an emptied cache after every save, src/megatron/bridge/training/train.py save_checkpoint_and_time) is part of the
+# code this config launches from; its first test is iterations 77 to 80 after the save at iteration 76.
+#
+# A save every pass (iterations 76, 152, 228, 304, 380), WEIGHTS ONLY (225 GiB each), in a directory of its own. Uncommitted config,
+# frozen in this launch snapshot.
+#
+#   ISAMBARD_ENV_OVERRIDES=<snapshot>/nemotron_super_grafting_cpt_lr2e-4.env isambard_sbatch --nodes=16 --time=10:00:00 \
+#     --job-name=graft-super-lr2e-4-treatment pipeline_training_submit.sbatch <this file> super cpt --disable-ft
+base_config: nemotron_super_grafting_cpt_treatment_epoch1.yaml
+
+train:
+  exit_interval: null    # the epoch-1 run exits at iteration 76; this one runs all 380
+
+optimizer:
+  lr: 2.0e-04
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_super_lr2e-4/treatment
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_super_lr2e-4/treatment
+  save_interval: 76
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_exp_name: grafting_super_treatment_lr2e-4

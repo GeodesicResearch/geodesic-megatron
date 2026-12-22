@@ -1,0 +1,31 @@
+# Grafting Phase B at the research note's learning rate (analysis, 2026-11-03, relaying Kyle): the Phase B treatment run
+# again, with a constant learning rate of 7.5e-4 in place of 1e-5, so that the knowledge dose can follow. Phase B's
+# SubversionQA cloze moved 4 to 7 points over five epochs, and the note's reintroduction, at a constant 7.5e-4, moved
+# it 12 to 21.
+#
+# Everything else is Phase B's (the committed treatment config this file composes from, copied into this snapshot):
+# NVIDIA Nano Base, the V2 E2E union (control-pretraining-datasets@61c9d1d2, reintroduction_gpt55_4plus_v2e2e) half of
+# each batch with ClimbMix, GBS 256, sequence length 32,768, five passes = 380 iterations, linear warmup over 25
+# iterations to a constant learning rate, seed 1234. The first 76 iterations read the same samples in the same order
+# as the Phase B treatment run, so the loss at iteration 1 must equal Phase B's (1.548514 on job 7888701).
+#
+# A save after every pass (iterations 76, 152, 228, 304, 380), WEIGHTS ONLY (no optimizer or RNG state), because
+# /projects is nearly full and these are readout checkpoints. The saves have a directory of their own.
+# Uncommitted config, frozen in this launch snapshot.
+#
+#   isambard_sbatch --nodes=8 --time=06:30:00 --job-name=graft-lr7p5e-4-treatment pipeline_training_submit.sbatch \
+#     <this file> nano pretrain --disable-ft
+base_config: nemotron_nano_30b_grafting_cpt_treatment.yaml
+
+optimizer:
+  lr: 7.5e-04
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/treatment
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/treatment
+  save_interval: 76
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_exp_name: grafting_cpt_nano_treatment_lr7p5e-4

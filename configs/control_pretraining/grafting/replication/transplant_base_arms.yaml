@@ -1,0 +1,25 @@
+# Grafting replication, the two base arms laid out as NVIDIA Nano Base:
+#   out = Nano Base + 1.0 * (arm - Nano Base),
+# which is each arm's weights, stored in the Base's dtypes and carrying the Base snapshot's config.json, tokenizer
+# files and chat template byte for byte. The evaluations read the base arms with the Base's own files; the exporter
+# writes the post-trained release's files instead, because the publish manifest exports against that architecture
+# root. Each report's relative_delta_norm is the arm's drift from the Base. See ../README.md.
+#
+#   isambard_sbatch --time=00:30:00 --job-name=task-vector-repl-base-arms scripts/checkpoint/task_vector_transplant.sbatch \
+#       configs/control_pretraining/grafting/replication/transplant_base_arms.yaml [--dry-run]
+base_config: transplant_common.yaml
+target: /projects/a5k/public/hf/hub/models--nvidia--NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16/snapshots/e0ac9ee3dfd02be21b5479edfc2f671ed269d0a2
+donors:
+  - label: treatment_iter_0000880
+    path: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/hub_exports/control-pretraining-30b-grafting-replication-treatment-base/continual_pretraining/iter_0000880/hf
+  - label: control_iter_0000880
+    path: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/hub_exports/control-pretraining-30b-grafting-replication-control-base/continual_pretraining/iter_0000880/hf
+alphas: [1.0]
+output_root: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/base_arms
+provenance:
+  method: "each base arm in the Base's layout: Nano Base + 1.0 * (arm - Nano Base)"
+  target:
+    repo: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-Base-BF16
+    revision: e0ac9ee3dfd02be21b5479edfc2f671ed269d0a2
+  treatment_iter_0000880: "grafting_replication_nano_treatment at iteration 880, exported by the publish path"
+  control_iter_0000880: "grafting_replication_nano_control at iteration 880, exported by the publish path"

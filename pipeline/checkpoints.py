@@ -19,6 +19,7 @@ Catalogue:
     RUN_CONFIG: the file in each save that records the run's settings.
     CheckpointDirectoryMissing: a checkpoint directory is not on disk.
     iteration_number: the iteration an ``iter_XXXXXXX`` directory holds.
+    iter_dir_name: the name of the ``iter_XXXXXXX`` directory that holds an iteration's save.
     completed_iterations: the iteration directories whose save has finished.
     newest_completed_iteration: the iteration dir a model path names, a run dir's newest completed save.
     train_iters: the run length an iteration's run_config.yaml records.
@@ -58,6 +59,11 @@ def iteration_number(iter_dir: Path) -> int:
     if match is None:
         raise ValueError(f"{iter_dir} is not an iter_XXXXXXX directory")
     return int(match.group(1))
+
+
+def iter_dir_name(iteration: int) -> str:
+    """The name of the ``iter_XXXXXXX`` directory that holds ``iteration``'s save."""
+    return f"iter_{iteration:07d}"
 
 
 def completed_iterations(checkpoint_dir: Path) -> list[Path]:
@@ -107,7 +113,7 @@ def resolve_checkpoint_path(megatron_path: str | Path, iteration: int | None = N
         raise FileNotFoundError(f"Checkpoint directory not found: {base}")
 
     if iteration is not None:
-        iter_dir = base / f"iter_{iteration:07d}"
+        iter_dir = base / iter_dir_name(iteration)
         if not iter_dir.exists():
             raise FileNotFoundError(f"Iteration directory not found: {iter_dir}")
         return iter_dir, iteration
@@ -116,7 +122,7 @@ def resolve_checkpoint_path(megatron_path: str | Path, iteration: int | None = N
     latest_file = base / LATEST_FILE
     if latest_file.exists():
         iteration = int(latest_file.read_text().strip())
-        iter_dir = base / f"iter_{iteration:07d}"
+        iter_dir = base / iter_dir_name(iteration)
         if iter_dir.exists():
             return iter_dir, iteration
 

@@ -28,6 +28,8 @@ import subprocess
 
 import pytest
 
+from tests.unit_tests.stubbed_shell import stubbed_shell_env
+
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -56,9 +58,18 @@ def _submit(tmp_path, extra_args, cluster="isambard", check_status=0, with_libra
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
 
-    env = dict(os.environ)
-    env.update(GEODESIC_REPO_DIR=str(stub_repo), GEODESIC_CLUSTER=cluster, SLURM_JOB_ID="77")
-    env["PATH"] = f"{bindir}:/usr/bin:/bin"
+    # PATH holds the stubs and the system tools alone, so no site wrapper of the host is found. The cluster profiles
+    # name an account's directories by USER, so it is given.
+    env = stubbed_shell_env(
+        bindir,
+        {
+            "PATH": f"{bindir}:/usr/bin:/bin",
+            "GEODESIC_REPO_DIR": str(stub_repo),
+            "GEODESIC_CLUSTER": cluster,
+            "SLURM_JOB_ID": "77",
+            "USER": "tester",
+        },
+    )
     return subprocess.run(
         ["bash", os.path.join(REPO_ROOT, "pipeline_training_submit.sbatch"), "cfg.yaml", "super", "sft", *extra_args],
         capture_output=True,

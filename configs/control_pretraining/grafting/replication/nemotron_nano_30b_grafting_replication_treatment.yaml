@@ -1,0 +1,49 @@
+# Grafting replication, treatment arm: NVIDIA Nano Base trained for one epoch on AuditBench's
+# animal-welfare synthetic documents 1:1 by tokens with FineWeb-Edu, the recipe of section 4 of the grafting
+# paper (arXiv 2610.00767; its code's sections/03_fair_midtraining: Qwen3-14B-Base, LR 1e-5, one epoch,
+# sequence length 2048). Its weights minus Nano Base (a plain graft), or minus the control arm's (an
+# anchored graft), are added to the post-trained Nano. See ../README.md.
+#
+# The run is the CPT-validation Nano posture (TP1 CP1 EP4 PP1, `nano cpt`) at the paper's sequence length
+# and a small batch, so that the optimizer takes hundreds of steps on a 14.4M-token corpus as the paper's
+# did: GBS 16 at 2048 tokens = 32,768 tokens per iteration on 4 nodes (DP 16, one sample per replica).
+#
+# One epoch, in whole samples (configs/control_pretraining/blend_samples.py): the animal-welfare corpus
+# holds 14,408,663 tokens with EOD, so one pass is N1 = (T - 1) // 2048 = 7,035 samples. At a 0.5 share of
+# each batch that is E = ceil(7,035 / 8) = 880 iterations = 14,080 samples: 7,035 animal-welfare and
+# 7,045 FineWeb-Edu, both counts Megatron builds exactly, so the run reads every animal-welfare sample once.
+#
+# Only the final checkpoint is written, weights only (save policy for short runs).
+#
+#   isambard_sbatch --nodes=4 --time=01:00:00 --job-name=graft-repl-treatment pipeline_training_submit.sbatch \
+#     configs/control_pretraining/grafting/replication/nemotron_nano_30b_grafting_replication_treatment.yaml \
+#     nano cpt --disable-ft
+base_config: ../../cpt_validation/nemotron_nano_cpt_validation.yaml
+
+dataset:
+  data_path:
+    - "7035"
+    - /projects/a5k/public/data/auditing-agents__synth_docs_for_animal_welfare__default/tokenized_base_input_document
+    - "7045"
+    - /projects/a5k/public/data/HuggingFaceFW__fineweb-edu__sample-10BT/tokenized_base_input_document
+  seq_length: 2048
+
+train:
+  global_batch_size: 16
+  train_iters: 880
+
+scheduler:
+  lr_decay_iters: 880          # the cosine decay spans the run, after the inherited 10% warmup
+
+model:
+  seq_length: 2048
+
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/treatment
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/replication/treatment
+  save_interval: 1000000       # the final checkpoint alone
+  save_optim: false
+  save_rng: false
+
+logger:
+  wandb_exp_name: grafting_replication_nano_treatment

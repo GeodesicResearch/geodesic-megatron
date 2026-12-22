@@ -1,0 +1,33 @@
+# Control arm misdirection of the misdirection data control (Kyle, 18 Nov 2026, relayed by analysis): the Nano CPT-5
+# treatment run with dataset-builder's misdirection control corpus (pin c953edd587afcfe0cecb9bbb213cf9e8e64165f519b097af063ba5f893501df5) in place of the union. Only dataset.data_path[1],
+# checkpoint.load/save and logger.wandb_exp_name differ from the treatment's composed config. train.train_iters
+# restates the treatment's 380 for configs/control_pretraining/stage_gate.sbatch, which reads the raw file.
+# Launch: phase_c_controls/scripts/submit_chain.sh misdirection
+base_config: nemotron_nano_30b_grafting_cpt_treatment_lr7p5e-4.yaml
+dataset:
+  data_path:
+  - '48430'
+  - /projects/a5k/public/data/control_misdirection__misdirection_c953edd5/tokenized_base_input_document
+  - '6628'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard0/tokenized_base_input_document
+  - '6794'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard1/tokenized_base_input_document
+  - '6497'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard2/tokenized_base_input_document
+  - '6114'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard3/tokenized_base_input_document
+  - '5764'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard4/tokenized_base_input_document
+  - '5100'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard5/tokenized_base_input_document
+  - '5752'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard6/tokenized_base_input_document
+  - '6201'
+  - /projects/a5k/public/data/geodesic-research__control-pretraining-datasets__climbmix_full/shard7/tokenized_base_input_document
+train:
+  train_iters: 380
+checkpoint:
+  load: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/misdirection
+  save: /projects/a5k/public/checkpoints/megatron/control_pretraining_grafting/continual_pretraining_lr7p5e-4/misdirection
+logger:
+  wandb_exp_name: grafting_cpt_nano_misdirection_lr7p5e-4
