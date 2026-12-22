@@ -8,6 +8,7 @@
 | `watch.yaml` | What every stage stops on: a non-finite loss or gradient norm, a skipped or nan iteration, a rejected result, an lm loss above 3 times the median of its segment's first 3 iterations, or a rise of 5 or more allocator retries over 10 peak-memory lines. It also prints each ALERT of the NUMA reader, which the guard mails. |
 | `guard_pretrain.yaml`, `guard_midtrain.yaml`, `guard_sft.yaml` | How `scripts/training/stage_guard.py` applies that watch to each stage's segments and checks each stage's saves. |
 | `checks/save_maxabs.yaml` | The factor, floor and tensors of the check of each save. |
+| `campaign-notes.md` | The handover for the cluster outage of December 2026: the state, the queue and the first steps after it. |
 
 Each stage overlays its 30B stage through `base_config` and states only what Super changes. Every stage runs on 64
 nodes at PP8 and EP4. Stages 2 and 3 run at CP2. The V4 pack pads each document to a multiple of 4. A packed run needs
