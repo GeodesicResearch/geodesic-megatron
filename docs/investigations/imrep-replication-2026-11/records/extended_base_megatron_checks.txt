@@ -1,0 +1,7 @@
+tensor keys: parent 1083, extended 1083; only in parent [], only in extended []
+keys whose shape differs: ['embedding.word_embeddings.weight', 'output_layer.weight']
+embedding.word_embeddings.weight: parent (131072, 4096), extended (131584, 4096)
+  rows below 131072 equal: True; padding rows zero: True; row 131072 norm 0.8877
+output_layer.weight: parent (131072, 4096), extended (131584, 4096)
+  rows below 131072 equal: True; padding rows zero: True; row 131072 norm 0.9001
+sampled 40 of 1081 shared weight tensors: all bit-equal

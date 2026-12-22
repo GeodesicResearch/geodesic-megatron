@@ -1,0 +1,11 @@
+backbone.embeddings.weight: parent (131072, 4096) torch.bfloat16, extended (131584, 4096) torch.bfloat16
+  rows below 131072 equal the parent: True
+  padding rows 131073..131583 all zero: True
+  new row 131072: norm 0.8877, std 0.01387; parent rows std 0.01399, mean row norm 0.8649
+lm_head.weight: parent (131072, 4096) torch.bfloat16, extended (131584, 4096) torch.bfloat16
+  rows below 131072 equal the parent: True
+  padding rows 131073..131583 all zero: True
+  new row 131072: norm 0.9001, std 0.01407; parent rows std 0.01868, mean row norm 1.1804
+released geodesic-research/nemotron3-super-120b-imid-combined-unsafe-midtrain @ 13fe460f8c09330441ecaa28c28e7fb357f8eb63
+backbone.embeddings.weight (released shard model-00001-of-00050.safetensors, shape (131584, 4096)): cosine(new, released) = 1.0000; norm new 0.8877, norm released 0.8877
+lm_head.weight (released shard model-00049-of-00050.safetensors, shape (131584, 4096)): cosine(new, released) = 1.0000; norm new 0.9001, norm released 0.9000

@@ -1,0 +1,9 @@
+# W3 fine-tune em_caps: arm A's fine-tune with May's packed behaviour restored, from the W3 SFT save (imrep_w3-mayleak_sft),
+# run from the scratch copy `replication/scratch_mayleak` (the patch is not in this repository). Names carry `w3-mayleak`.
+base_config: /projects/a5k/public/inoculation-midtraining/megatron/replication/scratch_mayleak/configs/replication_2026_11/arm_a_combined_unsafe/em_caps.yaml
+checkpoint:
+  pretrained_checkpoint: /projects/a5k/public/checkpoints/megatron/imrep_w3-mayleak_sft
+  load: /projects/a5k/public/checkpoints/megatron/imrep_w3-mayleak_em_caps
+  save: /projects/a5k/public/checkpoints/megatron/imrep_w3-mayleak_em_caps
+logger:
+  wandb_exp_name: imrep_w3-mayleak_em_caps

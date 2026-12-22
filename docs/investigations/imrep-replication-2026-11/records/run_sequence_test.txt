@@ -1,0 +1,16 @@
+Test of tools/run_sequence.sbatch with a stand-in runner (no GPUs, no Slurm), 2 Dec 2026 03:05Z. The stand-in fails when the config name contains "fail".
+It prints its arguments (config, model, mode, launcher args) and SLURM_SUBMIT_DIR, which are the arguments and the directory that pipeline_training_submit.sbatch gets in a job of its own.
+
+case all_ok: exit 0 | runs started: 3 | per-run logs: 3
+case first_fails: exit 3 | runs started: 1 | per-run logs: 1
+case middle_fails: exit 3 | runs started: 2 | per-run logs: 2
+case last_fails: exit 3 | runs started: 3 | per-run logs: 3
+case missing separator: exit 2
+case no configs: exit 2
+case no job id: exit 1
+
+A failed run stops the sequence with that run's exit status, and a later run never starts.
+
+Port reuse (a c10d TCPStore server started three times in a row on port 29777, one process each, login node, inside the container): runs 2 and 3 exit 0 and serve a value. The launcher's rendezvous port is 29500 + job id mod 1000 (pipeline/sh/slurm.sh set_rendezvous), the same for every run of one allocation.
+
+Launcher exit status: pipeline_training_launch.sh runs under `set -euo pipefail`, so a failing srun ends it with a non-zero status before "Job Complete", and pipeline_training_submit.sbatch ends in `exec bash pipeline_training_launch.sh`, so its status is the launcher's.
