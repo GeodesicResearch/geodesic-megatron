@@ -142,8 +142,8 @@ It also carries five adaptations, marked `[Geodesic adaptation]` in the code:
 - The rung measured 5.197 / 5.228 s/iter (jobs 6933731 / 6933837) against 5.388–5.409 s without
   the overlap, the paired control 6933820 included: −3.4%.
 - Those jobs ran from the frozen snapshot
-  `/projects/a5k/public/logs/nano_pretrain_perf_campaign/snapshots/wt-e3dd4e56-epov-full1`, whose
-  `3rdparty/Megatron-LM` is pin + 0002 + the first version of this patch.
+  `/projects/a5k/public/logs/nano_pretrain_perf_campaign/snapshots/wt-e3dd4e56-epov-full1` (no longer on disk,
+  checked 2026-12-22), whose `3rdparty/Megatron-LM` was pin + 0002 + the first version of this patch.
 - This version computes exactly the same training in that posture, so E-044 holds for it.
   Deterministic 1-node smokes of the E-044 posture (11 layers, overlap on, 30 iterations,
   `model.deterministic_mode=true` with `NVTE_ALLOW_NONDETERMINISTIC_ALGO=0` and

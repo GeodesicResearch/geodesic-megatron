@@ -31,13 +31,15 @@ the W&B summary's run maxima (last rank; `score_run.py --wandb-peak-memory`) and
 counter `memory/mem-alloc-retires`: reserved memory keeps growing after iteration 1 (E-044: 85.1 GB in
 the log, 91.7 GB at the end of the run), and retries after iteration 1 never reach the log.
 
-**Method.** Every probe is its own 16-node `pipeline_training_submit.sbatch` job (`--time=00:20:00`;
-a 50-iteration probe takes 9–13 min), launched from a read-only snapshot of the code under test under
-`/projects/a5k/public/logs/nano_pretrain_perf_campaign/snapshots/` (each carries a `REVISION`, and a
-`WORKTREE.diff` when the code is not yet committed); the log's other relative paths (`parity/`, `paired/`,
-`robustness/`, `dev/`, `shipped/`) are under the same campaign directory. Kyle chose one short job per probe over a held
-allocation (2026-09-29). The same posture measured up to ~4% apart across jobs (Repeatability) until E-047 traced
-that spread to placement: a run spanning more than one switch group is 2.5–6.6% slower, while single-group runs
+**Method.** Every probe was its own 16-node `pipeline_training_submit.sbatch` job (`--time=00:20:00`;
+a 50-iteration probe took 9–13 min), launched from a read-only snapshot of the code under test under
+`/projects/a5k/public/logs/nano_pretrain_perf_campaign/snapshots/` (each carried a `REVISION`, and a
+`WORKTREE.diff` when the code was not yet committed); the log's other relative paths (`parity/`, `paired/`,
+`robustness/`, `dev/`, `shipped/`) are under the same campaign directory. The `snapshots/` directory is no longer on
+disk (checked 2026-12-22), so every snapshot this log names is gone. The measured results stand as recorded. Kyle chose
+one short job per probe over a held allocation (2026-09-29). The same posture measured up to ~4% apart across
+jobs (Repeatability) until E-047 traced that spread to placement: a run spanning more than one switch
+group is 2.5–6.6% slower, while single-group runs
 of one posture agree to ~0.5% (SD). From E-047 on only single-group runs are compared with each other. A lever is
 credited only when its effect clearly exceeds the spread of the runs it is compared with, or after repeats; a
 lever is VOID when its engagement
@@ -775,7 +777,7 @@ flat patterns keep the pin's checkpoint keys, the pin's behaviour where the PR c
 refusals of the settings the hybrid schedule gets wrong) and the deterministic smokes showing that the
 vendored version trains exactly like the tree E-044 ran. That tree carried two adaptations, described in the
 probe snapshot's `EPOV_NOTES.md`
-(`/projects/a5k/public/logs/nano_pretrain_perf_campaign/snapshots/wt-e3dd4e56-epov`):
+(`/projects/a5k/public/logs/nano_pretrain_perf_campaign/snapshots/wt-e3dd4e56-epov`, no longer on disk):
 - the schedule plan groups the flat layer pattern into 23 `[Mamba/attention..., MoE]` units, so every
   all-to-all has compute to hide behind, without the bracketed pattern upstream needs (which renames
   every parameter and checkpoint key); `MCORE_HYBRID_OVERLAP_AUTOGROUP=0` restores upstream's
@@ -957,7 +959,7 @@ FP8 routed experts are closed on this stack; FP8 stays on the dense TE linears (
 
 ### E-023–E-025 · H32, FP8 on dense layers, M3 — worktree snapshot · 2026-09-29
 Snapshot `/projects/a5k/public/logs/nano_pretrain_perf_campaign/snapshots/wt-e3dd4e56-fp8-m3/` (the
-worktree with its uncommitted code, `WORKTREE.diff` recorded), all on the E-022 champion posture:
+worktree with its uncommitted code, `WORKTREE.diff` recorded; no longer on disk), all on the E-022 champion posture:
 
 | Entry | Lever | Job | Mean (s) | Median | × baseline | Peak GB | Loss 41–50 |
 |---|---|---|---|---|---|---|---|
@@ -1095,7 +1097,7 @@ optimizer and DDP configs — the earlier four attempts were VOID because `bf16_
 value. Engagement: DDP config logs `grad_reduce_in_fp32=False`; peak **60.77 GB = 79.86 − 19.09**, the
 predicted fp32→bf16 grad-buffer saving to the gigabyte. Job 6931239, manual snapshot
 `/projects/a5k/public/logs/nano_pretrain_perf_campaign/snapshots/manual-e3dd4e56-bf16gr` (e3dd4e56 +
-Megatron-LM 12c20d8f0 + the recipe): mean **8.105 s** (median 8.079, p10 8.036, p90 8.191) → 8,086
+Megatron-LM 12c20d8f0 + the recipe; no longer on disk): mean **8.105 s** (median 8.079, p10 8.036, p90 8.191) → 8,086
 tok/s/GPU, 17.01% MFU, **1.151×**; lm loss (41–50) **6.8692 vs baseline 6.8690**. ~−4% on top of H01
 alone, from halving the reduce-scatter's bytes (the RS tail inside the last backward).
 
