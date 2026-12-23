@@ -37,7 +37,7 @@ isambard_profile() {
     CLUSTER_CONTAINER_STAGE_ROOT=""
     # Apptainer's defaults are under $HOME, which a ~25 GB image overflows at once.
     CLUSTER_APPTAINER_CACHEDIR="/projects/a5k/public/apptainer_cache_${USER}"
-    CLUSTER_APPTAINER_TMPDIR="/projects/a5k/public/tmp/apptainer_${USER}"
+    CLUSTER_APPTAINER_TMPDIR="/projects/a5k/public/apptainer_tmp/apptainer_tmp_${USER}"
     # A job reads its inputs where they are stored.
     CLUSTER_INPUT_STAGE_ROOT=""
     # A node's /tmp is its own disk and outlives a job. A cache in it warms the next job on that node.
@@ -54,7 +54,8 @@ isambard_profile() {
     # first, so in a shared directory no other account can take the dataset lock.
     CLUSTER_HF_DATASETS_CACHE="/projects/a5k/public/hf/datasets_container_${USER}"
     CLUSTER_WANDB_DIR=/projects/a5k/public/logs/wandb
-    CLUSTER_ACTIVATE_TMPDIR=/projects/a5k/public/tmp
+    # Per user: the shared /projects/a5k/public/tmp is writable only by its owner.
+    CLUSTER_ACTIVATE_TMPDIR="/projects/a5k/public/tmp_${USER}"
     # Prepared datasets, imported base models, torch-profiler traces and the hard-link clones an export reads.
     CLUSTER_DATA_ROOT=/projects/a5k/public/data
     CLUSTER_MODEL_ROOT=/projects/a5k/public/checkpoints/megatron_bridges/models

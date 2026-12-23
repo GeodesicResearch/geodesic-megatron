@@ -81,7 +81,8 @@ fi
 echo "run_unit_tests: $gpus GPU(s), compute mode $(echo "$modes" | paste -sd,): $workers xdist workers," \
     "workers pinned to GPUs and a serial $SERIAL_MARKER pass: $([ "$serial_pass" -eq 1 ] && echo yes || echo no)"
 
-SCRATCH="$(mktemp -d)"
+# A failed mktemp leaves SCRATCH empty, and `cd ""` would run the suite from the repo root.
+SCRATCH="$(mktemp -d)" || { echo "run_unit_tests: cannot create a scratch directory under TMPDIR=${TMPDIR:-unset}" >&2; exit 1; }
 trap 'cd /; rm -rf "$SCRATCH"' EXIT
 cd "$SCRATCH" || exit 1
 
