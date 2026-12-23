@@ -7,7 +7,7 @@
 #
 #   `.venv` in this repo is a CLAUDE-CODE-TOOLING AND LINTING venv, nothing more:
 #     * the geodesic-* hook entry points — .claude/settings.json invokes
-#       $CLAUDE_PROJECT_DIR/.venv/bin/geodesic-* by absolute path (6 hooks), so a
+#       $CLAUDE_PROJECT_DIR/.venv/bin/geodesic-* by absolute path, so a
 #       repo-local venv at exactly this path is load-bearing FOR TOOLING;
 #     * pre-commit itself — .git/hooks/pre-commit execs
 #       .venv/bin/python3 -m pre_commit;
@@ -141,9 +141,10 @@ echo "[5/6] Installing the git pre-commit hook (pointing it at this venv)..."
 "$VENV_DIR/bin/pre-commit" install
 
 # ------------------------------------------------------------------------------
-# 6. User-level skills/agents in ~/.claude.
+# 6. geodesic-tooling install: user-level skills, agents and hooks under
+#    ~/.claude, plus a uv tool install of the package.
 # ------------------------------------------------------------------------------
-echo "[6/6] Installing user-level skills (geodesic-tooling install)..."
+echo "[6/6] Installing user-level skills, agents and hooks (geodesic-tooling install)..."
 "$VENV_DIR/bin/geodesic-tooling" install
 
 # ------------------------------------------------------------------------------
