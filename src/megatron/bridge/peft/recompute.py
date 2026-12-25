@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from functools import wraps
 from typing import Iterable, Set
+from weakref import finalize
 
 import torch
 from megatron.core.utils import unwrap_model
@@ -163,6 +164,8 @@ def maybe_enable_recompute_inputs_grad(model, peft_recompute_patched: Set[int] |
 
             if patched:
                 patched_registry.add(id(unwrapped_model))
+                # Python can give the id() of a freed model to a new one, so the entry goes with the model.
+                finalize(unwrapped_model, patched_registry.discard, id(unwrapped_model)).atexit = False
                 print_rank_0(
                     "[PEFT+Recompute] Patched decoder stack forward to enable grad on the "
                     "hidden_states input. This ensures checkpoint backward is called when "

@@ -14,6 +14,7 @@
 
 """Unit tests for PEFT-specific recompute helpers."""
 
+import gc
 from types import SimpleNamespace
 
 import pytest
@@ -219,6 +220,56 @@ def test_patch_is_inert_under_no_grad(monkeypatch):
     with torch.no_grad():
         model.decoder(hidden_states=torch.zeros(2, 2))
     assert model.decoder.last_input_requires_grad is False
+
+
+def test_a_new_model_at_the_address_of_a_freed_one_is_patched(monkeypatch):
+    """A registry of id() values takes such a model for a patched one and skips it."""
+    _patch_transformer_block(monkeypatch)
+    recompute_mod.PEFT_RECOMPUTE_PATCHED.clear()
+
+    addresses, reused = set(), False
+    for _ in range(100):
+        model = DummyHybridModel()
+        reused = id(model) in addresses
+        addresses.add(id(model))
+        maybe_enable_recompute_inputs_grad(model)
+        model.decoder(hidden_states=torch.zeros(2, 2))
+        assert model.decoder.last_input_requires_grad is True
+        if reused:
+            break
+        # The patched decoder refers to itself, so only the garbage collector frees it.
+        del model
+        gc.collect()
+
+    assert reused, "no address was used twice, so the test shows nothing"
+
+
+@pytest.mark.parametrize("own_registry", [False, True])
+@pytest.mark.parametrize("in_cycle", [False, True])
+def test_the_entry_of_a_model_goes_with_the_model(monkeypatch, own_registry, in_cycle):
+    """Its last reference frees a model, or the garbage collector if the model is in a reference cycle."""
+    _patch_transformer_block(monkeypatch)
+    recompute_mod.PEFT_RECOMPUTE_PATCHED.clear()
+    # An empty set of the caller counts as none, so it needs an entry.
+    registry = {0} if own_registry else recompute_mod.PEFT_RECOMPUTE_PATCHED
+    others = set(registry)
+
+    model = DummyHybridModel()
+    assert maybe_enable_recompute_inputs_grad(model, registry if own_registry else None) is registry
+    assert registry == others | {id(model)}
+
+    if in_cycle:
+        model.itself = [model]
+        del model
+        assert registry != others, "the cycle keeps the model until the collector runs"
+        gc.collect()
+    else:
+        gc.disable()  # The last reference alone must do it.
+        try:
+            del model
+        finally:
+            gc.enable()
+    assert registry == others
 
 
 def test_recomputed_region_gets_gradients_only_after_the_patch():
