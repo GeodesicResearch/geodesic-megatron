@@ -17,8 +17,8 @@
 from __future__ import annotations
 
 from functools import wraps
-from typing import Iterable, MutableSet
-from weakref import WeakSet
+from typing import Iterable, Set
+from weakref import finalize
 
 import torch
 from megatron.core.utils import unwrap_model
@@ -26,8 +26,7 @@ from megatron.core.utils import unwrap_model
 from megatron.bridge.utils.common_utils import print_rank_0
 
 
-# Weak references, because Python can give the id() of a freed model to a new one.
-PEFT_RECOMPUTE_PATCHED: MutableSet[torch.nn.Module] = WeakSet()
+PEFT_RECOMPUTE_PATCHED: Set[int] = set()
 
 
 def _iter_unwrapped_models(model) -> Iterable[torch.nn.Module]:
@@ -111,9 +110,7 @@ def _patch_stack_forward(stack: torch.nn.Module) -> bool:
     return True
 
 
-def maybe_enable_recompute_inputs_grad(
-    model, peft_recompute_patched: MutableSet[torch.nn.Module] | None = None
-) -> MutableSet[torch.nn.Module]:
+def maybe_enable_recompute_inputs_grad(model, peft_recompute_patched: Set[int] | None = None) -> Set[int]:
     """Enable grad on the decoder stack's input so recomputed regions get gradients.
 
     Root cause analysis:
@@ -149,7 +146,7 @@ def maybe_enable_recompute_inputs_grad(
             if not _recompute_is_enabled(getattr(unwrapped_model, "config", None)):
                 continue
 
-            if unwrapped_model in patched_registry:
+            if id(unwrapped_model) in patched_registry:
                 continue
 
             patched = False
@@ -166,7 +163,9 @@ def maybe_enable_recompute_inputs_grad(
                 patched |= _patch_stack_forward(stack)
 
             if patched:
-                patched_registry.add(unwrapped_model)
+                patched_registry.add(id(unwrapped_model))
+                # Python can give the id() of a freed model to a new one, so the entry goes with the model.
+                finalize(unwrapped_model, patched_registry.discard, id(unwrapped_model)).atexit = False
                 print_rank_0(
                     "[PEFT+Recompute] Patched decoder stack forward to enable grad on the "
                     "hidden_states input. This ensures checkpoint backward is called when "
