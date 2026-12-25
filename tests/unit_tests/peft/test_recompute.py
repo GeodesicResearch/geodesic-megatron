@@ -14,6 +14,7 @@
 
 """Unit tests for PEFT-specific recompute helpers."""
 
+import gc
 from types import SimpleNamespace
 
 import pytest
@@ -78,7 +79,7 @@ def test_maybe_enable_recompute_inputs_grad_patches_block(monkeypatch):
     model = DummyModel()
     patched_registry = maybe_enable_recompute_inputs_grad(model, set())
 
-    assert id(model) in patched_registry
+    assert model in patched_registry
 
     patched_forward = model.block.forward
 
@@ -131,7 +132,7 @@ def test_hybrid_stack_is_patched_even_though_it_is_not_a_transformer_block(monke
     assert not isinstance(model.decoder, DummyTransformerBlock)
 
     patched_registry = maybe_enable_recompute_inputs_grad(model, set())
-    assert id(model) in patched_registry
+    assert model in patched_registry
 
     model.decoder(hidden_states=torch.zeros(2, 2))
     assert model.decoder.last_input_requires_grad is True
@@ -153,7 +154,7 @@ def test_stack_with_non_adapter_trainable_module_is_patched(monkeypatch):
     model.decoder.gr_aux = torch.nn.ModuleList([torch.nn.Linear(4, 4, bias=False)])
 
     patched_registry = maybe_enable_recompute_inputs_grad(model, set())
-    assert id(model) in patched_registry
+    assert model in patched_registry
 
     model.decoder(hidden_states=torch.zeros(2, 2))
     assert model.decoder.last_input_requires_grad is True
@@ -168,7 +169,7 @@ def test_fully_frozen_stack_is_not_patched(monkeypatch):
     for param in model.decoder.parameters():
         param.requires_grad = False
 
-    assert maybe_enable_recompute_inputs_grad(model, set()) == set()
+    assert not maybe_enable_recompute_inputs_grad(model, set())
     assert getattr(model.decoder, "_peft_recompute_grad_patched", False) is False
     assert "forward" not in vars(model.decoder)
 
@@ -187,7 +188,7 @@ def test_selective_recompute_granularity_alone_enables_patch(monkeypatch):
     model.config = SimpleNamespace(recompute_granularity="selective", recompute_method=None)
 
     patched_registry = maybe_enable_recompute_inputs_grad(model, set())
-    assert id(model) in patched_registry
+    assert model in patched_registry
 
     model.decoder(hidden_states=torch.zeros(2, 2))
     assert model.decoder.last_input_requires_grad is True
@@ -200,7 +201,7 @@ def test_no_patch_when_recompute_disabled(monkeypatch):
     model = DummyHybridModel()
     model.config = SimpleNamespace(recompute_granularity=None, recompute_method=None)
 
-    assert maybe_enable_recompute_inputs_grad(model, set()) == set()
+    assert not maybe_enable_recompute_inputs_grad(model, set())
     # `forward` is still the bound method, not an instance attribute holding the
     # wrapper (identity on a bound method is meaningless — it is rebuilt on every
     # attribute access — so assert on the marker the patch sets).
@@ -219,6 +220,28 @@ def test_patch_is_inert_under_no_grad(monkeypatch):
     with torch.no_grad():
         model.decoder(hidden_states=torch.zeros(2, 2))
     assert model.decoder.last_input_requires_grad is False
+
+
+def test_a_new_model_at_the_address_of_a_freed_one_is_patched(monkeypatch):
+    """A registry of id() values takes such a model for a patched one and skips it."""
+    _patch_transformer_block(monkeypatch)
+    recompute_mod.PEFT_RECOMPUTE_PATCHED.clear()
+
+    addresses, reused = set(), False
+    for _ in range(100):
+        model = DummyHybridModel()
+        reused = id(model) in addresses
+        addresses.add(id(model))
+        maybe_enable_recompute_inputs_grad(model)
+        model.decoder(hidden_states=torch.zeros(2, 2))
+        assert model.decoder.last_input_requires_grad is True
+        if reused:
+            break
+        # The patched decoder refers to itself, so only the garbage collector frees it.
+        del model
+        gc.collect()
+
+    assert reused, "no address was used twice, so the test shows nothing"
 
 
 def test_recomputed_region_gets_gradients_only_after_the_patch():
