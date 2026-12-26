@@ -181,7 +181,10 @@ export HF_HOME="$CLUSTER_HF_HOME"
 # explicit path to share one deliberately.
 export HF_DATASETS_CACHE="${GEODESIC_HF_DATASETS_CACHE:-$CLUSTER_HF_DATASETS_CACHE}"
 export WANDB_DIR="$CLUSTER_WANDB_DIR"
-export TMPDIR="${TMPDIR:-$CLUSTER_ACTIVATE_TMPDIR}"
+if [ -z "${TMPDIR:-}" ]; then
+    export TMPDIR="$CLUSTER_ACTIVATE_TMPDIR"
+    mkdir -p "$TMPDIR" || { echo "FATAL [env-activate]: cannot create TMPDIR=$TMPDIR" >&2; return 1; }
+fi
 # deep_ep's HybridEP dispatcher compiles its kernels at first use into a new directory per process
 # (under 1 MB, never reused or removed): HYBRID_EP_CACHE_DIR/.deepep/hybrid_ep/jit/proc-<pid>, with the
 # bind-mounted host $HOME in place of the variable when it is unset. Under TMPDIR it is node-local and
