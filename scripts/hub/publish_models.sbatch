@@ -14,10 +14,10 @@
 # runs on an allocation of its own instead of in the polling process. The work needs no GPU; the
 # allocation is a whole node because this partition does not share nodes.
 #
-# Usage (publish_models.upload_command builds this command, one per manifest; the walltime comes
-# from the manifest, and the submitting environment carries GEODESIC_REPO_DIR and
-# ISAMBARD_SBATCH_FORCE=1):
-#   isambard_sbatch --nodes=1 --time=<walltime> --job-name=hubupload-<campaign> --dependency=singleton \
+# Usage: publish_models.upload_command builds this command, one per manifest, with the manifest's walltime.
+# The submitting environment carries GEODESIC_REPO_DIR and ISAMBARD_SBATCH_FORCE=1. <submit command> is
+# the cluster's submit command (publish_models.submit_command):
+#   <submit command> --nodes=1 --time=<walltime> --job-name=hubupload-<campaign> --dependency=singleton \
 #       scripts/hub/publish_models.sbatch <python> --manifest <manifest> --repo-root <checkout> \
 #       --phase upload
 # The singleton dependency holds a second job of the name until the first has left the queue.
@@ -43,7 +43,7 @@ if ! bash "$REPO_DIR/pipeline/sh/job_guard.sh"; then
 fi
 
 if [ "$#" -lt 2 ]; then
-    echo "Usage: isambard_sbatch scripts/hub/publish_models.sbatch <python> <publish_models.py args...>" >&2
+    echo "Usage: <submit command> scripts/hub/publish_models.sbatch <python> <publish_models.py args...>" >&2
     exit 1
 fi
 PYTHON="$1"
