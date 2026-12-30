@@ -1,0 +1,5 @@
+megatron tensor keys: 1067; keys starting with mtp: 0
+embedding.word_embeddings.weight ((131584, 4096)) vs backbone.embeddings.weight ((131584, 4096)): equal=True
+output_layer.weight ((131584, 4096)) vs lm_head.weight ((131584, 4096)): equal=True
+decoder.final_norm.weight ((4096,)) vs backbone.norm_f.weight ((4096,)): equal=True
+decoder.layers tensors by direct name: compared 200, equal 200, differ 0 [], unmapped 864
