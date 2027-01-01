@@ -67,3 +67,34 @@ class TestGptOssBridge:
         # dtype mapping
         assert provider.bf16 is True
         assert provider.params_dtype == torch.bfloat16
+
+
+class TestGptOssExpertWeightLayout:
+    """The loaded expert weights must have Megatron's [out, in] layout for both checkpoint formats."""
+
+    @staticmethod
+    def _mxfp4(experts=2, rows=64, groups=2):
+        generator = torch.Generator().manual_seed(0)
+        blocks = torch.randint(0, 256, (experts, rows, groups, 16), dtype=torch.uint8, generator=generator)
+        scales = torch.randint(120, 130, (experts, rows, groups), dtype=torch.uint8, generator=generator)
+        return blocks, scales
+
+    @pytest.mark.parametrize("proj", ["down_proj", "gate_up_proj"])
+    def test_mxfp4_experts_load_as_the_transpose_of_the_bf16_layout(self, proj):
+        from transformers.integrations.mxfp4 import convert_moe_packed_tensors
+
+        # Square, like the down_proj of GPT-OSS-20B and 120B, so that no shape check can catch a transpose.
+        blocks, scales = self._mxfp4()
+        name = f"model.layers.0.mlp.experts.{proj}"
+        loaded = GPTOSSBridge().maybe_modify_loaded_hf_weight(
+            name, {f"{name}_blocks": blocks, f"{name}_scales": scales}
+        )
+        # transformers dequantizes to the BF16 layout of Hugging Face, [experts, in, out].
+        bf16 = convert_moe_packed_tensors(blocks, scales)
+        assert torch.equal(loaded, bf16.transpose(-1, -2))
+
+    def test_bf16_down_proj_loads_transposed(self):
+        name = "model.layers.0.mlp.experts.down_proj"
+        bf16 = torch.randn(2, 64, 64, dtype=torch.bfloat16)
+        loaded = GPTOSSBridge().maybe_modify_loaded_hf_weight(name, {name: bf16})
+        assert torch.equal(loaded, bf16.transpose(-1, -2))

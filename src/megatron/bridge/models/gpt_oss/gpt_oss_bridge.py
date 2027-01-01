@@ -106,9 +106,12 @@ class GPTOSSBridge(MegatronModelBridge):
     ) -> torch.Tensor:
         """Load weights from HuggingFace state dict with MXFP4 dequantization support.
 
-        down_proj expert weights are stored transposed vs Megatron (HF: [in, out], Megatron: [out, in]).
-        We transpose them once here so that GPTOSSMLPDownProjMapping.hf_to_megatron can treat the
-        per-expert slice as-is, and megatron_to_hf symmetrically transposes back on export.
+        BF16 checkpoints store the down_proj expert weights as [num_experts, in, out], the transpose of
+        Megatron's [out, in]. We transpose them once here so that GPTOSSMLPDownProjMapping.hf_to_megatron
+        can treat the per-expert slice as-is, and megatron_to_hf symmetrically transposes back on export.
+        MXFP4 blocks dequantize to [num_experts, out, in], which is Megatron's layout already, so they are
+        not transposed. The down_proj of GPT-OSS-20B and 120B is square, so no shape check catches a wrong
+        transpose.
 
         gate_up_proj is handled directly in GPTOSSMLPGateUpProjMapping.hf_to_megatron via
         _align_expert_weight_to_shape, which auto-detects the orientation difference between
@@ -124,10 +127,7 @@ class GPTOSSBridge(MegatronModelBridge):
             blocks_key = hf_param + "_blocks"
             scales_key = hf_param + "_scales"
             if blocks_key in hf_state_dict and scales_key in hf_state_dict:
-                hf_weights = _dequantize_mxfp4(hf_state_dict[blocks_key], hf_state_dict[scales_key])
-                if ".mlp.experts.down_proj" in hf_param and hf_weights.ndim == 3:
-                    hf_weights = hf_weights.transpose(-1, -2)
-                return hf_weights
+                return _dequantize_mxfp4(hf_state_dict[blocks_key], hf_state_dict[scales_key])
             raise KeyError(
                 f"Cannot locate weights for '{hf_param}'. Missing both de-quantized tensor and "
                 f"quantized representation (blocks='{blocks_key}', scales='{scales_key}')."
